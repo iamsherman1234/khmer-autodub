@@ -28,7 +28,7 @@ Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS 
 | [`src/job_store.py`](src/job_store.py) | Thread-safe SQLite WAL job store (`data/autodub.db`) tracking states, cue progress, cast maps, log tails, and Pixeldrain URLs |
 | [`src/dub_queue_worker.py`](src/dub_queue_worker.py) | Background queue consumer spawning `src/vps_run_colab.py` sequentially and streaming live progress into `JobStore` |
 | [`src/vps_run_colab.py`](src/vps_run_colab.py) | End-to-end VPS $\leftrightarrow$ Colab T4 CLI orchestrator + Pixeldrain uploader |
-| [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=55`, `context_overlap=8`, `max_retries=3` backoff, per-batch stdout progress) |
+| [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=25`, `context_overlap=6`, `max_retries=3` backoff, adaptive batch-halving, per-batch progress) |
 | [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`) |
 | [`src/srt_utils.py`](src/srt_utils.py) | `.srt`/`.vtt` parser, dual-speaker turn splitting (`split_dual_speaker_cues`), same-speaker/delivery clause merging (`merge_speaker_cues`), and safe timing windows (`compute_cue_windows`) |
 | [`src/khmer_text.py`](src/khmer_text.py) | Khmer speech normalizer (integers, percentages, time expressions) & music/lyric cue filter (`is_music_lyric_cue`) |
@@ -175,7 +175,7 @@ python3 -m unittest discover -s tests -v
 
 ## Troubleshooting
 
-- **LLM Proxy `500` / `429` during large movies:** `call_chat_completion` automatically retries `429`, `500`, `502`, `503`, `504`, `URLError`, and `TimeoutError` up to `3` attempts with exponential backoff (`2s`, `4s`, `8s`), while logging `[llm-cast] Tagged batch X/Y (...)` per 55-cue batch.
+- **LLM Proxy `500` / `429` during large movies:** `call_chat_completion` retries `429`, `500`, `502`, `503`, `504`, `URLError`, and `TimeoutError` up to `3` attempts with exponential backoff (`2s`, `4s`, `8s`), while `batch_size=25` keeps latency comfortably under `14s` proxy timeouts and adaptive batch-halving splits any failing span cleanly into halves while logging `[llm-cast] Tagged batch X/Y (...)`.
 - **Wrong dialogue language extracted from dual-audio `.mkv`:** Pass `--audio-lang eng` (default) or another ISO 639-2 tag; `select_audio_map` queries `ffprobe` stream language tags and selects the matching stream before falling back to `0:a:0`.
 - **Browser only downloads instead of streaming video:** Always generate `.mp4` output rather than `.mkv`/HEVC—`dub_worker.py` automatically transcodes non-H.264 streams to H.264 (`yuv420p`) and adds `-movflags +faststart`, and uses direct `https://pixeldrain.com/api/file/<id>` for reliable `206 Partial Content` streaming.
 - **Keep Colab idle balance safe:** `vps_run_colab.py` executes `colab stop -s <session>` inside a `finally:` block so T4 sessions terminate automatically on both completion and error.

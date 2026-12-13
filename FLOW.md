@@ -78,8 +78,8 @@ sequenceDiagram
 
     alt mode == llm-cast
         Run->>Run: split_dual_speaker_cues()
-        loop Each 55-cue batch (8-cue overlap context)
-            Run->>LLM: POST /v1/chat/completions (with 3x backoff retry)
+        loop Each 25-cue batch (6-cue overlap context)
+            Run->>LLM: POST /v1/chat/completions (3x backoff + halving fallback)
             LLM-->>Run: JSON [{id, speaker, voice, delivery}]
             Run-->>Srv: "[llm-cast] Tagged batch B/N (end/total cues, S speakers)"
         end

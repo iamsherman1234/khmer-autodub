@@ -116,8 +116,8 @@ def tag_cues_with_llm(
     api_key: str | None = None,
     model: str | None = None,
     env_path: Path = DEFAULT_AUTOSUB_ENV,
-    batch_size: int = 55,
-    context_overlap: int = 8,
+    batch_size: int = 25,
+    context_overlap: int = 6,
     title_hint: str = "",
 ) -> tuple[list[SubtitleCue], list[str], dict[str, str], list[str]]:
     """Split dual turns, tag speakers + delivery via LLM, and merge same-speaker clauses."""
@@ -143,43 +143,57 @@ def tag_cues_with_llm(
     total_cues = len(split_cues)
     total_batches = (total_cues + batch_size - 1) // batch_size
 
-    for start in range(0, total_cues, batch_size):
-        end = min(total_cues, start + batch_size)
-        batch_num = start // batch_size + 1
-        ctx_start = max(0, start - context_overlap)
-
+    def _tag_span(lo: int, hi: int) -> None:
         lines = []
         if title_hint:
             lines.append(f"Title: {title_hint}")
         known_items = sorted(
             ((k, v) for k, v in speaker_to_arch.items() if k != "SPK_Default"),
             key=lambda kv: -speaker_counts.get(kv[0], 0),
-        )[:25]
+        )[:20]
         if known_items:
             lines.append(f"Known cast so far: {json.dumps(dict(known_items), ensure_ascii=False)}")
-        if ctx_start < start:
+        if lo > 0 and tagged_history:
             lines.append("Previous context (do NOT output these):")
             for idx_ctx, spk_ctx, arch_ctx, deliv_ctx, txt_ctx in tagged_history[-context_overlap:]:
                 lines.append(f"  [ctx {idx_ctx}] ({spk_ctx}/{arch_ctx}/{deliv_ctx}) {txt_ctx}")
 
         lines.append("Cues to tag (output JSON for these ids):")
-        for i in range(start, end):
+        for i in range(lo, hi):
             c = split_cues[i]
             lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s] {c.text}")
 
-        raw = call_chat_completion(
-            resolved_base,
-            resolved_key,
-            resolved_model,
-            [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": "\n".join(lines)},
-            ],
-        )
-        items = _extract_json_array(raw)
-        by_id = {int(item["id"]): item for item in items if isinstance(item, dict) and "id" in item}
+        try:
+            raw = call_chat_completion(
+                resolved_base,
+                resolved_key,
+                resolved_model,
+                [
+                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {"role": "user", "content": "\n".join(lines)},
+                ],
+            )
+            items = _extract_json_array(raw)
+        except (
+            urllib.error.HTTPError,
+            urllib.error.URLError,
+            TimeoutError,
+            RuntimeError,
+            ValueError,
+        ) as exc:
+            if hi - lo <= 6:
+                raise
+            mid = (lo + hi) // 2
+            print(
+                f"[llm-cast] Splitting failed span {lo + 1}-{hi} ({exc}) into {lo + 1}-{mid} and {mid + 1}-{hi}",
+                flush=True,
+            )
+            _tag_span(lo, mid)
+            _tag_span(mid, hi)
+            return
 
-        for i in range(start, end):
+        by_id = {int(item["id"]): item for item in items if isinstance(item, dict) and "id" in item}
+        for i in range(lo, hi):
             cid = i + 1
             item = by_id.get(cid)
             if item:
@@ -207,6 +221,10 @@ def tag_cues_with_llm(
                 )
             )
 
+    for start in range(0, total_cues, batch_size):
+        end = min(total_cues, start + batch_size)
+        batch_num = start // batch_size + 1
+        _tag_span(start, end)
         print(
             f"[llm-cast] Tagged batch {batch_num}/{total_batches} "
             f"({end}/{total_cues} cues, {len(speaker_counts)} speakers)",

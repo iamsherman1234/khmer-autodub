@@ -5,6 +5,7 @@ import io
 import json
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -61,6 +62,43 @@ class TestLlmCastTagger(unittest.TestCase):
                 "Medic": "female_soft",
             },
         )
+
+    def test_splits_failed_batch_in_half_and_recovers(self) -> None:
+        srt = "\n".join(
+            f"{i}\n00:00:{i:02d},000 --> 00:00:{i:02d},800\nសួស្តី {i}\n"
+            for i in range(1, 9)
+        )
+        cues = parse_subtitles(srt)
+
+        def fake_call(_base, _key, _model, messages):
+            prompt = messages[1]["content"]
+            tag_section = prompt.split("Cues to tag (output JSON for these ids):\n", 1)[1]
+            ids = [int(line.split(".", 1)[0]) for line in tag_section.strip().splitlines()]
+            if len(ids) > 4:
+                raise urllib.error.HTTPError("http://127.0.0.1:4041/v1", 500, "Timeout", {}, None)
+            return json.dumps(
+                [
+                    {"id": cid, "speaker": f"SPK_{cid}", "voice": "male_adult", "delivery": "normal"}
+                    for cid in ids
+                ]
+            )
+
+        buf = io.StringIO()
+        with (
+            patch("llm_cast_tagger.call_chat_completion", side_effect=fake_call),
+            contextlib.redirect_stdout(buf),
+        ):
+            merged_cues, speakers, _spk_map, _deliv = tag_cues_with_llm(
+                cues,
+                base_url="http://127.0.0.1:4041/v1",
+                api_key="test",
+                model="gemini-3-flash-preview",
+                batch_size=8,
+            )
+
+        self.assertEqual(len(merged_cues), 8)
+        self.assertEqual(len(speakers), 8)
+        self.assertIn("Splitting failed span 1-8", buf.getvalue())
 
 
 if __name__ == "__main__":
