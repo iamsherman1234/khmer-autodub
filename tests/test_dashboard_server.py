@@ -29,6 +29,17 @@ class _FakeAutosub:
         return rows
 
 
+class _FakeAddons:
+    def list_presets(self) -> list[dict]:
+        return [{"id": "111477", "name": "111477 FTP Addon", "kind": "stream"}]
+
+    def search_catalog(self, **_kwargs) -> list[dict]:
+        return [{"id": "tt0864835", "type": "movie", "name": "Mr. Peabody & Sherman", "year": "2014"}]
+
+    def list_streams(self, **_kwargs) -> dict:
+        return {"streams": [{"source": "FlyStream", "url": "http://127.0.0.1:7220/dl/test.mp4"}], "errors": []}
+
+
 class TestDashboardServer(unittest.TestCase):
     def test_health_jobs_and_stremio_endpoints(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -39,6 +50,7 @@ class TestDashboardServer(unittest.TestCase):
                 start_worker=False,
                 autosub_client=_FakeAutosub(),  # type: ignore[arg-type]
                 admin_token="",
+                addon_client=_FakeAddons(),  # type: ignore[arg-type]
             )
             port = server.server_address[1]
             t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -52,6 +64,18 @@ class TestDashboardServer(unittest.TestCase):
                     rows = json.loads(r.read().decode())
                     self.assertEqual(len(rows), 1)
                     self.assertEqual(rows[0]["cache_key"], "k_wild")
+
+                with urllib.request.urlopen(f"{base}/api/addons") as r:
+                    presets = json.loads(r.read().decode())
+                    self.assertEqual(presets[0]["id"], "111477")
+
+                with urllib.request.urlopen(f"{base}/api/addon/catalog?q=Peabody") as r:
+                    cat_res = json.loads(r.read().decode())
+                    self.assertEqual(cat_res["metas"][0]["id"], "tt0864835")
+
+                with urllib.request.urlopen(f"{base}/api/addon/streams?id=tt0864835") as r:
+                    stream_res = json.loads(r.read().decode())
+                    self.assertEqual(stream_res["streams"][0]["source"], "FlyStream")
 
                 req = urllib.request.Request(
                     f"{base}/api/jobs",

@@ -12,6 +12,7 @@ flowchart LR
     CF -->|"HTTP 127.0.0.1:7225"| Srv["dashboard_server.py"]
 
     Srv -->|"Read / Write WAL"| DB[("data/autodub.db")]
+    Srv -->|"Search Movies & Streams"| Addons["Stremio Addons (111477, FlyStream, MkvBase, ArrowTV, Cinemeta)"]
     DB -->|"Claim QUEUED job"| QWorker["DubQueueWorker (dub_queue_worker.py)"]
 
     QWorker -->|"Spawns subprocess"| Runner["vps_run_colab.py"]

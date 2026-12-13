@@ -69,8 +69,23 @@ def probe_video_codec(media_path: str) -> str:
 
 
 def download_with_resume(url: str, dest: Path) -> Path:
-    """Download URL with curl retries and HTTP byte-range resume support."""
+    """Download URL with curl retries/resume, or FFmpeg remux if HLS (.m3u8)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if ".m3u8" in url.lower():
+        run_cmd(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                url,
+                "-c",
+                "copy",
+                "-bsf:a",
+                "aac_adtstoasc",
+                str(dest),
+            ]
+        )
+        return dest
     base_cmd = [
         "curl",
         "-fSL",

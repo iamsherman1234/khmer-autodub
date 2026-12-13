@@ -31,6 +31,7 @@ Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS 
 | [`src/media_utils.py`](src/media_utils.py) | Shared FFmpeg/FFprobe stream mapper, resumable `curl -C -` downloader, lossless `.flac` extractor, and Pixeldrain-safe `.mp4` muxer |
 | [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=25`, `context_overlap=6`, `max_retries=3` backoff, adaptive batch-halving, per-batch progress) |
 | [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`) |
+| [`src/stremio_addon_client.py`](src/stremio_addon_client.py) | Stremio catalog & stream resolver (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`, `Cinemeta`, and custom `stremio://` manifests) |
 | [`src/srt_utils.py`](src/srt_utils.py) | `.srt`/`.vtt` parser, dual-speaker turn splitting (`split_dual_speaker_cues`), same-speaker/delivery clause merging (`merge_speaker_cues`), and safe timing windows (`compute_cue_windows`) |
 | [`src/khmer_text.py`](src/khmer_text.py) | Khmer speech normalizer (integers, percentages, time expressions) & music/lyric cue filter (`is_music_lyric_cue`) |
 | [`src/env_utils.py`](src/env_utils.py) | Lightweight `.env` reader helper |
@@ -117,6 +118,9 @@ Public endpoints (`/health`, `/manifest.json`, `/catalog/*`, `/stream/*`) requir
 | `GET` | `/stream/:type/:id.json` | Public | Resolves `tt...` IMDb IDs or `autodub:<job_id>` to direct Pixeldrain stream URLs |
 | `GET` | `/` | Admin | Web Studio dashboard UI |
 | `GET` | `/api/autosub?q=...` | Admin | Search cached Khmer subtitle tracks from `khmer-autosub-addon` |
+| `GET` | `/api/addons` | Admin | List preset Stremio addons (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`) |
+| `GET` | `/api/addon/catalog?type=...&source=...&q=...` | Admin | Search movies/series or browse trending via addon catalogs & Cinemeta |
+| `GET` | `/api/addon/streams?type=...&id=...&source=...` | Admin | Resolve & rank playable video streams (`< 9.8 GB` H.264 MP4 prioritized) |
 | `GET` | `/api/jobs` | Admin | List queued, active, and completed jobs |
 | `POST` | `/api/jobs` | Admin | Enqueue a new dub job (`title`, `autosub_key`, `video_url`, optional `media_id`, `mode`, `steps`, `separate`, `bed_volume`, `max_seconds`, `output_format`) |
 | `POST` | `/api/jobs/:id/cancel` | Admin | Mark job `CANCELLED` and terminate active subprocess if running |

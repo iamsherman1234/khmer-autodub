@@ -24,6 +24,7 @@ from dashboard_ui import DASHBOARD_HTML
 from dub_queue_worker import DubQueueWorker
 from env_utils import read_env_value
 from job_store import JobStore
+from stremio_addon_client import StremioAddonClient
 
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
 
@@ -68,8 +69,10 @@ def make_handler(
     autosub: AutosubClient,
     worker: DubQueueWorker | None,
     admin_token: str = "",
+    addons: StremioAddonClient | None = None,
 ):
-    """Create HTTP request handler bound to store, autosub client, and worker."""
+    """Create HTTP request handler bound to store, autosub client, addon bridge, and worker."""
+    addon_client = addons or StremioAddonClient()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -183,6 +186,51 @@ def make_handler(
                     return self._send_json(502, {"error": str(exc)})
                 return self._send_json(200, rows)
 
+            if path == "/api/addons":
+                if not self._require_admin():
+                    return
+                return self._send_json(200, addon_client.list_presets())
+
+            if path == "/api/addon/catalog":
+                if not self._require_admin():
+                    return
+                q = qs.get("q", [""])[0]
+                mtype = qs.get("type", ["movie"])[0]
+                source = qs.get("source", ["all"])[0]
+                custom_url = qs.get("custom_url", [""])[0]
+                try:
+                    metas = addon_client.search_catalog(
+                        query=q,
+                        media_type=mtype,
+                        source=source,
+                        custom_url=custom_url,
+                    )
+                    return self._send_json(200, {"metas": metas})
+                except ValueError as exc:
+                    return self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._send_json(502, {"error": str(exc)})
+
+            if path == "/api/addon/streams":
+                if not self._require_admin():
+                    return
+                mid = qs.get("id", [""])[0]
+                mtype = qs.get("type", ["movie"])[0]
+                source = qs.get("source", ["all"])[0]
+                custom_url = qs.get("custom_url", [""])[0]
+                try:
+                    payload = addon_client.list_streams(
+                        media_id=mid,
+                        media_type=mtype,
+                        source=source,
+                        custom_url=custom_url,
+                    )
+                    return self._send_json(200, payload)
+                except ValueError as exc:
+                    return self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._send_json(502, {"error": str(exc)})
+
             if path == "/api/jobs":
                 if not self._require_admin():
                     return
@@ -242,10 +290,12 @@ def create_server(
     start_worker: bool = True,
     autosub_client: AutosubClient | None = None,
     admin_token: str | None = None,
+    addon_client: StremioAddonClient | None = None,
 ) -> tuple[ThreadingHTTPServer, JobStore, DubQueueWorker | None]:
     """Instantiate HTTP server, SQLite store, and optional background queue worker."""
     store = JobStore(db_path) if db_path else JobStore()
     autosub = autosub_client or AutosubClient()
+    addons = addon_client or StremioAddonClient()
     token = (
         admin_token
         if admin_token is not None
@@ -254,7 +304,10 @@ def create_server(
     worker = DubQueueWorker(store) if start_worker else None
     if worker:
         worker.start()
-    server = ThreadingHTTPServer((host, port), make_handler(store, autosub, worker, token))
+    server = ThreadingHTTPServer(
+        (host, port),
+        make_handler(store, autosub, worker, token, addons=addons),
+    )
     return server, store, worker
 
 
