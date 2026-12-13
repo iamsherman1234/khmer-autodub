@@ -27,7 +27,8 @@ Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS 
 | [`src/dashboard_ui.py`](src/dashboard_ui.py) | Embedded HTML/CSS/JS dashboard UI for browsing `khmer-autosub-addon` tracks, queuing jobs, live log tailing, and Pixeldrain links |
 | [`src/job_store.py`](src/job_store.py) | Thread-safe SQLite WAL job store (`data/autodub.db`) tracking states, cue progress, cast maps, log tails, and Pixeldrain URLs |
 | [`src/dub_queue_worker.py`](src/dub_queue_worker.py) | Background queue consumer spawning `src/vps_run_colab.py` sequentially and streaming live progress into `JobStore` |
-| [`src/vps_run_colab.py`](src/vps_run_colab.py) | End-to-end VPS $\leftrightarrow$ Colab T4 CLI orchestrator + Pixeldrain uploader |
+| [`src/vps_run_colab.py`](src/vps_run_colab.py) | Resumable VPS downloader, `cast_plan` cache (`build/cache/`), audio-only Colab T4 orchestrator, and Pixeldrain uploader |
+| [`src/media_utils.py`](src/media_utils.py) | Shared FFmpeg/FFprobe stream mapper, resumable `curl -C -` downloader, lossless `.flac` extractor, and Pixeldrain-safe `.mp4` muxer |
 | [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=25`, `context_overlap=6`, `max_retries=3` backoff, adaptive batch-halving, per-batch progress) |
 | [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`) |
 | [`src/srt_utils.py`](src/srt_utils.py) | `.srt`/`.vtt` parser, dual-speaker turn splitting (`split_dual_speaker_cues`), same-speaker/delivery clause merging (`merge_speaker_cues`), and safe timing windows (`compute_cue_windows`) |
@@ -160,6 +161,7 @@ python3 -u src/vps_run_colab.py \
 | `--max-seconds` | `None` | Limit dubbed cues (and video mux trim) to first $N$ seconds |
 | `--session` / `--gpu` | `autodub` / `T4` | Colab session identifier and GPU tier |
 | `--mount-drive` | `false` | Mount Google Drive in Colab for HF cache persistence (`hf_cache.tar`) |
+| `--colab-full-video` | `false` | Transfer/download full source video inside Colab instead of VPS audio-only extraction & local mux |
 | `--optimize` / `--resume` | `false` | Enable `torch.compile` in VoxCPM2 / reuse cached cue `.wav` files in work-dir |
 | `--upload-pixeldrain` | `false` | Upload finished file to `https://pixeldrain.com/api/file` |
 
@@ -177,5 +179,5 @@ python3 -m unittest discover -s tests -v
 
 - **LLM Proxy `500` / `429` during large movies:** `call_chat_completion` retries `429`, `500`, `502`, `503`, `504`, `URLError`, and `TimeoutError` up to `3` attempts with exponential backoff (`2s`, `4s`, `8s`), while `batch_size=25` keeps latency comfortably under `14s` proxy timeouts and adaptive batch-halving splits any failing span cleanly into halves while logging `[llm-cast] Tagged batch X/Y (...)`.
 - **Wrong dialogue language extracted from dual-audio `.mkv`:** Pass `--audio-lang eng` (default) or another ISO 639-2 tag; `select_audio_map` queries `ffprobe` stream language tags and selects the matching stream before falling back to `0:a:0`.
-- **Browser only downloads instead of streaming video:** Always generate `.mp4` output rather than `.mkv`/HEVC—`dub_worker.py` automatically transcodes non-H.264 streams to H.264 (`yuv420p`) and adds `-movflags +faststart`, and uses direct `https://pixeldrain.com/api/file/<id>` for reliable `206 Partial Content` streaming.
+- **Large 10 GB+ BluRay / signed R2 sources:** By default `vps_run_colab.py` downloads remote video on the VPS with `curl -C - --retry 8 --retry-all-errors` (keyed without volatile URL signature query strings so retries resume cleanly), extracts only a lossless ~200 MB `.flac` audio stream to Colab T4, muxes locally on VPS, and automatically compacts to 720p H.264 if a muxed `.mp4` exceeds Pixeldrain's `10.0 GB` (`9.8 GB` safe cap) free-tier file limit. `cast_plan` JSON files are cached in `build/cache/` by SRT hash so retries skip re-running LLM batches.
 - **Keep Colab idle balance safe:** `vps_run_colab.py` executes `colab stop -s <session>` inside a `finally:` block so T4 sessions terminate automatically on both completion and error.

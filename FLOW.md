@@ -18,11 +18,10 @@ flowchart LR
     Runner -->|"GET /api/cache & /api/export"| Autosub["khmer-autosub-addon (127.0.0.1:7205)"]
     Runner -->|"POST /v1/chat/completions"| Proxy["Local LLM Proxy (127.0.0.1:4041/v1)"]
 
-    Runner -->|"google-colab-cli (new, upload, exec, download, stop)"| Colab["Google Colab T4 GPU (dub_worker.py)"]
-    Colab -->|"curl -fSL video URL"| Source["Remote MKV / MP4 Source"]
-    Colab -->|"Demucs + VoxCPM2-khmer + FFmpeg"| DubFile["Output MP4 / MKA"]
-
-    Runner -->|"Download & POST /api/file"| PD["Pixeldrain (pixeldrain.com/api/file/<id>)"]
+    Runner -->|"Upload ~200MB FLAC + SRT + cast_plan"| Colab["Google Colab T4 GPU (dub_worker.py)"]
+    Source["Remote MKV / MP4 Source"] -->|"curl -C - on VPS -> local FLAC"| Runner
+    Colab -->|"Demucs + VoxCPM2-khmer -> ~130MB MKA"| Runner
+    Runner -->|"FFmpeg +faststart MP4 mux + Pixeldrain PUT/POST"| PD["Pixeldrain (pixeldrain.com/api/file/<id>)"]
     PD -->|"Direct HTTP 206 Stream"| User
 ```
 
@@ -78,19 +77,23 @@ sequenceDiagram
 
     alt mode == llm-cast
         Run->>Run: split_dual_speaker_cues()
-        loop Each 25-cue batch (6-cue overlap context)
-            Run->>LLM: POST /v1/chat/completions (3x backoff + halving fallback)
-            LLM-->>Run: JSON [{id, speaker, voice, delivery}]
-            Run-->>Srv: "[llm-cast] Tagged batch B/N (end/total cues, S speakers)"
+        alt cast_plan cached in build/cache/
+            Run-->>Srv: "[llm-cast] Loaded cached cast plan"
+        else cache miss
+            loop Each 25-cue batch (6-cue overlap context)
+                Run->>LLM: POST /v1/chat/completions (3x backoff + halving fallback)
+                LLM-->>Run: JSON [{id, speaker, voice, delivery}]
+                Run-->>Srv: "[llm-cast] Tagged batch B/N (end/total cues, S speakers)"
+            end
+            Run->>Run: merge_speaker_cues() & write cache + cast_plan.json
         end
-        Run->>Run: merge_speaker_cues() & write cast_plan.json
     end
 
+    Run->>Run: Resumable download (curl -C -) & extract 48kHz stereo input_audio.flac
     Run->>T4: colab new -s <session> --gpu T4
-    Run->>T4: Upload src/srt_utils.py, src/khmer_text.py, colab/*.py, SRT, cast_plan.json
-    Run->>T4: colab exec dub_worker.py (--timeout 1800 idle limit)
+    Run->>T4: Upload media_utils.py, srt_utils.py, khmer_text.py, colab/*.py, SRT, input_audio.flac, cast_plan.json
+    Run->>T4: colab exec dub_worker.py -> output_dub.mka (--timeout 1800 idle limit)
 
-    T4->>T4: Extract preferred audio stream (select_audio_map, lang=eng)
     opt --separate / --cast-diarize / --auto-clone
         T4->>T4: Chunked Demucs htdemucs -> no_vocals.wav + vocals.wav
     end
@@ -99,12 +102,13 @@ sequenceDiagram
         T4->>T4: Normalize Khmer numbers/time -> generate WAV -> atempo fit -> timeline += clip
         T4-->>Srv: "[tts] Synthesized X/Y cues"
     end
-    T4->>T4: Sidechain duck M&E bed & mux +faststart H.264 MP4
+    T4->>T4: Sidechain duck M&E bed -> output_dub.mka
     T4-->>Run: Finish (exit 0)
 
-    Run->>T4: colab download output -> build/jobs/<slug>_<id>.mp4
-    Run->>PD: Upload MP4 -> pixeldrain.com/u/<id> & /api/file/<id>
+    Run->>T4: colab download output_dub.mka
     Run->>T4: finally: colab stop -s <session>
+    Run->>Run: Local FFmpeg mux (+faststart H.264 MP4, compact if > 9.8 GB)
+    Run->>PD: Upload MP4 -> pixeldrain.com/u/<id> & /api/file/<id>
     Run-->>Srv: Exit 0 -> state = COMPLETED (stream visible in Stremio)
 ```
 

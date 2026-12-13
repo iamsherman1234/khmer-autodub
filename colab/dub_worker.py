@@ -20,6 +20,7 @@ from dataclasses import asdict
 import json
 from diarizer import build_khmer_cast_bank
 from khmer_text import is_music_lyric_cue, normalize_khmer_for_tts
+from media_utils import probe_video_codec, run_cmd, select_audio_map
 from srt_utils import (
     SubtitleCue,
     compute_cue_windows,
@@ -31,12 +32,6 @@ from srt_utils import (
 
 def log(msg: str) -> None:
     print(msg, flush=True)
-
-
-def run_cmd(cmd: list[str]) -> None:
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(cmd)}\n{res.stdout}")
 
 
 def ensure_deps(need_demucs: bool) -> None:
@@ -54,58 +49,6 @@ def ensure_deps(need_demucs: bool) -> None:
     if pkgs:
         log(f"[setup] Installing: {', '.join(pkgs)}")
         subprocess.check_call([sys.executable, "-m", "pip", "install", *pkgs])
-
-
-def select_audio_map(media_path: str, audio_lang: str | None) -> str:
-    """Return FFmpeg audio stream map (e.g. '0:2') matching preferred language tag."""
-    if not audio_lang:
-        return "0:a:0"
-    import json
-
-    raw = subprocess.check_output(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "a",
-            "-show_entries",
-            "stream=index:stream_tags=language",
-            "-of",
-            "json",
-            media_path,
-        ],
-        text=True,
-    )
-    streams = json.loads(raw).get("streams", [])
-    target = audio_lang.lower()
-    for s in streams:
-        lang = str(s.get("tags", {}).get("language", "")).lower()
-        if lang == target or lang.startswith(target[:2]):
-            return f"0:{s['index']}"
-    return "0:a:0"
-
-
-def probe_video_codec(media_path: str) -> str:
-    """Return primary video codec name (e.g. 'h264', 'hevc') or ''."""
-    try:
-        return subprocess.check_output(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=codec_name",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                media_path,
-            ],
-            text=True,
-        ).strip().lower()
-    except subprocess.CalledProcessError:
-        return ""
 
 
 def probe_duration_ms(media_path: Path) -> int:
@@ -417,9 +360,23 @@ def main() -> None:
 
     if args.video.startswith(("http://", "https://")):
         local_vid = work_dir / "source_video"
-        if not (args.resume and local_vid.exists() and local_vid.stat().st_size > 0):
-            log("[video] Downloading remote video URL onto Colab disk...")
-            run_cmd(["curl", "-fSL", "-o", str(local_vid), args.video])
+        log("[video] Downloading remote video URL onto Colab disk (resumable)...")
+        run_cmd(
+            [
+                "curl",
+                "-fSL",
+                "-C",
+                "-",
+                "--retry",
+                "8",
+                "--retry-delay",
+                "3",
+                "--retry-all-errors",
+                "-o",
+                str(local_vid),
+                args.video,
+            ]
+        )
         video_input = str(local_vid)
     else:
         video_input = args.video
