@@ -70,8 +70,9 @@ def call_chat_completion(
     messages: list[dict[str, str]],
     timeout: int = 75,
     max_retries: int = 3,
+    rate_limit_retries: int = 5,
 ) -> str:
-    """Send an OpenAI-compatible chat completion request with retry on transient errors."""
+    """Send an OpenAI-compatible chat completion request with error & 429 cooldown retries."""
     payload = json.dumps(
         {
             "model": model,
@@ -81,7 +82,11 @@ def call_chat_completion(
         }
     ).encode("utf-8")
     last_exc: Exception | None = None
-    for attempt in range(max_retries):
+    transient_attempts = 0
+    rl_attempts = 0
+    rl_waits = (25.0, 45.0, 60.0, 60.0)
+
+    while True:
         req = urllib.request.Request(
             f"{base_url.rstrip('/')}/chat/completions",
             data=payload,
@@ -99,13 +104,35 @@ def call_chat_completion(
             return content
         except urllib.error.HTTPError as exc:
             last_exc = exc
-            if exc.code not in {429, 500, 502, 503, 504} or attempt == max_retries - 1:
+            if exc.code == 429:
+                rl_attempts += 1
+                if rl_attempts >= rate_limit_retries:
+                    raise
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                wait_s = rl_waits[min(rl_attempts - 1, len(rl_waits) - 1)]
+                if retry_after:
+                    try:
+                        wait_s = max(wait_s, min(90.0, float(retry_after)))
+                    except ValueError:
+                        pass
+                print(
+                    f"[llm-cast] Rate-limited (429), cooling down {wait_s:.0f}s "
+                    f"(retry {rl_attempts}/{rate_limit_retries - 1})...",
+                    flush=True,
+                )
+                time.sleep(wait_s)
+                continue
+            if exc.code not in {500, 502, 503, 504}:
+                raise
+            transient_attempts += 1
+            if transient_attempts >= max_retries:
                 raise
         except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
             last_exc = exc
-            if attempt == max_retries - 1:
+            transient_attempts += 1
+            if transient_attempts >= max_retries:
                 raise
-        time.sleep(2 ** (attempt + 1))
+        time.sleep(2 ** transient_attempts)
     assert last_exc is not None
     raise last_exc
 
@@ -119,8 +146,10 @@ def tag_cues_with_llm(
     batch_size: int = 25,
     context_overlap: int = 6,
     title_hint: str = "",
+    checkpoint_path: Path | None = None,
+    batch_delay_s: float = 1.5,
 ) -> tuple[list[SubtitleCue], list[str], dict[str, str], list[str]]:
-    """Split dual turns, tag speakers + delivery via LLM, and merge same-speaker clauses."""
+    """Split dual turns, tag speakers + delivery via LLM with checkpoints, and merge clauses."""
     split_cues = split_dual_speaker_cues(cues)
     if not split_cues:
         return [], [], {}, []
@@ -135,15 +164,61 @@ def tag_cues_with_llm(
     if not resolved_base or not resolved_key:
         raise RuntimeError("Missing LLM base URL or API key for character tagging")
 
-    cue_speakers: list[str] = ["SPK_Default"] * len(split_cues)
-    cue_deliveries: list[str] = ["normal"] * len(split_cues)
+    total_cues = len(split_cues)
+    cue_speakers: list[str] = ["SPK_Default"] * total_cues
+    cue_deliveries: list[str] = ["normal"] * total_cues
     speaker_to_arch: dict[str, str] = {"SPK_Default": "female_warm"}
     speaker_counts: dict[str, int] = {}
     tagged_history: list[tuple[int, str, str, str, str]] = []
-    total_cues = len(split_cues)
+    completed_until = 0
     total_batches = (total_cues + batch_size - 1) // batch_size
 
+    if checkpoint_path and checkpoint_path.exists():
+        try:
+            ckpt = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            ckpt_until = int(ckpt.get("completed_until", 0))
+            if (
+                0 < ckpt_until <= total_cues
+                and len(ckpt.get("cue_speakers", [])) == total_cues
+                and len(ckpt.get("cue_deliveries", [])) == total_cues
+            ):
+                completed_until = ckpt_until
+                cue_speakers = list(ckpt["cue_speakers"])
+                cue_deliveries = list(ckpt["cue_deliveries"])
+                speaker_to_arch = dict(ckpt.get("speaker_to_arch") or speaker_to_arch)
+                speaker_counts = {str(k): int(v) for k, v in (ckpt.get("speaker_counts") or {}).items()}
+                tagged_history = [tuple(x) for x in (ckpt.get("tagged_history") or [])]
+                print(
+                    f"[llm-cast] Resuming from checkpoint at cue {completed_until}/{total_cues} "
+                    f"({len(speaker_counts)} speakers)",
+                    flush=True,
+                )
+        except (ValueError, TypeError, KeyError):
+            completed_until = 0
+
+    def _save_checkpoint(done_idx: int) -> None:
+        if not checkpoint_path:
+            return
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_ckpt = checkpoint_path.with_suffix(".tmp")
+        tmp_ckpt.write_text(
+            json.dumps(
+                {
+                    "completed_until": done_idx,
+                    "cue_speakers": cue_speakers,
+                    "cue_deliveries": cue_deliveries,
+                    "speaker_to_arch": speaker_to_arch,
+                    "speaker_counts": speaker_counts,
+                    "tagged_history": tagged_history[-context_overlap:],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        tmp_ckpt.replace(checkpoint_path)
+
     def _tag_span(lo: int, hi: int) -> None:
+        nonlocal completed_until
         lines = []
         if title_hint:
             lines.append(f"Title: {title_hint}")
@@ -181,6 +256,8 @@ def tag_cues_with_llm(
             RuntimeError,
             ValueError,
         ) as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+                raise
             if hi - lo <= 6:
                 raise
             mid = (lo + hi) // 2
@@ -220,11 +297,20 @@ def tag_cues_with_llm(
                     split_cues[i].text,
                 )
             )
+        completed_until = max(completed_until, hi)
+        _save_checkpoint(completed_until)
 
+    ran_live_batch = False
     for start in range(0, total_cues, batch_size):
         end = min(total_cues, start + batch_size)
         batch_num = start // batch_size + 1
-        _tag_span(start, end)
+        if end <= completed_until:
+            continue
+        if ran_live_batch and batch_delay_s > 0:
+            time.sleep(batch_delay_s)
+        span_lo = max(start, completed_until)
+        _tag_span(span_lo, end)
+        ran_live_batch = True
         print(
             f"[llm-cast] Tagged batch {batch_num}/{total_batches} "
             f"({end}/{total_cues} cues, {len(speaker_counts)} speakers)",
@@ -234,6 +320,8 @@ def tag_cues_with_llm(
     merged_cues, merged_speakers, merged_deliveries = merge_speaker_cues(
         split_cues, cue_speakers, deliveries=cue_deliveries
     )
+    if checkpoint_path:
+        checkpoint_path.unlink(missing_ok=True)
     used_speakers = set(merged_speakers)
     used_map = {s: speaker_to_arch.get(s, "female_warm") for s in used_speakers}
     return merged_cues, merged_speakers, used_map, merged_deliveries

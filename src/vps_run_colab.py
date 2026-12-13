@@ -134,9 +134,11 @@ def load_or_build_cast_plan(
         cutoff_ms = int(max_seconds * 1000)
         raw_cues = [c for c in raw_cues if c.start_ms < cutoff_ms]
     print(f"[llm-cast] Tagging {len(raw_cues)} cues with LLM...", flush=True)
+    ckpt_file = cache_dir / f"ckpt_{digest}.json"
     tagged_cues, tagged_spks, spk_map, tagged_delivs = tag_cues_with_llm(
         raw_cues,
         title_hint=title_hint,
+        checkpoint_path=ckpt_file,
     )
     print(f"[llm-cast] Cast map ({len(tagged_cues)} merged cues): {spk_map}", flush=True)
     payload = json.dumps(

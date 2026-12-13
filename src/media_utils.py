@@ -235,10 +235,11 @@ def cleanup_stale_files(
     removed = 0
 
     if cache_dir.exists():
-        for p in cache_dir.glob("src_*"):
-            if p.is_file() and p.stat().st_mtime < src_cutoff:
-                p.unlink(missing_ok=True)
-                removed += 1
+        for pattern in ("src_*", "ckpt_*"):
+            for p in cache_dir.glob(pattern):
+                if p.is_file() and p.stat().st_mtime < src_cutoff:
+                    p.unlink(missing_ok=True)
+                    removed += 1
 
     if jobs_dir is not None and jobs_dir.exists():
         for p in jobs_dir.glob(".compact_*"):

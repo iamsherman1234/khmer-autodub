@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import sys
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
+from llm_cast_tagger import VALID_ARCHETYPES, call_chat_completion, tag_cues_with_llm
 from srt_utils import parse_subtitles
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "colab"))
@@ -99,6 +100,104 @@ class TestLlmCastTagger(unittest.TestCase):
         self.assertEqual(len(merged_cues), 8)
         self.assertEqual(len(speakers), 8)
         self.assertIn("Splitting failed span 1-8", buf.getvalue())
+
+    def test_429_cools_down_without_splitting_batch(self) -> None:
+        class _Resp:
+            def __init__(self, body: str) -> None:
+                self._body = body.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return self._body
+
+        calls = 0
+
+        def fake_urlopen(_req, timeout=75):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise urllib.error.HTTPError("http://127.0.0.1:4041/v1", 429, "Too Many", {}, None)
+            return _Resp(json.dumps({"choices": [{"message": {"content": "ok"}}]}))
+
+        sleeps: list[float] = []
+        buf = io.StringIO()
+        with (
+            patch("llm_cast_tagger.urllib.request.urlopen", side_effect=fake_urlopen),
+            patch("llm_cast_tagger.time.sleep", side_effect=sleeps.append),
+            contextlib.redirect_stdout(buf),
+        ):
+            out = call_chat_completion("http://127.0.0.1:4041/v1", "k", "m", [{"role": "user", "content": "hi"}])
+
+        self.assertEqual(out, "ok")
+        self.assertEqual(sleeps, [25.0])
+        self.assertIn("Rate-limited (429)", buf.getvalue())
+
+    def test_checkpoint_resume_skips_completed_batches(self) -> None:
+        srt = "\n".join(
+            f"{i}\n00:00:{i:02d},000 --> 00:00:{i:02d},800\nសួស្តី {i}\n"
+            for i in range(1, 5)
+        )
+        cues = parse_subtitles(srt)
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            ckpt = Path(tmp_str) / "ckpt.json"
+            seen_batches: list[list[int]] = []
+
+            def fail_second(_base, _key, _model, messages):
+                tag_section = messages[1]["content"].split("Cues to tag (output JSON for these ids):\n", 1)[1]
+                ids = [int(line.split(".", 1)[0]) for line in tag_section.strip().splitlines()]
+                seen_batches.append(ids)
+                if 3 in ids:
+                    raise urllib.error.HTTPError("http://127.0.0.1:4041/v1", 429, "Too Many", {}, None)
+                return json.dumps(
+                    [{"id": cid, "speaker": f"SPK_{cid}", "voice": "male_adult", "delivery": "normal"} for cid in ids]
+                )
+
+            with patch("llm_cast_tagger.call_chat_completion", side_effect=fail_second):
+                with self.assertRaises(urllib.error.HTTPError):
+                    tag_cues_with_llm(
+                        cues,
+                        base_url="http://127.0.0.1:4041/v1",
+                        api_key="k",
+                        model="m",
+                        batch_size=2,
+                        checkpoint_path=ckpt,
+                        batch_delay_s=0.0,
+                    )
+
+            self.assertTrue(ckpt.exists())
+            saved = json.loads(ckpt.read_text(encoding="utf-8"))
+            self.assertEqual(saved["completed_until"], 2)
+
+            seen_batches.clear()
+
+            def succeed_all(_base, _key, _model, messages):
+                tag_section = messages[1]["content"].split("Cues to tag (output JSON for these ids):\n", 1)[1]
+                ids = [int(line.split(".", 1)[0]) for line in tag_section.strip().splitlines()]
+                seen_batches.append(ids)
+                return json.dumps(
+                    [{"id": cid, "speaker": f"SPK_{cid}", "voice": "male_adult", "delivery": "normal"} for cid in ids]
+                )
+
+            with patch("llm_cast_tagger.call_chat_completion", side_effect=succeed_all):
+                merged, _spks, _map, _deliv = tag_cues_with_llm(
+                    cues,
+                    base_url="http://127.0.0.1:4041/v1",
+                    api_key="k",
+                    model="m",
+                    batch_size=2,
+                    checkpoint_path=ckpt,
+                    batch_delay_s=0.0,
+                )
+
+            self.assertEqual(seen_batches, [[3, 4]])
+            self.assertEqual(len(merged), 4)
+            self.assertFalse(ckpt.exists())
 
 
 if __name__ == "__main__":
