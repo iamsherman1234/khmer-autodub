@@ -1,0 +1,112 @@
+"""Unit tests for SRT/VTT parsing and Khmer TTS text normalization."""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from khmer_text import integer_to_khmer, is_music_lyric_cue, normalize_khmer_for_tts
+from srt_utils import (
+    compute_cue_windows,
+    merge_speaker_cues,
+    parse_subtitles,
+    split_dual_speaker_cues,
+)
+
+
+class TestSrtUtils(unittest.TestCase):
+    def test_parse_srt_and_strip_tags(self) -> None:
+        srt = (
+            "1\n"
+            "00:00:01,000 --> 00:00:03,000\n"
+            "<i>សួស្តី</i> អ្នកទាំងអស់គ្នា!\n\n"
+            "2\n"
+            "00:00:03,500 --> 00:00:05,000\n"
+            "{\\an8}ប្រញាប់ឡើង។\n"
+        )
+        cues = parse_subtitles(srt)
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0].start_ms, 1000)
+        self.assertEqual(cues[0].end_ms, 3000)
+        self.assertEqual(cues[0].text, "សួស្តី អ្នកទាំងអស់គ្នា!")
+        self.assertEqual(cues[1].text, "ប្រញាប់ឡើង។")
+
+    def test_parse_vtt_skips_header_and_notes(self) -> None:
+        vtt = (
+            "WEBVTT\n\n"
+            "NOTE pending line\n\n"
+            "00:01.000 --> 00:02.500\n"
+            "តោះទៅ!\n"
+        )
+        cues = parse_subtitles(vtt)
+        self.assertEqual(len(cues), 1)
+        self.assertEqual(cues[0].start_ms, 1000)
+        self.assertEqual(cues[0].end_ms, 2500)
+        self.assertEqual(cues[0].text, "តោះទៅ!")
+
+    def test_compute_cue_windows_borrows_only_safe_slack(self) -> None:
+        cues = parse_subtitles(
+            "1\n00:00:01,000 --> 00:00:02,000\nA\n\n"
+            "2\n00:00:02,600 --> 00:00:04,000\nB\n\n"
+            "3\n00:00:04,050 --> 00:00:05,000\nC\n"
+        )
+        windows = compute_cue_windows(cues, max_borrow_ms=350, min_gap_ms=80)
+        # Cue 1 has 600ms gap -> 520ms safe slack -> capped at 350ms => 1350ms
+        self.assertEqual(windows[0], 1350)
+        # Cue 2 has 50ms gap (< 80ms min_gap) -> no borrowing => 1400ms
+        self.assertEqual(windows[1], 1400)
+        # Cue 3 is last -> 950ms
+        self.assertEqual(windows[2], 950)
+
+    def test_split_dual_speaker_and_merge_same_speaker(self) -> None:
+        cues = parse_subtitles(
+            "1\n00:00:01,000 --> 00:00:03,000\n-អត់ទេ -ម៉េចអញ្ចឹង?\n\n"
+            "2\n00:00:04,000 --> 00:00:05,500\nរឿងរ៉ាវយើងចាប់ផ្តើម\n\n"
+            "3\n00:00:05,700 --> 00:00:07,500\nនៅពីលើទីក្រុងញូវយ៉ក។\n"
+        )
+        split_cues = split_dual_speaker_cues(cues)
+        self.assertEqual(len(split_cues), 4)
+        self.assertEqual(split_cues[0].text, "អត់ទេ")
+        self.assertEqual(split_cues[1].text, "ម៉េចអញ្ចឹង?")
+
+        merged_cues, merged_spk, merged_deliv = merge_speaker_cues(
+            split_cues, ["SPK_A", "SPK_B", "SPK_A", "SPK_A"]
+        )
+        self.assertEqual(len(merged_cues), 3)
+        self.assertEqual(merged_spk, ["SPK_A", "SPK_B", "SPK_A"])
+        self.assertEqual(merged_deliv, ["normal", "normal", "normal"])
+        self.assertEqual(merged_cues[2].text, "រឿងរ៉ាវយើងចាប់ផ្តើម នៅពីលើទីក្រុងញូវយ៉ក។")
+        self.assertEqual(merged_cues[2].start_ms, 4000)
+        self.assertEqual(merged_cues[2].end_ms, 7500)
+
+        # Do not merge when delivery shifts from normal to urgent
+        no_merge_cues, _, no_merge_deliv = merge_speaker_cues(
+            split_cues[2:], ["SPK_A", "SPK_A"], deliveries=["normal", "urgent"]
+        )
+        self.assertEqual(len(no_merge_cues), 2)
+        self.assertEqual(no_merge_deliv, ["normal", "urgent"])
+
+
+class TestKhmerText(unittest.TestCase):
+    def test_integers(self) -> None:
+        self.assertEqual(integer_to_khmer(0), "សូន្យ")
+        self.assertEqual(integer_to_khmer(26), "ម្ភៃប្រាំមួយ")
+        self.assertEqual(integer_to_khmer(100), "មួយរយ")
+        self.assertEqual(integer_to_khmer(2026), "ពីរពាន់ម្ភៃប្រាំមួយ")
+
+    def test_normalize_numbers_percent_and_time(self) -> None:
+        self.assertEqual(
+            normalize_khmer_for_tts("ឆ្នាំ 2026 ជោគជ័យ 100% នៅម៉ោង 8:30"),
+            "ឆ្នាំ ពីរពាន់ម្ភៃប្រាំមួយ ជោគជ័យ មួយរយ ភាគរយ នៅម៉ោង ម៉ោង ប្រាំបី សាមសិប នាទី",
+        )
+        self.assertEqual(
+            normalize_khmer_for_tts("«ឆ្នាំ ២០២៦»"),
+            "ឆ្នាំ ពីរពាន់ម្ភៃប្រាំមួយ",
+        )
+        self.assertTrue(is_music_lyric_cue("♪ គឺការចេះលះបង់ ♪"))
+        self.assertFalse(is_music_lyric_cue("អាឡិចសី?"))
+
+
+if __name__ == "__main__":
+    unittest.main()

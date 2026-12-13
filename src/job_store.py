@@ -1,0 +1,210 @@
+"""SQLite job queue and completed-dub store for Khmer AutoDub."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+DEFAULT_DB_PATH = Path("/home/ubuntu/apps/video/khmer-autodub/data/autodub.db")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dub_jobs (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    media_id TEXT NOT NULL DEFAULT '',
+    autosub_key TEXT NOT NULL,
+    video_url TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'llm-cast',
+    steps INTEGER NOT NULL DEFAULT 8,
+    separate INTEGER NOT NULL DEFAULT 1,
+    bed_volume REAL NOT NULL DEFAULT 1.30,
+    max_seconds REAL,
+    output_format TEXT NOT NULL DEFAULT 'mp4',
+    state TEXT NOT NULL DEFAULT 'QUEUED',
+    progress_cues INTEGER NOT NULL DEFAULT 0,
+    total_cues INTEGER NOT NULL DEFAULT 0,
+    cast_json TEXT NOT NULL DEFAULT '{}',
+    log_tail TEXT NOT NULL DEFAULT '',
+    output_path TEXT NOT NULL DEFAULT '',
+    pixeldrain_id TEXT NOT NULL DEFAULT '',
+    pixeldrain_url TEXT NOT NULL DEFAULT '',
+    pixeldrain_direct TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dub_jobs_state_created ON dub_jobs(state, created_at);
+CREATE INDEX IF NOT EXISTS idx_dub_jobs_media ON dub_jobs(media_id, state);
+"""
+
+
+class JobStore:
+    """Thread-safe SQLite wrapper for queuing and tracking AutoDub jobs."""
+
+    def __init__(self, db_path: Path = DEFAULT_DB_PATH) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(_SCHEMA)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        return conn
+
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        item = dict(row)
+        try:
+            item["cast_map"] = json.loads(item.pop("cast_json") or "{}")
+        except ValueError:
+            item["cast_map"] = {}
+        item["separate"] = bool(item["separate"])
+        return item
+
+    def enqueue(
+        self,
+        title: str,
+        autosub_key: str,
+        video_url: str,
+        media_id: str = "",
+        mode: str = "llm-cast",
+        steps: int = 8,
+        separate: bool = True,
+        bed_volume: float = 1.30,
+        max_seconds: float | None = None,
+        output_format: str = "mp4",
+    ) -> dict[str, Any]:
+        if mode not in {"llm-cast", "cast-diarize", "auto-clone"}:
+            raise ValueError(f"Unsupported dubbing mode: {mode}")
+        if output_format not in {"mp4", "mkv", "mka"}:
+            raise ValueError(f"Unsupported output_format: {output_format}")
+
+        now = int(time.time())
+        job_id = uuid.uuid4().hex[:12]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO dub_jobs (
+                    id, title, media_id, autosub_key, video_url, mode, steps,
+                    separate, bed_volume, max_seconds, output_format, state,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
+                """,
+                (
+                    job_id,
+                    title.strip() or "Untitled",
+                    media_id.strip(),
+                    autosub_key.strip(),
+                    video_url.strip(),
+                    mode,
+                    int(steps),
+                    1 if separate else 0,
+                    float(bed_volume),
+                    float(max_seconds) if max_seconds is not None else None,
+                    output_format,
+                    now,
+                    now,
+                ),
+            )
+        job = self.get(job_id)
+        assert job is not None
+        return job
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM dub_jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row_to_dict(row)
+
+    def list_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM dub_jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [d for r in rows if (d := self._row_to_dict(r)) is not None]
+
+    def claim_next_queued(self) -> dict[str, Any] | None:
+        """Atomically claim the oldest QUEUED job for processing."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id FROM dub_jobs WHERE state = 'QUEUED' ORDER BY created_at ASC LIMIT 1"
+            ).fetchone()
+            if not row:
+                conn.commit()
+                return None
+            now = int(time.time())
+            conn.execute(
+                "UPDATE dub_jobs SET state = 'TAGGING', error = '', updated_at = ? WHERE id = ? AND state = 'QUEUED'",
+                (now, row["id"]),
+            )
+            conn.commit()
+        return self.get(row["id"])
+
+    def update(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "state",
+            "progress_cues",
+            "total_cues",
+            "log_tail",
+            "output_path",
+            "pixeldrain_id",
+            "pixeldrain_url",
+            "pixeldrain_direct",
+            "error",
+        }
+        updates: dict[str, Any] = {}
+        for k, v in fields.items():
+            if k == "cast_map":
+                updates["cast_json"] = json.dumps(v or {}, ensure_ascii=False)
+            elif k in allowed:
+                updates[k] = v
+        if not updates:
+            return self.get(job_id)
+
+        updates["updated_at"] = int(time.time())
+        cols = ", ".join(f"{k} = ?" for k in updates)
+        vals = list(updates.values()) + [job_id]
+        with self._connect() as conn:
+            conn.execute(f"UPDATE dub_jobs SET {cols} WHERE id = ?", vals)
+        return self.get(job_id)
+
+    def cancel(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE dub_jobs SET state = 'CANCELLED', updated_at = ? "
+                "WHERE id = ? AND state IN ('QUEUED', 'TAGGING', 'DUBBING', 'MUXING', 'UPLOADING')",
+                (int(time.time()), job_id),
+            )
+        return self.get(job_id)
+
+    def retry(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE dub_jobs SET state = 'QUEUED', progress_cues = 0, error = '', log_tail = '', updated_at = ? "
+                "WHERE id = ? AND state IN ('FAILED', 'CANCELLED')",
+                (int(time.time()), job_id),
+            )
+        return self.get(job_id)
+
+    def list_completed_for_media(self, media_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if media_id:
+                rows = conn.execute(
+                    "SELECT * FROM dub_jobs WHERE state = 'COMPLETED' AND pixeldrain_id != '' AND media_id = ? "
+                    "ORDER BY updated_at DESC",
+                    (media_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM dub_jobs WHERE state = 'COMPLETED' AND pixeldrain_id != '' "
+                    "ORDER BY updated_at DESC LIMIT 100"
+                ).fetchall()
+        return [d for r in rows if (d := self._row_to_dict(r)) is not None]

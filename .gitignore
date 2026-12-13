@@ -1,0 +1,15 @@
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/
+build/
+*.db
+*.db-*
+*.mp4
+*.mkv
+*.mka
+*.wav
+*.aac
+*.mp3
+*.log
