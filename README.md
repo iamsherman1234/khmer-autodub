@@ -167,7 +167,8 @@ python3 -u src/vps_run_colab.py \
 | `--mount-drive` | `false` | Mount Google Drive in Colab for HF cache persistence (`hf_cache.tar`) |
 | `--colab-full-video` | `false` | Transfer/download full source video inside Colab instead of VPS audio-only extraction & local mux |
 | `--optimize` / `--resume` | `false` | Enable `torch.compile` in VoxCPM2 / reuse cached cue `.wav` files in work-dir |
-| `--upload-pixeldrain` | `false` | Upload finished file to `https://pixeldrain.com/api/file` |
+| `--upload-pixeldrain` | `false` | Upload finished file to `https://pixeldrain.com/api/file` and auto-delete local `build/jobs/*.mp4` afterwards |
+| `--keep-output` | `false` | Keep the local output file in `build/jobs/` after Pixeldrain upload |
 
 ---
 
@@ -183,5 +184,5 @@ python3 -m unittest discover -s tests -v
 
 - **LLM Proxy `500` / `429` during large movies:** `call_chat_completion` retries `429`, `500`, `502`, `503`, `504`, `URLError`, and `TimeoutError` up to `3` attempts with exponential backoff (`2s`, `4s`, `8s`), while `batch_size=25` keeps latency comfortably under `14s` proxy timeouts and adaptive batch-halving splits any failing span cleanly into halves while logging `[llm-cast] Tagged batch X/Y (...)`.
 - **Wrong dialogue language extracted from dual-audio `.mkv`:** Pass `--audio-lang eng` (default) or another ISO 639-2 tag; `select_audio_map` queries `ffprobe` stream language tags and selects the matching stream before falling back to `0:a:0`.
-- **Large 10 GB+ BluRay / signed R2 sources:** By default `vps_run_colab.py` downloads remote video on the VPS with `curl -C - --retry 8 --retry-all-errors` (keyed without volatile URL signature query strings so retries resume cleanly), extracts only a lossless ~200 MB `.flac` audio stream to Colab T4, muxes locally on VPS, and automatically compacts to 720p H.264 if a muxed `.mp4` exceeds Pixeldrain's `10.0 GB` (`9.8 GB` safe cap) free-tier file limit. `cast_plan` JSON files are cached in `build/cache/` by SRT hash so retries skip re-running LLM batches.
+- **Large 10 GB+ BluRay / signed R2 sources:** By default `vps_run_colab.py` downloads remote video on the VPS with `curl -C - --retry 8 --retry-all-errors` (keyed without volatile URL signature query strings so retries resume cleanly), extracts only a lossless ~200 MB `.flac` audio stream to Colab T4, muxes locally on VPS, and automatically compacts to 720p H.264 if a muxed `.mp4` exceeds Pixeldrain's `10.0 GB` (`9.8 GB` safe cap) free-tier file limit. Both the source download (`src_*`) and muxed `.mp4` (`build/jobs/*.mp4`) are auto-deleted after upload (plus stale abandoned `src_*` >24h / `.compact_*` >6h files on next start), while tiny `cast_plan` JSON files stay cached in `build/cache/`.
 - **Keep Colab idle balance safe:** `vps_run_colab.py` executes `colab stop -s <session>` inside a `finally:` block so T4 sessions terminate automatically on both completion and error.

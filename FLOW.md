@@ -108,8 +108,8 @@ sequenceDiagram
 
     Run->>T4: colab download output_dub.mka
     Run->>T4: finally: colab stop -s <session>
-    Run->>Run: Local FFmpeg mux (+faststart H.264 MP4, compact if > 9.8 GB)
-    Run->>PD: Upload MP4 -> pixeldrain.com/u/<id> & /api/file/<id>
+    Run->>Run: Local FFmpeg mux (+faststart H.264 MP4, compact if > 9.8 GB) & unlink source cache
+    Run->>PD: Upload MP4 -> pixeldrain.com/u/<id> & /api/file/<id> (unlink local MP4 unless --keep-output)
     Run-->>Srv: Exit 0 -> state = COMPLETED (stream visible in Stremio)
 ```
 

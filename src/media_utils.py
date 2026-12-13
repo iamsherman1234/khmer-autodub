@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 PIXELDRAIN_SAFE_MAX_BYTES = 9_800_000_000
@@ -219,3 +220,30 @@ def mux_dubbed_media(
         )
         compact_tmp.replace(out_path)
     return out_path
+
+
+def cleanup_stale_files(
+    cache_dir: Path,
+    jobs_dir: Path | None = None,
+    max_age_hours: int = 24,
+    now: float | None = None,
+) -> int:
+    """Remove abandoned remote source caches (>max_age_hours) and stale .compact partials."""
+    current = time.time() if now is None else now
+    src_cutoff = current - (max_age_hours * 3600)
+    compact_cutoff = current - (6 * 3600)
+    removed = 0
+
+    if cache_dir.exists():
+        for p in cache_dir.glob("src_*"):
+            if p.is_file() and p.stat().st_mtime < src_cutoff:
+                p.unlink(missing_ok=True)
+                removed += 1
+
+    if jobs_dir is not None and jobs_dir.exists():
+        for p in jobs_dir.glob(".compact_*"):
+            if p.is_file() and p.stat().st_mtime < compact_cutoff:
+                p.unlink(missing_ok=True)
+                removed += 1
+
+    return removed

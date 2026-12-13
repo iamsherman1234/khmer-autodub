@@ -24,6 +24,7 @@ from env_utils import read_env_value
 from llm_cast_tagger import tag_cues_with_llm
 from media_utils import (
     PIXELDRAIN_SAFE_MAX_BYTES,
+    cleanup_stale_files,
     download_with_resume,
     extract_audio_flac,
     mux_dubbed_media,
@@ -185,6 +186,7 @@ def main() -> None:
     parser.add_argument("--optimize", action="store_true", help="Enable torch.compile optimization in VoxCPM2")
     parser.add_argument("--resume", action="store_true", help="Reuse cached cue WAVs in remote work-dir")
     parser.add_argument("--upload-pixeldrain", action="store_true")
+    parser.add_argument("--keep-output", action="store_true", help="Keep local dubbed file in build/jobs after Pixeldrain upload")
     parser.add_argument("--colab-bin", default=os.environ.get("COLAB_BIN", DEFAULT_COLAB_BIN))
     args = parser.parse_args()
 
@@ -210,6 +212,7 @@ def main() -> None:
 
         out_local = Path(args.output).resolve()
         out_local.parent.mkdir(parents=True, exist_ok=True)
+        cleanup_stale_files(DEFAULT_CACHE_DIR, out_local.parent)
         use_vps_audio_flow = (
             not args.colab_full_video
             and bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
@@ -354,6 +357,9 @@ def main() -> None:
             info = upload_pixeldrain(out_local, key)
             print(f"Pixeldrain URL: {info['url']}", flush=True)
             print(f"Pixeldrain CDN: {info['cdn']}", flush=True)
+            if not args.keep_output:
+                out_local.unlink(missing_ok=True)
+                print(f"[cleanup] Removed local output after upload: {out_local.name}", flush=True)
 
 
 if __name__ == "__main__":
