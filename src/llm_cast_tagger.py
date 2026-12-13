@@ -8,11 +8,40 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 from env_utils import read_env_value
 from srt_utils import SubtitleCue, merge_speaker_cues, split_dual_speaker_cues
 
 DEFAULT_AUTOSUB_ENV = Path("/home/ubuntu/apps/video/khmer-autosub-addon/.env")
+_PREFERRED_CHAT_MODELS = (
+    "gemini-3.6-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-flash-latest",
+    "gemini-3.5-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-pro-latest",
+)
+_EXCLUDED_MODEL_TOKENS = (
+    "image",
+    "tts",
+    "embedding",
+    "live",
+    "transcribe",
+    "lyria",
+    "robotics",
+    "computer-use",
+    "deep-research",
+    "aqa",
+    "nano-banana",
+    "decision",
+    "antigravity",
+)
 VALID_ARCHETYPES = (
     "male_commander",
     "male_gruff",
@@ -63,6 +92,62 @@ def _extract_json_array(raw: str) -> list[dict]:
     return data
 
 
+def discover_chat_models(base_url: str, api_key: str, timeout: float = 3.0) -> list[str]:
+    """Query OpenAI-compatible /models endpoint and return text-chat model IDs."""
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/models",
+        headers={"Authorization": f"Bearer {api_key}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return []
+
+    found: list[str] = []
+    for item in data.get("data", []):
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if mid.startswith("models/"):
+            mid = mid[len("models/") :]
+        lower = mid.lower()
+        if not mid or any(tok in lower for tok in _EXCLUDED_MODEL_TOKENS):
+            continue
+        found.append(mid)
+    return found
+
+
+def resolve_model_chain(
+    explicit_model: str | None,
+    base_url: str,
+    api_key: str,
+    env_path: Path = DEFAULT_AUTOSUB_ENV,
+) -> list[str]:
+    """Build ordered deduplicated fallback chain from explicit arg, .env, curated list, and /models."""
+    if explicit_model:
+        return [explicit_model.strip()]
+
+    candidates: list[str] = []
+    primary = read_env_value("GEMINI_MODEL", env_path).strip()
+    if primary:
+        candidates.append(primary)
+    for raw in read_env_value("GEMINI_FALLBACK_MODELS", env_path).split(","):
+        if raw.strip():
+            candidates.append(raw.strip())
+    candidates.extend(_PREFERRED_CHAT_MODELS)
+
+    discovered = discover_chat_models(base_url, api_key)
+    if discovered:
+        # Filter curated candidates against live /models when available, then append other chat models.
+        disc_set = set(discovered)
+        filtered = [m for m in candidates if m in disc_set]
+        candidates = filtered + [m for m in discovered if m not in filtered]
+
+    ordered = list(dict.fromkeys(m for m in candidates if m))
+    return ordered or list(_PREFERRED_CHAT_MODELS)
+
+
 def call_chat_completion(
     base_url: str,
     api_key: str,
@@ -71,22 +156,28 @@ def call_chat_completion(
     timeout: int = 75,
     max_retries: int = 3,
     rate_limit_retries: int = 5,
+    fallback_models: list[str] | None = None,
+    on_model_selected: Callable[[str], None] | None = None,
 ) -> str:
-    """Send an OpenAI-compatible chat completion request with error & 429 cooldown retries."""
-    payload = json.dumps(
-        {
-            "model": model,
-            "messages": messages,
-            "temperature": 0.1,
-            "max_tokens": 4096,
-        }
-    ).encode("utf-8")
+    """Send chat completion with multi-model fallback on 404/429/5xx and cooldown backoff."""
+    candidates = list(dict.fromkeys([model, *(fallback_models or [])]))
     last_exc: Exception | None = None
-    transient_attempts = 0
-    rl_attempts = 0
+    transient_cycles = 0
+    rl_cycles = 0
     rl_waits = (25.0, 45.0, 60.0, 60.0)
+    idx = 0
+    tried_this_cycle = 0
 
-    while True:
+    while candidates:
+        cur_model = candidates[idx % len(candidates)]
+        payload = json.dumps(
+            {
+                "model": cur_model,
+                "messages": messages,
+                "temperature": 0.1,
+                "max_tokens": 4096,
+            }
+        ).encode("utf-8")
         req = urllib.request.Request(
             f"{base_url.rstrip('/')}/chat/completions",
             data=payload,
@@ -101,38 +192,77 @@ def call_chat_completion(
             content = data["choices"][0]["message"].get("content", "")
             if not content:
                 raise RuntimeError(f"Empty LLM content: {data}")
+            if on_model_selected:
+                on_model_selected(cur_model)
             return content
         except urllib.error.HTTPError as exc:
             last_exc = exc
+            tried_this_cycle += 1
+            if exc.code in {400, 404} and len(candidates) > 1:
+                print(f"[llm-cast] {cur_model} unavailable (HTTP {exc.code}); dropping.", flush=True)
+                candidates.pop(idx % len(candidates))
+                idx = idx % len(candidates) if candidates else 0
+                tried_this_cycle = max(0, tried_this_cycle - 1)
+                continue
             if exc.code == 429:
-                rl_attempts += 1
-                if rl_attempts >= rate_limit_retries:
+                if tried_this_cycle < len(candidates):
+                    next_idx = (idx + 1) % len(candidates)
+                    print(
+                        f"[llm-cast] {cur_model} rate-limited (429); switching to {candidates[next_idx]}...",
+                        flush=True,
+                    )
+                    idx = next_idx
+                    continue
+                rl_cycles += 1
+                tried_this_cycle = 0
+                if rl_cycles >= rate_limit_retries:
                     raise
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                wait_s = rl_waits[min(rl_attempts - 1, len(rl_waits) - 1)]
+                wait_s = rl_waits[min(rl_cycles - 1, len(rl_waits) - 1)]
                 if retry_after:
                     try:
                         wait_s = max(wait_s, min(90.0, float(retry_after)))
                     except ValueError:
                         pass
                 print(
-                    f"[llm-cast] Rate-limited (429), cooling down {wait_s:.0f}s "
-                    f"(retry {rl_attempts}/{rate_limit_retries - 1})...",
+                    f"[llm-cast] Rate-limited (429) on all {len(candidates)} models, "
+                    f"cooling down {wait_s:.0f}s (retry {rl_cycles}/{rate_limit_retries - 1})...",
                     flush=True,
                 )
                 time.sleep(wait_s)
+                idx = (idx + 1) % len(candidates)
                 continue
             if exc.code not in {500, 502, 503, 504}:
                 raise
-            transient_attempts += 1
-            if transient_attempts >= max_retries:
+            if tried_this_cycle < len(candidates):
+                next_idx = (idx + 1) % len(candidates)
+                print(
+                    f"[llm-cast] {cur_model} failed (HTTP {exc.code}); switching to {candidates[next_idx]}...",
+                    flush=True,
+                )
+                idx = next_idx
+                continue
+            transient_cycles += 1
+            tried_this_cycle = 0
+            if transient_cycles >= max_retries:
                 raise
         except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
             last_exc = exc
-            transient_attempts += 1
-            if transient_attempts >= max_retries:
+            tried_this_cycle += 1
+            if tried_this_cycle < len(candidates):
+                next_idx = (idx + 1) % len(candidates)
+                print(
+                    f"[llm-cast] {cur_model} error ({exc}); switching to {candidates[next_idx]}...",
+                    flush=True,
+                )
+                idx = next_idx
+                continue
+            transient_cycles += 1
+            tried_this_cycle = 0
+            if transient_cycles >= max_retries:
                 raise
-        time.sleep(2 ** transient_attempts)
+        time.sleep(2 ** transient_cycles)
+        idx = (idx + 1) % len(candidates)
     assert last_exc is not None
     raise last_exc
 
@@ -156,13 +286,16 @@ def tag_cues_with_llm(
 
     resolved_base = (base_url or read_env_value("GEMINI_BASE_URL", env_path)).rstrip("/")
     resolved_key = api_key if api_key is not None else read_env_value("GEMINI_API_KEY", env_path)
-    resolved_model = (
-        model
-        or read_env_value("GEMINI_FALLBACK_MODELS", env_path).split(",")[0].strip()
-        or "gemini-3-flash-preview"
-    )
     if not resolved_base or not resolved_key:
         raise RuntimeError("Missing LLM base URL or API key for character tagging")
+
+    model_chain = resolve_model_chain(model, resolved_base, resolved_key, env_path=env_path)
+    print(f"[llm-cast] Model fallback chain: {', '.join(model_chain[:6])}", flush=True)
+
+    def _promote_model(chosen: str) -> None:
+        if chosen in model_chain and model_chain[0] != chosen:
+            model_chain.remove(chosen)
+            model_chain.insert(0, chosen)
 
     total_cues = len(split_cues)
     cue_speakers: list[str] = ["SPK_Default"] * total_cues
@@ -242,11 +375,13 @@ def tag_cues_with_llm(
             raw = call_chat_completion(
                 resolved_base,
                 resolved_key,
-                resolved_model,
+                model_chain[0],
                 [
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": "\n".join(lines)},
                 ],
+                fallback_models=model_chain[1:],
+                on_model_selected=_promote_model,
             )
             items = _extract_json_array(raw)
         except (

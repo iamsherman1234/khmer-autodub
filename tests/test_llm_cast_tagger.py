@@ -12,7 +12,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from llm_cast_tagger import VALID_ARCHETYPES, call_chat_completion, tag_cues_with_llm
+from llm_cast_tagger import (
+    VALID_ARCHETYPES,
+    call_chat_completion,
+    resolve_model_chain,
+    tag_cues_with_llm,
+)
 from srt_utils import parse_subtitles
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "colab"))
@@ -71,7 +76,7 @@ class TestLlmCastTagger(unittest.TestCase):
         )
         cues = parse_subtitles(srt)
 
-        def fake_call(_base, _key, _model, messages):
+        def fake_call(_base, _key, _model, messages, **_kwargs):
             prompt = messages[1]["content"]
             tag_section = prompt.split("Cues to tag (output JSON for these ids):\n", 1)[1]
             ids = [int(line.split(".", 1)[0]) for line in tag_section.strip().splitlines()]
@@ -148,7 +153,7 @@ class TestLlmCastTagger(unittest.TestCase):
             ckpt = Path(tmp_str) / "ckpt.json"
             seen_batches: list[list[int]] = []
 
-            def fail_second(_base, _key, _model, messages):
+            def fail_second(_base, _key, _model, messages, **_kwargs):
                 tag_section = messages[1]["content"].split("Cues to tag (output JSON for these ids):\n", 1)[1]
                 ids = [int(line.split(".", 1)[0]) for line in tag_section.strip().splitlines()]
                 seen_batches.append(ids)
@@ -176,7 +181,7 @@ class TestLlmCastTagger(unittest.TestCase):
 
             seen_batches.clear()
 
-            def succeed_all(_base, _key, _model, messages):
+            def succeed_all(_base, _key, _model, messages, **_kwargs):
                 tag_section = messages[1]["content"].split("Cues to tag (output JSON for these ids):\n", 1)[1]
                 ids = [int(line.split(".", 1)[0]) for line in tag_section.strip().splitlines()]
                 seen_batches.append(ids)
@@ -198,6 +203,68 @@ class TestLlmCastTagger(unittest.TestCase):
             self.assertEqual(seen_batches, [[3, 4]])
             self.assertEqual(len(merged), 4)
             self.assertFalse(ckpt.exists())
+
+    def test_multi_model_fallback_rotates_on_429_and_404(self) -> None:
+        class _Resp:
+            def __init__(self, body: str) -> None:
+                self._body = body.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self) -> bytes:
+                return self._body
+
+        tried: list[str] = []
+        selected: list[str] = []
+
+        def fake_urlopen(req, timeout=75):
+            body = json.loads(req.data.decode("utf-8"))
+            m = body["model"]
+            tried.append(m)
+            if m == "bad-404":
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            if m == "busy-429":
+                raise urllib.error.HTTPError(req.full_url, 429, "Rate Limit", {}, None)
+            return _Resp(json.dumps({"choices": [{"message": {"content": "ok-fallback"}}]}))
+
+        with (
+            patch("llm_cast_tagger.urllib.request.urlopen", side_effect=fake_urlopen),
+            patch("llm_cast_tagger.time.sleep") as mocked_sleep,
+        ):
+            out = call_chat_completion(
+                "http://127.0.0.1:4041/v1",
+                "k",
+                "bad-404",
+                [{"role": "user", "content": "hi"}],
+                fallback_models=["busy-429", "gemini-3.6-flash"],
+                on_model_selected=selected.append,
+            )
+
+        self.assertEqual(out, "ok-fallback")
+        self.assertEqual(tried, ["bad-404", "busy-429", "gemini-3.6-flash"])
+        self.assertEqual(selected, ["gemini-3.6-flash"])
+        mocked_sleep.assert_not_called()
+
+    def test_resolve_model_chain_filters_non_chat_models(self) -> None:
+        fake_discovered = [
+            "gemini-3-flash-preview",
+            "gemini-3.6-flash",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-custom-chat",
+        ]
+        with (
+            patch("llm_cast_tagger.discover_chat_models", return_value=fake_discovered),
+            patch("llm_cast_tagger.read_env_value", side_effect=lambda k, _p: "gemini-3.6-flash" if k == "GEMINI_MODEL" else ""),
+        ):
+            chain = resolve_model_chain(None, "http://127.0.0.1:4041/v1", "k")
+
+        self.assertEqual(chain[0], "gemini-3.6-flash")
+        self.assertIn("gemini-3.1-flash-lite-preview", chain)
+        self.assertEqual(chain[-1], "gemini-custom-chat")
 
 
 if __name__ == "__main__":
