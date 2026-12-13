@@ -20,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from autosub_client import AutosubClient
+from colab_pool import ColabPool
 from dashboard_ui import DASHBOARD_HTML
 from dub_queue_worker import DubQueueWorker
 from env_utils import read_env_value
@@ -190,6 +191,19 @@ def make_handler(
                 if not self._require_admin():
                     return
                 return self._send_json(200, addon_client.list_presets())
+
+            if path == "/api/colab-pool":
+                if not self._require_admin():
+                    return
+                profiles = [
+                    {
+                        "name": p.name,
+                        "authenticated": p.is_authenticated(),
+                        "has_proxy": bool(p.proxy_url),
+                    }
+                    for p in ColabPool().list_profiles()
+                ]
+                return self._send_json(200, profiles)
 
             if path == "/api/addon/catalog":
                 if not self._require_admin():

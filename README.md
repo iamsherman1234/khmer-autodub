@@ -27,8 +27,9 @@ Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS 
 | [`src/dashboard_ui.py`](src/dashboard_ui.py) | Embedded HTML/CSS/JS dashboard UI for browsing `khmer-autosub-addon` tracks, queuing jobs, live log tailing, and Pixeldrain links |
 | [`src/job_store.py`](src/job_store.py) | Thread-safe SQLite WAL job store (`data/autodub.db`) tracking states, cue progress, cast maps, log tails, and Pixeldrain URLs |
 | [`src/dub_queue_worker.py`](src/dub_queue_worker.py) | Background queue consumer spawning `src/vps_run_colab.py` sequentially and streaming live progress into `JobStore` |
-| [`src/vps_run_colab.py`](src/vps_run_colab.py) | Resumable VPS downloader, `cast_plan` cache (`build/cache/`), audio-only Colab T4 orchestrator, and Pixeldrain uploader |
-| [`src/media_utils.py`](src/media_utils.py) | Shared FFmpeg/FFprobe stream mapper, resumable `curl -C -` downloader, lossless `.flac` extractor, and Pixeldrain-safe `.mp4` muxer |
+| [`src/vps_run_colab.py`](src/vps_run_colab.py) | Resumable VPS downloader, `cast_plan` cache (`build/cache/`), audio-only Colab T4 orchestrator, Colab account pool, and Pixeldrain uploader |
+| [`src/colab_pool.py`](src/colab_pool.py) | Multi-account XDG-isolated `google-colab-cli` pool & HTTPS proxy failover (`503` rotation across profiles) |
+| [`src/media_utils.py`](src/media_utils.py) | Multi-engine downloader (`N_m3u8DL-RE` + `yt-dlp` + `ffmpeg` for HLS/DASH; `aria2c` + `curl -C -` + cache verification for MP4/MKV), FFmpeg mapper & Pixeldrain-safe `.mp4` muxer |
 | [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=25`, `context_overlap=6`, `max_retries=3` backoff, adaptive batch-halving, per-batch progress) |
 | [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`) |
 | [`src/stremio_addon_client.py`](src/stremio_addon_client.py) | Stremio catalog & stream resolver (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`, `Cinemeta`, and custom `stremio://` manifests) |
@@ -71,6 +72,7 @@ Each character can switch dynamically across three delivery styles per cue (`nor
 | `PORT` | Listen port for `dashboard_server.py` (default `7225`) |
 | `AUTODUB_ADMIN_TOKEN` | Admin token required via HTTP `Basic` or `Bearer` auth for `/` and `/api/*` |
 | `COLAB_BIN` | Path to `google-colab-cli` binary (default `/home/ubuntu/sandbox/colab-cli-test/bin/colab`) |
+| `COLAB_HTTPS_PROXY` | Optional HTTP/HTTPS proxy URL passed to `google-colab-cli` |
 
 ### Sibling Service `.env` Files Used Automatically
 
@@ -121,6 +123,7 @@ Public endpoints (`/health`, `/manifest.json`, `/catalog/*`, `/stream/*`) requir
 | `GET` | `/api/addons` | Admin | List preset Stremio addons (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`) |
 | `GET` | `/api/addon/catalog?type=...&source=...&q=...` | Admin | Search movies/series or browse trending via addon catalogs & Cinemeta |
 | `GET` | `/api/addon/streams?type=...&id=...&source=...` | Admin | Resolve & rank playable video streams (`< 9.8 GB` H.264 MP4 prioritized) |
+| `GET` | `/api/colab-pool` | Admin | List Colab pool profiles, authentication status, and proxy flag |
 | `GET` | `/api/jobs` | Admin | List queued, active, and completed jobs |
 | `POST` | `/api/jobs` | Admin | Enqueue a new dub job (`title`, `autosub_key`, `video_url`, optional `media_id`, `mode`, `steps`, `separate`, `bed_volume`, `max_seconds`, `output_format`) |
 | `POST` | `/api/jobs/:id/cancel` | Admin | Mark job `CANCELLED` and terminate active subprocess if running |
@@ -169,6 +172,8 @@ python3 -u src/vps_run_colab.py \
 | `--optimize` / `--resume` | `false` | Enable `torch.compile` in VoxCPM2 / reuse cached cue `.wav` files in work-dir |
 | `--upload-pixeldrain` | `false` | Upload finished file to `https://pixeldrain.com/api/file` and auto-delete local `build/jobs/*.mp4` afterwards |
 | `--keep-output` | `false` | Keep the local output file in `build/jobs/` after Pixeldrain upload |
+| `--list-colab-pool` / `--add-colab-account <name>` | — | Inspect or authorize additional Google accounts in `~/.config/colab-pool/` for `503` rotation |
+| `--colab-proxy <url>` | `""` | Optional HTTPS proxy URL passed to `google-colab-cli` |
 
 ---
 

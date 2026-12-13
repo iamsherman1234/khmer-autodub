@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -69,24 +71,166 @@ def probe_video_codec(media_path: str) -> str:
         return ""
 
 
-def download_with_resume(url: str, dest: Path) -> Path:
-    """Download URL with curl retries/resume, or FFmpeg remux if HLS (.m3u8)."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if ".m3u8" in url.lower():
-        run_cmd(
+def probe_remote_headers(url: str, timeout: int = 8) -> tuple[int | None, bool]:
+    """Return (content_length_bytes, accepts_byte_ranges) from final HTTP headers."""
+    try:
+        out = subprocess.check_output(
+            ["curl", "-sSIL", "--max-time", str(timeout), url],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        return None, False
+
+    length: int | None = None
+    accepts_ranges = False
+    for line in out.splitlines():
+        low = line.strip().lower()
+        if low.startswith("content-length:"):
+            val = low.split(":", 1)[1].strip()
+            if val.isdigit():
+                length = int(val)
+        elif low.startswith("accept-ranges:"):
+            accepts_ranges = "bytes" in low.split(":", 1)[1]
+    return length, accepts_ranges
+
+
+def is_complete_media_file(path: Path, expected_bytes: int | None = None) -> bool:
+    """Verify local media file matches expected size (if known) and probes cleanly."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    size = path.stat().st_size
+    if expected_bytes is not None:
+        if size != expected_bytes:
+            return False
+    elif size < 1024 * 1024:
+        return False
+    try:
+        out = subprocess.check_output(
             [
-                "ffmpeg",
-                "-y",
-                "-i",
-                url,
-                "-c",
-                "copy",
-                "-bsf:a",
-                "aac_adtstoasc",
-                str(dest),
-            ]
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return float(out) > 1.0
+    except (subprocess.CalledProcessError, ValueError):
+        return False
+
+
+def _find_tool(name: str, fallback_path: str) -> str | None:
+    return shutil.which(name) or (fallback_path if Path(fallback_path).is_file() else None)
+
+
+def _download_manifest_stream(url: str, dest: Path) -> Path:
+    """Download HLS (.m3u8) or DASH (.mpd) using N_m3u8DL-RE -> yt-dlp -> ffmpeg."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    nm3u8 = _find_tool("N_m3u8DL-RE", "/usr/local/bin/N_m3u8DL-RE")
+    ytdlp = _find_tool("yt-dlp", "/usr/local/bin/yt-dlp")
+
+    with tempfile.TemporaryDirectory() as tmp_str:
+        tmp_dir = Path(tmp_str)
+        if nm3u8:
+            print(f"[video] Downloading stream via N_m3u8DL-RE (16 threads)...", flush=True)
+            res = subprocess.run(
+                [
+                    nm3u8,
+                    url,
+                    "--save-dir",
+                    str(tmp_dir),
+                    "--tmp-dir",
+                    str(tmp_dir / "tmp"),
+                    "--save-name",
+                    "stream",
+                    "--thread-count",
+                    "16",
+                    "--download-retry-count",
+                    "5",
+                    "--auto-select",
+                    "--no-log",
+                    "-M",
+                    "format=mp4",
+                ]
+            )
+            candidates = sorted(
+                (p for p in tmp_dir.glob("stream*") if p.is_file() and p.stat().st_size > 0),
+                key=lambda p: -p.stat().st_size,
+            )
+            if res.returncode == 0 and candidates:
+                shutil.move(str(candidates[0]), str(dest))
+                return dest
+            print(f"[video] N_m3u8DL-RE failed (exit {res.returncode}); falling back...", flush=True)
+
+        if ytdlp:
+            print("[video] Downloading stream via yt-dlp...", flush=True)
+            yt_out = tmp_dir / "yt_stream.%(ext)s"
+            res = subprocess.run(
+                [ytdlp, "--concurrent-fragments", "8", "--retries", "5", "-o", str(yt_out), url]
+            )
+            candidates = sorted(
+                (p for p in tmp_dir.glob("yt_stream*") if p.is_file() and p.stat().st_size > 0),
+                key=lambda p: -p.stat().st_size,
+            )
+            if res.returncode == 0 and candidates:
+                shutil.move(str(candidates[0]), str(dest))
+                return dest
+
+    print("[video] Falling back to FFmpeg stream copy...", flush=True)
+    run_cmd(["ffmpeg", "-y", "-i", url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(dest)])
+    return dest
+
+
+def download_with_resume(url: str, dest: Path) -> Path:
+    """Download media via cache check, N_m3u8DL-RE/yt-dlp (HLS/DASH), aria2c, or curl."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    low_url = url.lower()
+    if re.search(r"\.(m3u8|mpd)(?:$|\?)", low_url) or "manifest.m3u8" in low_url:
+        if is_complete_media_file(dest):
+            print(f"[video] Reusing cached stream: {dest.name}", flush=True)
+            return dest
+        return _download_manifest_stream(url, dest)
+
+    expected_bytes, supports_ranges = probe_remote_headers(url)
+    if is_complete_media_file(dest, expected_bytes=expected_bytes):
+        print(
+            f"[video] Reusing verified local cache: {dest.name} ({dest.stat().st_size / 1e6:.1f} MB)",
+            flush=True,
         )
         return dest
+
+    aria2 = _find_tool("aria2c", "/usr/bin/aria2c")
+    if aria2 and supports_ranges:
+        print(f"[video] Downloading via aria2c (8 connections) -> {dest.name}", flush=True)
+        res = subprocess.run(
+            [
+                aria2,
+                "-x",
+                "8",
+                "-s",
+                "8",
+                "-k",
+                "1M",
+                "-c",
+                "--allow-overwrite=true",
+                "--file-allocation=none",
+                "--console-log-level=warn",
+                "-d",
+                str(dest.parent),
+                "-o",
+                dest.name,
+                url,
+            ]
+        )
+        if res.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+            return dest
+
     base_cmd = [
         "curl",
         "-fSL",
@@ -96,14 +240,26 @@ def download_with_resume(url: str, dest: Path) -> Path:
         "3",
         "--retry-all-errors",
     ]
-    res = subprocess.run([*base_cmd, "-C", "-", "-o", str(dest), url])
-    if res.returncode != 0 and dest.exists():
-        # Retry fresh once in case upstream rejects range or partial file hit HTTP 416.
+    if supports_ranges:
+        res = subprocess.run([*base_cmd, "-C", "-", "-o", str(dest), url])
+        if res.returncode != 0 and dest.exists():
+            dest.unlink(missing_ok=True)
+            res = subprocess.run([*base_cmd, "-o", str(dest), url])
+    else:
         dest.unlink(missing_ok=True)
         res = subprocess.run([*base_cmd, "-o", str(dest), url])
-    if res.returncode != 0:
-        raise RuntimeError(f"Download failed (curl exit {res.returncode}): {url}")
-    return dest
+
+    if res.returncode == 0:
+        return dest
+
+    ytdlp = _find_tool("yt-dlp", "/usr/local/bin/yt-dlp")
+    if ytdlp:
+        print("[video] Direct curl failed; attempting yt-dlp fallback...", flush=True)
+        yt_res = subprocess.run([ytdlp, "--retries", "5", "-o", str(dest), url])
+        if yt_res.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+            return dest
+
+    raise RuntimeError(f"Download failed (curl exit {res.returncode}): {url}")
 
 
 def extract_audio_flac(

@@ -20,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from autosub_client import AutosubClient
+from colab_pool import ColabPool, ColabProfile
 from env_utils import read_env_value
 from llm_cast_tagger import tag_cues_with_llm
 from media_utils import (
@@ -32,13 +33,19 @@ from media_utils import (
 from srt_utils import load_subtitles
 
 DEFAULT_COLAB_BIN = "/home/ubuntu/sandbox/colab-cli-test/bin/colab"
+DEFAULT_ENV_PATH = ROOT_DIR / ".env"
 DEFAULT_PIXELDRAIN_ENV = Path("/home/ubuntu/apps/bridges/pixeldrain-worker/scripts/.env")
 DEFAULT_CACHE_DIR = ROOT_DIR / "build" / "cache"
 
 
-def run_colab(colab_bin: str, args: list[str], stdin_text: str | None = None) -> None:
+def run_colab(
+    colab_bin: str,
+    args: list[str],
+    stdin_text: str | None = None,
+    env: dict[str, str] | None = None,
+) -> None:
     cmd = [colab_bin, *args]
-    res = subprocess.run(cmd, input=stdin_text, text=True)
+    res = subprocess.run(cmd, input=stdin_text, text=True, env=env)
     if res.returncode != 0:
         raise RuntimeError(f"Colab command failed ({res.returncode}): {' '.join(cmd)}")
 
@@ -160,7 +167,9 @@ def _cached_source_path(video_url: str, cache_dir: Path) -> Path:
     parsed = urllib.parse.urlparse(video_url)
     url_hash = hashlib.sha256(f"{parsed.netloc}{parsed.path}".encode("utf-8")).hexdigest()[:16]
     suffix = Path(parsed.path).suffix.lower()
-    if suffix not in {".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts"}:
+    if suffix in {".m3u8", ".mpd"} or "manifest.m3u8" in video_url.lower():
+        suffix = ".mp4"
+    elif suffix not in {".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts"}:
         suffix = ".media"
     return cache_dir / f"src_{url_hash}{suffix}"
 
@@ -168,6 +177,9 @@ def _cached_source_path(video_url: str, cache_dir: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Khmer AutoDub job on Colab T4 from VPS")
     parser.add_argument("--list-autosub", nargs="?", const="", default=None, help="List cached Khmer tracks from khmer-autosub-addon")
+    parser.add_argument("--list-colab-pool", action="store_true", help="List configured Colab pool accounts and auth status")
+    parser.add_argument("--add-colab-account", default=None, help="Authorize an additional Google account profile (e.g. acc2)")
+    parser.add_argument("--colab-proxy", default=None, help="Optional HTTPS proxy URL for Colab CLI traffic")
     parser.add_argument("--video", help="Local video file path or remote video URL")
     parser.add_argument("--srt", help="Local Khmer SRT/VTT path")
     parser.add_argument("--autosub-key", help="Export Khmer SRT directly from khmer-autosub-addon cache_key")
@@ -191,6 +203,25 @@ def main() -> None:
     parser.add_argument("--keep-output", action="store_true", help="Keep local dubbed file in build/jobs after Pixeldrain upload")
     parser.add_argument("--colab-bin", default=os.environ.get("COLAB_BIN", DEFAULT_COLAB_BIN))
     args = parser.parse_args()
+    colab_proxy = (
+        args.colab_proxy
+        or os.environ.get("COLAB_HTTPS_PROXY")
+        or read_env_value("COLAB_HTTPS_PROXY", DEFAULT_ENV_PATH)
+    )
+    pool = ColabPool()
+
+    if args.list_colab_pool:
+        for prof in pool.list_profiles():
+            print(
+                f"{prof.name:16s} | auth={prof.is_authenticated()} | "
+                f"proxy={prof.proxy_url or colab_proxy or '-'}"
+            )
+        return
+
+    if args.add_colab_account:
+        prof = pool.register_account(args.add_colab_account, args.colab_bin, proxy_url=colab_proxy)
+        print(f"Profile '{prof.name}' authenticated={prof.is_authenticated()} ({prof.keyring_path()})")
+        return
 
     if args.list_autosub is not None:
         list_autosub_tracks(args.list_autosub)
@@ -275,16 +306,26 @@ def main() -> None:
             if is_local_video:
                 uploads.append((Path(args.video).resolve(), remote_video))
 
-        run_colab(args.colab_bin, ["new", "-s", args.session, "--gpu", args.gpu])
+        active_profile: ColabProfile = pool.allocate_session(
+            colab_bin=args.colab_bin,
+            session=args.session,
+            gpu=args.gpu,
+            fallback_proxy=colab_proxy,
+        )
+        colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
         try:
             if args.mount_drive:
-                run_colab(args.colab_bin, ["drivemount", "-s", args.session])
+                run_colab(args.colab_bin, ["drivemount", "-s", args.session], env=colab_env)
 
             setup_py = "import os\nos.makedirs('/content/autodub/src', exist_ok=True)\n"
-            run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py)
+            run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py, env=colab_env)
 
             for local_p, remote_p in uploads:
-                run_colab(args.colab_bin, ["upload", "-s", args.session, str(local_p), remote_p])
+                run_colab(
+                    args.colab_bin,
+                    ["upload", "-s", args.session, str(local_p), remote_p],
+                    env=colab_env,
+                )
 
             worker_args = [
                 "--video",
@@ -329,13 +370,15 @@ def main() -> None:
                 args.colab_bin,
                 ["exec", "-s", args.session, "--timeout", "1800"],
                 stdin_text=runner_code,
+                env=colab_env,
             )
             run_colab(
                 args.colab_bin,
                 ["download", "-s", args.session, remote_out, str(colab_download_target)],
+                env=colab_env,
             )
         finally:
-            subprocess.run([args.colab_bin, "stop", "-s", args.session], check=False)
+            subprocess.run([args.colab_bin, "stop", "-s", args.session], env=colab_env, check=False)
 
         if use_vps_audio_flow:
             assert local_source_vid is not None

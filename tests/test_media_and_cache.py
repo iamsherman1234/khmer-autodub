@@ -10,7 +10,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from media_utils import cleanup_stale_files, select_audio_map
+from media_utils import (
+    cleanup_stale_files,
+    download_with_resume,
+    is_complete_media_file,
+    select_audio_map,
+)
 from srt_utils import SubtitleCue
 from vps_run_colab import _cached_source_path, load_or_build_cast_plan
 
@@ -93,6 +98,35 @@ class TestMediaAndCache(unittest.TestCase):
             self.assertTrue(fresh_src.exists())
             self.assertTrue(cast_plan.exists())
             self.assertTrue(active_out.exists())
+
+    def test_is_complete_media_file_and_cache_reuse_skips_curl(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            f = Path(tmp_str) / "movie.mp4"
+            f.write_bytes(b"0" * 2048)
+
+            with patch("media_utils.subprocess.check_output", return_value="120.5\n"):
+                self.assertTrue(is_complete_media_file(f, expected_bytes=2048))
+                self.assertFalse(is_complete_media_file(f, expected_bytes=4096))
+
+            with (
+                patch("media_utils.probe_remote_headers", return_value=(2048, False)),
+                patch("media_utils.is_complete_media_file", return_value=True),
+                patch("media_utils.subprocess.run") as mocked_run,
+            ):
+                got = download_with_resume("http://127.0.0.1:7220/dl/movie.mp4", f)
+                self.assertEqual(got, f)
+                mocked_run.assert_not_called()
+
+    def test_download_with_resume_routes_manifest_to_manifest_downloader(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            dest = Path(tmp_str) / "stream.mp4"
+            with (
+                patch("media_utils.is_complete_media_file", return_value=False),
+                patch("media_utils._download_manifest_stream", return_value=dest) as mocked_dl,
+            ):
+                got = download_with_resume("https://cdn.example.com/hls/manifest.m3u8", dest)
+                self.assertEqual(got, dest)
+                mocked_dl.assert_called_once()
 
 
 if __name__ == "__main__":

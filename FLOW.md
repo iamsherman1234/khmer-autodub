@@ -90,8 +90,8 @@ sequenceDiagram
         end
     end
 
-    Run->>Run: Resumable download (curl -C -) & extract 48kHz stereo input_audio.flac
-    Run->>T4: colab new -s <session> --gpu T4
+    Run->>Run: Verify complete cache or download via N_m3u8DL-RE/yt-dlp (HLS/DASH) / aria2c/curl (MP4/MKV) & extract FLAC
+    Run->>T4: ColabPool.allocate_session (rotates across accounts on HTTP 503) -> colab new --gpu T4
     Run->>T4: Upload media_utils.py, srt_utils.py, khmer_text.py, colab/*.py, SRT, input_audio.flac, cast_plan.json
     Run->>T4: colab exec dub_worker.py -> output_dub.mka (--timeout 1800 idle limit)
 
