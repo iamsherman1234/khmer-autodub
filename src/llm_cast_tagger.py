@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -66,9 +68,10 @@ def call_chat_completion(
     api_key: str,
     model: str,
     messages: list[dict[str, str]],
-    timeout: int = 60,
+    timeout: int = 75,
+    max_retries: int = 3,
 ) -> str:
-    """Send an OpenAI-compatible chat completion request and return text content."""
+    """Send an OpenAI-compatible chat completion request with retry on transient errors."""
     payload = json.dumps(
         {
             "model": model,
@@ -77,20 +80,34 @@ def call_chat_completion(
             "max_tokens": 4096,
         }
     ).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/chat/completions",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    content = data["choices"][0]["message"].get("content", "")
-    if not content:
-        raise RuntimeError(f"Empty LLM content: {data}")
-    return content
+    last_exc: Exception | None = None
+    for attempt in range(max_retries):
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/chat/completions",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            content = data["choices"][0]["message"].get("content", "")
+            if not content:
+                raise RuntimeError(f"Empty LLM content: {data}")
+            return content
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in {429, 500, 502, 503, 504} or attempt == max_retries - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
+            last_exc = exc
+            if attempt == max_retries - 1:
+                raise
+        time.sleep(2 ** (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 def tag_cues_with_llm(
