@@ -1,28 +1,181 @@
 # Khmer AutoDub (`khmer-autodub`)
 
-Automated Khmer movie/anime dubbing studio bridging your ARM64 VPS (`google-colab-cli` + `khmer-autosub-addon`) with a free Google Colab T4 GPU running `ravuthz/VoxCPM2-khmer` + Demucs + FFmpeg, plus a SQLite job queue, web dashboard, and Stremio addon.
+Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS control plane (`google-colab-cli`, `khmer-autosub-addon`, SQLite job queue, web dashboard, and Stremio addon) with a free Google Colab T4 GPU worker running `ravuthz/VoxCPM2-khmer`, Demucs vocal/M&E separation, and FFmpeg sidechain mixing.
+
+> For full architecture diagrams, state transitions, and audio/subtitle signal processing details, see [FLOW.md](FLOW.md).
+
+---
+
+## Key Capabilities
+
+- **Zero-GPU-Cost VPS Control Plane:** The dashboard, queue worker, subtitle exporter, and Stremio server run lightweight on a VPS (`127.0.0.1:7225`), bursting heavy GPU workloads onto ephemeral free Colab T4 sessions (`colab new` $\rightarrow$ `exec` $\rightarrow$ `download` $\rightarrow$ `colab stop`).
+- **Integrated Khmer Subtitles:** Pulls translated `.srt` tracks straight from [`khmer-autosub-addon`](http://127.0.0.1:7205) (`--autosub-key` or `--autosub-query`), or accepts local `.srt`/`.vtt` files.
+- **Three Casting & Voice Modes:**
+  - `llm-cast` *(default)* — LLM dialogue director tags per-cue speaker identity, selects from **14 Khmer voice archetypes**, and assigns `normal` / `urgent` / `soft` emotional delivery with sliding context overlap and exponential-backoff retries.
+  - `cast-diarize` — Audio speaker diarization (`microsoft/wavlm-base-plus-sv` embeddings + `librosa.yin` pitch F0 estimation) locked to consistent Khmer cast voices.
+  - `auto-clone` — Clones the original actor timbre per cue from separated source vocals.
+- **Broadcast-Style Audio Mix:** Chunked `htdemucs` vocal/M&E separation keeps sound effects and score intact (`bed_gain=1.30` by default with `--separate`), applying `sidechaincompress` ducking and `alimiter` so Khmer speech stays crisp over action scenes.
+- **Browser & Stremio Playback Ready:** Automatically transcodes non-H.264 video (`h264_nvenc` / `libx264`) or stream-copies H.264 with `-movflags +faststart` into `.mp4`, uploads to Pixeldrain (`https://pixeldrain.com/api/file/<id>`), and exposes completed dubs via Stremio (`/manifest.json`, `/catalog/movie/khmer-autodub.json`, `/stream/:type/:id.json`).
+
+---
 
 ## Project Layout
 
-- `src/dashboard_server.py` & `src/dashboard_ui.py` — Web dashboard (`http://127.0.0.1:7225`), REST job API, and Stremio addon (`/manifest.json`, `/catalog/movie/khmer-autodub.json`, `/stream/:type/:id.json`)
-- `src/job_store.py` & `src/dub_queue_worker.py` — SQLite WAL job queue (`data/autodub.db`) and sequential Colab T4 background runner
-- `src/llm_cast_tagger.py` — 14-voice speaker & `normal` / `urgent` / `soft` delivery tagger using your local LLM proxy
-- `src/autosub_client.py` — Bridge to `khmer-autosub-addon` (`http://127.0.0.1:7205`)
-- `src/srt_utils.py` & `src/khmer_text.py` — `.srt`/`.vtt` parser, dual-speaker turn splitting, same-speaker clause merging, and Khmer speech normalizer
-- `colab/diarizer.py` & `colab/dub_worker.py` — Colab T4 worker (14-voice Khmer cast bank, chunked Demucs, `VoxCPM2-khmer`, `atempo` sync, gentle sidechain ducking, auto H.264 `.mp4` / `.mkv` / `.mka`)
-- `src/vps_run_colab.py` — CLI runner (`colab new` $\rightarrow$ `upload` $\rightarrow$ `exec` $\rightarrow$ `download` $\rightarrow$ Pixeldrain upload $\rightarrow$ `colab stop`)
-- `ecosystem.config.cjs` — PM2 process config (`khmer-autodub` on `127.0.0.1:7225`)
+| Path | Role |
+| :--- | :--- |
+| [`src/dashboard_server.py`](src/dashboard_server.py) | `ThreadingHTTPServer` serving the admin web UI, `/api/*` endpoints, `/health`, and Stremio addon routes (`--host 127.0.0.1 --port 7225`) |
+| [`src/dashboard_ui.py`](src/dashboard_ui.py) | Embedded HTML/CSS/JS dashboard UI for browsing `khmer-autosub-addon` tracks, queuing jobs, live log tailing, and Pixeldrain links |
+| [`src/job_store.py`](src/job_store.py) | Thread-safe SQLite WAL job store (`data/autodub.db`) tracking states, cue progress, cast maps, log tails, and Pixeldrain URLs |
+| [`src/dub_queue_worker.py`](src/dub_queue_worker.py) | Background queue consumer spawning `src/vps_run_colab.py` sequentially and streaming live progress into `JobStore` |
+| [`src/vps_run_colab.py`](src/vps_run_colab.py) | End-to-end VPS $\leftrightarrow$ Colab T4 CLI orchestrator + Pixeldrain uploader |
+| [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=55`, `context_overlap=8`, `max_retries=3` backoff, per-batch stdout progress) |
+| [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`) |
+| [`src/srt_utils.py`](src/srt_utils.py) | `.srt`/`.vtt` parser, dual-speaker turn splitting (`split_dual_speaker_cues`), same-speaker/delivery clause merging (`merge_speaker_cues`), and safe timing windows (`compute_cue_windows`) |
+| [`src/khmer_text.py`](src/khmer_text.py) | Khmer speech normalizer (integers, percentages, time expressions) & music/lyric cue filter (`is_music_lyric_cue`) |
+| [`src/env_utils.py`](src/env_utils.py) | Lightweight `.env` reader helper |
+| [`colab/diarizer.py`](colab/diarizer.py) | 14-voice `CAST_SPECS`, 3 `DELIVERY_STYLES`, cast bank reference generator (`build_khmer_cast_bank`), and WavLM + F0 diarizer |
+| [`colab/dub_worker.py`](colab/dub_worker.py) | Colab T4 worker: FFmpeg stream map selection (`select_audio_map`), chunked Demucs separation, `VoxCPM2-khmer` synthesis, `atempo` window fitting, sidechain mix, and H.264 `+faststart` mux |
+| [`ecosystem.config.cjs`](ecosystem.config.cjs) | PM2 runtime configuration (`khmer-autodub`) |
+| [`tests/`](tests/) | Unit test suite (`test_autosub_client.py`, `test_dashboard_server.py`, `test_job_store.py`, `test_llm_cast_tagger.py`, `test_text_and_srt.py`) |
 
-## Running
+---
 
-1. **Start / check the Dashboard & Stremio server (already running in PM2):**
-   ```bash
-   pm2 start ecosystem.config.cjs
-   ```
-   - Dashboard UI: `https://autodub.sudolocal.qzz.io/` (login user `admin`, password = `AUTODUB_ADMIN_TOKEN` in `.env`)
-   - Stremio Manifest: `https://autodub.sudolocal.qzz.io/manifest.json`
+## 14-Voice Cast Bank & Deliveries
 
-2. **Run tests:**
-   ```bash
-   python3 -m unittest discover -s tests -v
-   ```
+Defined in [`colab/diarizer.py`](colab/diarizer.py) and validated against [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py):
+
+| Male Archetypes | Female Archetypes |
+| :--- | :--- |
+| `male_commander` — Authoritative military commander | `female_warrior` — Sharp, commanding leader/fighter |
+| `male_gruff` — Gravelly tough veteran | `female_warm` — Warm expressive mother / lead |
+| `male_deep` — Deep, warm, steady father | `female_soft` — Gentle, tender, emotional |
+| `male_adult` — Natural adult male hero | `female_young` — Bright expressive teenage girl |
+| `male_brisk` — Crisp, fast-paced soldier / operator | `female_mature` — Calm grandmother / queen |
+| `male_young` — Bright youthful teen boy | `female_child` — High-pitched little girl |
+| `male_elder` — Wise elderly grandfather / king | |
+| `male_boy` — Light young boy child | |
+
+Each character can switch dynamically across three delivery styles per cue (`normal`, `urgent` with $1.14\times$ level boost, and `soft` with $0.86\times$ level trim) while keeping the speaker's core vocal timbre locked.
+
+---
+
+## Configuration & Environment Variables
+
+### Local `.env` (`/home/ubuntu/apps/video/khmer-autodub/.env`)
+
+| Variable | Description |
+| :--- | :--- |
+| `HOST` | Bind address for `dashboard_server.py` (default `127.0.0.1`) |
+| `PORT` | Listen port for `dashboard_server.py` (default `7225`) |
+| `AUTODUB_ADMIN_TOKEN` | Admin token required via HTTP `Basic` or `Bearer` auth for `/` and `/api/*` |
+| `COLAB_BIN` | Path to `google-colab-cli` binary (default `/home/ubuntu/sandbox/colab-cli-test/bin/colab`) |
+
+### Sibling Service `.env` Files Used Automatically
+
+- **Khmer Autosub & LLM Proxy** (`/home/ubuntu/apps/video/khmer-autosub-addon/.env`):
+  - `ADMIN_TOKEN` — Bearer token for `http://127.0.0.1:7205`
+  - `GEMINI_BASE_URL`, `GEMINI_API_KEY`, `GEMINI_FALLBACK_MODELS` — OpenAI-compatible LLM endpoint used by `llm_cast_tagger.py` (default fallback model `gemini-3-flash-preview` at `http://127.0.0.1:4041/v1`)
+- **Pixeldrain Uploader** (`/home/ubuntu/apps/bridges/pixeldrain-worker/scripts/.env`):
+  - `PIXELDRAIN_API_KEY` — API key used when uploading final outputs with `--upload-pixeldrain`
+
+---
+
+## Running & Deployment
+
+### 1. Start or Reload via PM2
+
+```bash
+pm2 start ecosystem.config.cjs
+```
+
+- **Local server:** `http://127.0.0.1:7225`
+- **Public HTTPS route (Cloudflare Tunnel):** `https://autodub.sudolocal.qzz.io/`
+- **Dashboard login:** HTTP Basic Auth with username `admin` (any username works; password checked against `AUTODUB_ADMIN_TOKEN` via `hmac.compare_digest`)
+- **Stremio Addon Manifest URL:** `https://autodub.sudolocal.qzz.io/manifest.json` *(public, CORS-enabled)*
+
+> **Note:** If a dubbing job is actively running, avoid restarting PM2 mid-job unless you want to terminate its child worker process. Edits to `src/llm_cast_tagger.py` and `src/vps_run_colab.py` automatically take effect on the next queued job because `DubQueueWorker` spawns `vps_run_colab.py` in a fresh Python subprocess per job.
+
+### 2. Direct Server Execution (Development)
+
+```bash
+python3 src/dashboard_server.py --host 127.0.0.1 --port 7225
+# Pass --no-worker to serve UI/API without starting DubQueueWorker
+```
+
+---
+
+## HTTP API & Stremio Endpoints
+
+Public endpoints (`/health`, `/manifest.json`, `/catalog/*`, `/stream/*`) require no authentication; admin UI & `/api/*` endpoints require `Authorization: Basic ...` or `Authorization: Bearer <AUTODUB_ADMIN_TOKEN>`.
+
+| Method | Path | Auth | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | Liveness check (`{"status": "ok"}`) |
+| `GET` | `/manifest.json` | Public | Stremio addon manifest (`org.khmerautodub.addon`) |
+| `GET` | `/catalog/movie/khmer-autodub.json` | Public | Catalog of completed jobs with Pixeldrain streams |
+| `GET` | `/stream/:type/:id.json` | Public | Resolves `tt...` IMDb IDs or `autodub:<job_id>` to direct Pixeldrain stream URLs |
+| `GET` | `/` | Admin | Web Studio dashboard UI |
+| `GET` | `/api/autosub?q=...` | Admin | Search cached Khmer subtitle tracks from `khmer-autosub-addon` |
+| `GET` | `/api/jobs` | Admin | List queued, active, and completed jobs |
+| `POST` | `/api/jobs` | Admin | Enqueue a new dub job (`title`, `autosub_key`, `video_url`, optional `media_id`, `mode`, `steps`, `separate`, `bed_volume`, `max_seconds`, `output_format`) |
+| `POST` | `/api/jobs/:id/cancel` | Admin | Mark job `CANCELLED` and terminate active subprocess if running |
+| `POST` | `/api/jobs/:id/retry` | Admin | Reset a `FAILED` or `CANCELLED` job back to `QUEUED` |
+
+---
+
+## CLI Usage (`vps_run_colab.py`)
+
+List cached tracks in `khmer-autosub-addon`:
+
+```bash
+python3 -u src/vps_run_colab.py --list-autosub "Peabody"
+```
+
+Run a full or sliced dubbing job on Colab T4 with LLM cast tagging, Demucs vocal separation, boosted M&E bed, and Pixeldrain upload:
+
+```bash
+python3 -u src/vps_run_colab.py \
+  --video examples/peabody_egypt_scene.mp4 \
+  --srt examples/peabody_egypt_scene.km.srt \
+  --output examples/peabody_egypt_dubbed.mp4 \
+  --llm-cast \
+  --separate \
+  --bed-volume 1.30 \
+  --steps 8 \
+  --upload-pixeldrain
+```
+
+### Key CLI Flags
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--video` | — | Local media path or `http(s)://` video URL |
+| `--srt` / `--autosub-key` / `--autosub-query` | — | Local `.srt`/`.vtt` path, exact cache key, or title/IMDb search query |
+| `--output` | — | Output file (`.mp4`, `.mkv`, or audio-only `.mka`/`.aac`/`.mp3`/`.wav`) |
+| `--llm-cast` / `--cast-diarize` / `--auto-clone` | — | Casting strategy (`--llm-cast` runs locally on VPS before booting Colab) |
+| `--separate` | `false` | Enable chunked Demucs separation for preserved M&E sound effects |
+| `--bed-volume` | `1.30` w/ `--separate`, `0.38` w/o | Background M&E bed gain before sidechain ducking |
+| `--audio-lang` | `eng` | Preferred FFmpeg audio stream language tag for multi-track `.mkv` inputs |
+| `--steps` | `8` | VoxCPM2 diffusion inference timesteps |
+| `--max-seconds` | `None` | Limit dubbed cues (and video mux trim) to first $N$ seconds |
+| `--session` / `--gpu` | `autodub` / `T4` | Colab session identifier and GPU tier |
+| `--mount-drive` | `false` | Mount Google Drive in Colab for HF cache persistence (`hf_cache.tar`) |
+| `--optimize` / `--resume` | `false` | Enable `torch.compile` in VoxCPM2 / reuse cached cue `.wav` files in work-dir |
+| `--upload-pixeldrain` | `false` | Upload finished file to `https://pixeldrain.com/api/file` |
+
+---
+
+## Testing
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+---
+
+## Troubleshooting
+
+- **LLM Proxy `500` / `429` during large movies:** `call_chat_completion` automatically retries `429`, `500`, `502`, `503`, `504`, `URLError`, and `TimeoutError` up to `3` attempts with exponential backoff (`2s`, `4s`, `8s`), while logging `[llm-cast] Tagged batch X/Y (...)` per 55-cue batch.
+- **Wrong dialogue language extracted from dual-audio `.mkv`:** Pass `--audio-lang eng` (default) or another ISO 639-2 tag; `select_audio_map` queries `ffprobe` stream language tags and selects the matching stream before falling back to `0:a:0`.
+- **Browser only downloads instead of streaming video:** Always generate `.mp4` output rather than `.mkv`/HEVC—`dub_worker.py` automatically transcodes non-H.264 streams to H.264 (`yuv420p`) and adds `-movflags +faststart`, and uses direct `https://pixeldrain.com/api/file/<id>` for reliable `206 Partial Content` streaming.
+- **Keep Colab idle balance safe:** `vps_run_colab.py` executes `colab stop -s <session>` inside a `finally:` block so T4 sessions terminate automatically on both completion and error.

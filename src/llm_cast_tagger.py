@@ -140,9 +140,12 @@ def tag_cues_with_llm(
     speaker_to_arch: dict[str, str] = {"SPK_Default": "female_warm"}
     speaker_counts: dict[str, int] = {}
     tagged_history: list[tuple[int, str, str, str, str]] = []
+    total_cues = len(split_cues)
+    total_batches = (total_cues + batch_size - 1) // batch_size
 
-    for start in range(0, len(split_cues), batch_size):
-        end = min(len(split_cues), start + batch_size)
+    for start in range(0, total_cues, batch_size):
+        end = min(total_cues, start + batch_size)
+        batch_num = start // batch_size + 1
         ctx_start = max(0, start - context_overlap)
 
         lines = []
@@ -203,6 +206,12 @@ def tag_cues_with_llm(
                     split_cues[i].text,
                 )
             )
+
+        print(
+            f"[llm-cast] Tagged batch {batch_num}/{total_batches} "
+            f"({end}/{total_cues} cues, {len(speaker_counts)} speakers)",
+            flush=True,
+        )
 
     merged_cues, merged_speakers, merged_deliveries = merge_speaker_cues(
         split_cues, cue_speakers, deliveries=cue_deliveries
