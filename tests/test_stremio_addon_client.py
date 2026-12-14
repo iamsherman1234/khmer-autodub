@@ -110,6 +110,43 @@ class TestStremioAddonClient(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["name"], "Mr. Peabody & Sherman")
 
+    def test_get_media_metadata_enriches_tmdb_cast_and_gender(self) -> None:
+        client = StremioAddonClient(tmdb_api_key="test_tmdb_key")
+
+        def _fake_fetch(url: str, timeout: float = 7.0):
+            if "v3-cinemeta.strem.io" in url:
+                return {
+                    "meta": {
+                        "id": "tt12042730",
+                        "name": "Project Hail Mary",
+                        "year": "2026",
+                        "runtime": "157 min",
+                        "genres": ["Adventure", "Sci-Fi"],
+                        "moviedb_id": 687163,
+                        "poster": "https://example.com/poster.jpg",
+                        "cast": ["Ryan Gosling", "Sandra Hüller"],
+                    }
+                }
+            if "/movie/687163/credits" in url:
+                return {
+                    "cast": [
+                        {"name": "Ryan Gosling", "character": "Ryland Grace", "gender": 2, "order": 0, "profile_path": "/rg.jpg"},
+                        {"name": "Sandra Hüller", "character": "Eva Stratt", "gender": 1, "order": 1, "profile_path": "/sh.jpg"},
+                    ]
+                }
+            return {}
+
+        with patch("stremio_addon_client._fetch_json", side_effect=_fake_fetch):
+            meta = client.get_media_metadata("tt12042730", "movie")
+        self.assertEqual(meta["suggested_voice_profile"], "human")
+        self.assertEqual(meta["runtime"], "157 min")
+        self.assertEqual(len(meta["cast"]), 2)
+        self.assertEqual(meta["cast"][0]["character"], "Ryland Grace")
+        self.assertEqual(meta["cast"][0]["gender"], "male")
+        self.assertEqual(meta["cast"][0]["suggested_archetype"], "male_adult")
+        self.assertEqual(meta["cast"][1]["gender"], "female")
+        self.assertEqual(meta["cast"][1]["suggested_archetype"], "female_warrior")
+
 
 if __name__ == "__main__":
     unittest.main()

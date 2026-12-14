@@ -13,6 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR / "colab"))
 
 import diarizer
+import dub_worker
 from diarizer import (
     _read_wav_mono,
     _write_wav_mono,
@@ -122,6 +123,38 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
 
         chosen, f0 = select_better_take("male_adult", "bad", 215.0, "good", 122.0)
         self.assertEqual((chosen, f0), ("good", 122.0))
+
+    def test_smart_bed_preserves_singing_vocals_in_songs_while_muting_dialogue(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            sr = 8000
+            total_s = 10
+            # Build 10s track: orig = loud 440Hz "vocal/singing" + 0.1 noise; no_vocals = quiet 0.05 instrumental
+            t = [i / sr for i in range(sr * total_s)]
+            orig = [0.8 * math.sin(2.0 * math.pi * 440.0 * x) for x in t]
+            no_vocals = [0.05 * math.sin(2.0 * math.pi * 220.0 * x) for x in t]
+            orig_p = tmp_dir / "orig.wav"
+            nv_p = tmp_dir / "no_vocals.wav"
+            out_p = tmp_dir / "smart_bed.wav"
+            _write_wav_mono(orig_p, orig, sr)
+            _write_wav_mono(nv_p, no_vocals, sr)
+
+            # Speech at 1.0s-2.0s and 8.0s-9.0s; 3.5s-6.5s is a song / lyric cue (3.0s gap > merge_gap_ms)
+            dub_worker.build_smart_bed_wav(
+                orig_wav=orig_p,
+                no_vocals_wav=nv_p,
+                dubbed_spans_ms=[(1000, 2000), (8000, 9000)],
+                music_lyric_spans_ms=[(3500, 6500)],
+                bed_gain=1.30,
+                fade_ms=100,
+                out_wav=out_p,
+                work_dir=tmp_dir,
+            )
+            mixed, _ = _read_wav_mono(out_p)
+            speech_rms = math.sqrt(sum(x * x for x in mixed[int(1.2 * sr) : int(1.8 * sr)]) / (0.6 * sr))
+            song_rms = math.sqrt(sum(x * x for x in mixed[int(4.0 * sr) : int(6.0 * sr)]) / (2.0 * sr))
+            self.assertLess(speech_rms, 0.08)
+            self.assertGreater(song_rms, 0.35)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,7 @@ from media_utils import (
     mux_dubbed_media,
 )
 from srt_utils import load_subtitles
+from stremio_addon_client import StremioAddonClient
 
 DEFAULT_COLAB_BIN = "/home/ubuntu/sandbox/colab-cli-test/bin/colab"
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
@@ -260,9 +262,26 @@ def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None)
     if not cast_overrides:
         return plan_obj
     spk_map = dict(plan_obj.get("speaker_to_archetype") or {})
+    norm_overrides: dict[str, str] = {}
+    for k, v in cast_overrides.items():
+        if v not in VALID_ARCHETYPES:
+            continue
+        nk = re.sub(r"[^a-z0-9]+", " ", str(k).lower()).strip()
+        if nk:
+            norm_overrides[nk] = v
     changed: dict[str, str] = {}
-    for spk, arch in cast_overrides.items():
-        if spk in spk_map and arch in VALID_ARCHETYPES and spk_map[spk] != arch:
+    for spk in list(spk_map.keys()):
+        arch = cast_overrides.get(spk)
+        if arch not in VALID_ARCHETYPES:
+            norm_spk = re.sub(r"[^a-z0-9]+", " ", spk.lower()).strip()
+            arch = norm_overrides.get(norm_spk)
+            if not arch and norm_spk:
+                spk_toks = [t for t in norm_spk.split() if len(t) >= 3]
+                for nk, nv in norm_overrides.items():
+                    if norm_spk in nk.split() or any(t in nk.split() for t in spk_toks):
+                        arch = nv
+                        break
+        if arch in VALID_ARCHETYPES and spk_map[spk] != arch:
             spk_map[spk] = arch
             changed[spk] = arch
     if not changed:
@@ -282,6 +301,7 @@ def load_or_build_cast_plan(
     autosub_key: str | None = None,
     cast_overrides: dict[str, str] | None = None,
     on_progress=None,
+    media_id: str = "",
 ) -> Path:
     """Reuse local or khmer-autosub-addon cast plan for the same SRT, or tag and share it."""
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -330,6 +350,20 @@ def load_or_build_cast_plan(
     if max_seconds is not None:
         cutoff_ms = int(max_seconds * 1000)
         raw_cues = [c for c in raw_cues if c.start_ms < cutoff_ms]
+    metadata_cast: list[dict] | None = None
+    mid = (media_id or "").strip()
+    if mid.startswith("tt"):
+        try:
+            meta = StremioAddonClient().get_media_metadata(mid)
+            metadata_cast = meta.get("cast") or None
+            if metadata_cast:
+                print(
+                    f"[llm-cast] Loaded metadata cast hints ({len(metadata_cast)} actors/characters) for {mid}",
+                    flush=True,
+                )
+        except Exception:
+            metadata_cast = None
+
     print(f"[llm-cast] Tagging {len(raw_cues)} cues with LLM...", flush=True)
     if on_progress:
         on_progress(0, len(raw_cues), {})
@@ -339,6 +373,7 @@ def load_or_build_cast_plan(
         title_hint=title_hint,
         checkpoint_path=ckpt_file,
         on_progress=on_progress,
+        metadata_cast=metadata_cast,
     )
     plan_obj = {
         "cues": [asdict(c) for c in tagged_cues],
@@ -447,6 +482,7 @@ def main() -> None:
                 out_path=tmp_dir / "cast_plan.json",
                 autosub_key=args.autosub_key,
                 cast_overrides=parsed_overrides,
+                media_id=args.media_id,
             )
 
         out_local = Path(args.output).resolve()

@@ -94,6 +94,8 @@ DASHBOARD_HTML = """<!doctype html>
       </div>
       <div class="list" id="movieList"></div>
 
+      <div id="metaCastBox" class="list" style="display:none; max-height:240px; margin-top:10px; border:1px solid var(--border); border-radius:8px; padding:10px; background:#0b101b;"></div>
+
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
         <h3 style="margin:0;">Video Streams</h3>
         <button class="sec" style="padding:5px 10px; font-size:12px;" onclick="loadStreamsForCurrent()">Fetch Streams</button>
@@ -256,13 +258,106 @@ async function loadCatalog(browseTrending = false) {
   `).join('');
 }
 
+let metaRolePicks = {};
+
+function _normRole(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function onMetaRoleSelect(sel) {
+  const roleKey = sel.dataset.role || '';
+  const arch = sel.value;
+  if (roleKey) {
+    metaRolePicks[roleKey] = arch;
+    castOverrides[roleKey] = arch;
+    for (const spk of Object.keys(castOverrides)) {
+      const ns = _normRole(spk);
+      const nr = _normRole(roleKey);
+      if (ns === nr || (ns.length >= 3 && nr.split(' ').includes(ns)) || (nr.length >= 3 && ns.split(' ').includes(nr))) {
+        castOverrides[spk] = arch;
+      }
+    }
+  }
+  if (castPreviewBtn && castPreviewBtn.dataset.role === roleKey) stopCastAudio();
+}
+
+async function loadMediaMeta(mediaId, mediaType = 'movie') {
+  const box = document.getElementById('metaCastBox');
+  if (!mediaId) {
+    box.style.display = 'none';
+    return;
+  }
+  const baseId = String(mediaId).split(':')[0].trim();
+  box.style.display = 'flex';
+  box.innerHTML = '<div class="meta">Fetching movie metadata &amp; real cast (' + esc(baseId) + ')...</div>';
+  try {
+    const res = await fetch('/api/addon/meta?type=' + encodeURIComponent(mediaType) + '&id=' + encodeURIComponent(baseId));
+    const data = await res.json();
+    if (!res.ok) {
+      box.innerHTML = '<div class="meta">Metadata unavailable (' + esc(data.error || ('HTTP ' + res.status)) + ').</div>';
+      return;
+    }
+    const genres = (data.genres || []).join(', ');
+    const suggested = data.suggested_voice_profile || 'human';
+    const vpSel = document.getElementById('voice_profile');
+    if (vpSel && vpSel.value === 'auto') {
+      document.getElementById('formMsg').textContent = 'Metadata loaded · Auto Voice Bank detected: ' + suggested.toUpperCase() + (genres ? ' (' + genres + ')' : '');
+    }
+    const archs = data.archetypes || [];
+    const cast = data.cast || [];
+    const header = `
+      <div style="display:flex; gap:10px; align-items:center; width:100%; padding-bottom:6px; border-bottom:1px solid var(--border);">
+        ${data.poster ? `<img class="poster" src="${esc(data.poster)}" loading="lazy" alt="" style="width:42px; height:60px;" />` : ''}
+        <div style="min-width:0; flex:1;">
+          <div><strong>${esc(data.title || baseId)}</strong> ${data.year ? `<span class="meta">(${esc(data.year)})</span>` : ''}</div>
+          <div class="meta">${[data.runtime, genres, 'Suggested Bank: ' + suggested].filter(Boolean).join(' · ')}</div>
+        </div>
+        <span class="pill ok">${esc(suggested.toUpperCase())}</span>
+      </div>
+    `;
+    if (!cast.length) {
+      box.innerHTML = header + '<div class="meta">No cast credits listed for this title.</div>';
+      return;
+    }
+    box.innerHTML = header + cast.map(c => {
+      const charName = (c.character || '').replace(/\\([^)]*\\)/g, '').trim() || c.actor || '';
+      const roleKey = charName.replace(/\\s+/g, '_');
+      const curArch = metaRolePicks[roleKey] || c.suggested_archetype || 'female_warm';
+      if (roleKey) castOverrides[roleKey] = curArch;
+      return `
+        <div class="item">
+          <div style="display:flex; gap:8px; align-items:center; min-width:0;">
+            ${c.profile_url ? `<img src="${esc(c.profile_url)}" loading="lazy" alt="" style="width:28px; height:28px; border-radius:50%; object-fit:cover;" />` : ''}
+            <div style="min-width:0;">
+              <div><strong>${esc(charName || c.actor)}</strong>${c.actor && charName && c.actor !== charName ? ` <span class="meta">· ${esc(c.actor)}</span>` : ''}</div>
+              <div class="meta">${esc(c.gender || 'unknown')} · auto: ${esc(c.suggested_archetype || '')}</div>
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select data-role="${esc(roleKey)}" style="width:auto; min-width:155px;" onchange="onMetaRoleSelect(this)">
+              ${archs.map(a => `<option value="${esc(a)}" ${a === curArch ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+            </select>
+            <button type="button" class="sec" data-role="${esc(roleKey)}" style="padding:7px 10px; min-width:36px;" title="Play selected voice" onclick="toggleCastVoice(this)">▶</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<div class="meta">Metadata error: ' + esc(err && err.message ? err.message : err) + '</div>';
+  }
+}
+
 async function pickMovie(title, mediaId, mediaType) {
   document.getElementById('title').value = title;
   document.getElementById('media_id').value = mediaId;
   document.getElementById('mediaType').value = mediaType === 'series' ? 'series' : 'movie';
   toggleEpisodeInput();
   document.getElementById('q').value = mediaId || title;
+  metaRolePicks = {};
+  castOverrides = {};
+  document.getElementById('castPreviewBox').style.display = 'none';
   await Promise.all([
+    loadMediaMeta(mediaId, mediaType),
     loadAutosub(true, title),
     loadStreams(mediaId, mediaType),
   ]);
@@ -271,7 +366,10 @@ async function pickMovie(title, mediaId, mediaType) {
 async function loadStreamsForCurrent() {
   const mediaId = document.getElementById('media_id').value.trim() || document.getElementById('movieQ').value.trim();
   const mediaType = document.getElementById('mediaType').value;
-  await loadStreams(mediaId, mediaType);
+  await Promise.all([
+    loadMediaMeta(mediaId, mediaType),
+    loadStreams(mediaId, mediaType),
+  ]);
 }
 
 async function loadStreams(mediaId, mediaType = 'movie') {
@@ -368,10 +466,13 @@ function pickTrack(title, mediaId, key) {
   document.getElementById('title').value = title;
   document.getElementById('media_id').value = mediaId;
   document.getElementById('autosub_key').value = key;
+  metaRolePicks = {};
   castOverrides = {};
   document.getElementById('castPreviewBox').style.display = 'none';
   if (mediaId) {
-    loadStreams(mediaId, document.getElementById('mediaType').value);
+    const mType = document.getElementById('mediaType').value;
+    loadMediaMeta(mediaId, mType);
+    loadStreams(mediaId, mType);
   }
 }
 
@@ -402,8 +503,10 @@ function toggleCastVoice(btn) {
   const samePlaying = castPreviewBtn === btn && castPreviewAudio && !castPreviewAudio.paused;
   stopCastAudio();
   if (samePlaying) return;
+  const sel = btn.parentElement ? btn.parentElement.querySelector('select') : null;
   const spk = btn.dataset.speaker || '';
-  const arch = castOverrides[spk] || 'female_warm';
+  const roleKey = btn.dataset.role || '';
+  const arch = (sel && sel.value) || castOverrides[spk] || metaRolePicks[roleKey] || 'female_warm';
   const audio = new Audio('/api/voice-bank/file/cast_' + encodeURIComponent(arch) + '__normal.wav?v=' + Date.now());
   castPreviewAudio = audio;
   castPreviewBtn = btn;
@@ -463,10 +566,20 @@ async function previewCast() {
         await new Promise(r => setTimeout(r, 2500));
         continue;
       }
-      const castMap = data.cast_map || {};
+      const castMap = Object.assign({}, data.cast_map || {});
       const counts = data.counts || {};
       const archs = data.archetypes || [];
-      castOverrides = Object.assign({}, castMap);
+      for (const spk of Object.keys(castMap)) {
+        const ns = _normRole(spk);
+        for (const [rk, rv] of Object.entries(metaRolePicks)) {
+          const nr = _normRole(rk);
+          if (ns === nr || (ns.length >= 3 && nr.split(' ').includes(ns)) || (nr.length >= 3 && ns.split(' ').includes(nr))) {
+            castMap[spk] = rv;
+            break;
+          }
+        }
+      }
+      castOverrides = Object.assign({}, castOverrides, castMap);
       const entries = Object.entries(castMap).sort((a, b) => (counts[b[0]] || 0) - (counts[a[0]] || 0));
       stopCastAudio();
       box.style.display = 'flex';

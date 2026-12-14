@@ -342,6 +342,22 @@ class TestDashboardServer(unittest.TestCase):
                 with urllib.request.urlopen(sel_req) as r:
                     self.assertEqual(r.status, 200)
                 self.assertEqual((bank_dir / "cast_male_boy__normal.wav").read_bytes(), b"RIFFnewboy")
+
+                fake_meta = {
+                    "id": "tt12042730",
+                    "type": "movie",
+                    "title": "Project Hail Mary",
+                    "genres": ["Sci-Fi"],
+                    "suggested_voice_profile": "human",
+                    "cast": [{"actor": "Ryan Gosling", "character": "Ryland Grace", "gender": "male", "suggested_archetype": "male_adult"}],
+                }
+                with patch("stremio_addon_client.StremioAddonClient.get_media_metadata", return_value=fake_meta):
+                    with urllib.request.urlopen(f"{base}/api/addon/meta?type=movie&id=tt12042730") as mr:
+                        self.assertEqual(mr.status, 200)
+                        mdata = json.loads(mr.read().decode())
+                        self.assertEqual(mdata["cast"][0]["actor"], "Ryan Gosling")
+                        self.assertEqual(mdata["suggested_voice_profile"], "human")
+                        self.assertIn("male_adult", mdata["archetypes"])
             finally:
                 server.shutdown()
                 server.server_close()

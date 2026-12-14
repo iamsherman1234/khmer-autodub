@@ -274,6 +274,43 @@ class TestLlmCastTagger(unittest.TestCase):
         self.assertEqual(enforce_speaker_gender_consistency("Queen_Marie", "male_elder"), "female_mature")
         self.assertEqual(enforce_speaker_gender_consistency("Social_Worker", "female_warm"), "female_warm")
 
+    def test_metadata_cast_locks_ambiguous_speaker_gender_and_injects_prompt(self) -> None:
+        meta_cast = [
+            {"actor": "Ryan Gosling", "character": "Ryland Grace", "gender": "male", "suggested_archetype": "male_adult"},
+            {"actor": "Sandra Hüller", "character": "Eva Stratt", "gender": "female", "suggested_archetype": "female_warrior"},
+        ]
+        cues = parse_subtitles(
+            "1\n00:00:01,000 --> 00:00:02,000\nសួស្តី\n\n"
+            "2\n00:00:02,500 --> 00:00:03,500\nត្រៀមខ្លួន\n"
+        )
+        # Simulate LLM returning wrong gender for ambiguous character names ("Grace" / "Stratt")
+        bad_json = json.dumps(
+            [
+                {"id": 1, "speaker": "Grace", "voice": "female_warm", "delivery": "normal"},
+                {"id": 2, "speaker": "Stratt", "voice": "male_commander", "delivery": "urgent"},
+            ]
+        )
+        seen_prompts = []
+
+        def _fake_call(_base, _key, _model, messages, **_kw):
+            seen_prompts.append(messages[1]["content"])
+            return bad_json
+
+        with patch("llm_cast_tagger.call_chat_completion", side_effect=_fake_call):
+            _merged, _spks, spk_map, _deliv = tag_cues_with_llm(
+                cues,
+                base_url="http://127.0.0.1:4041/v1",
+                api_key="test",
+                model="gemini-3.1-flash-lite-preview",
+                metadata_cast=meta_cast,
+                batch_delay_s=0.0,
+            )
+
+        self.assertIn("Verified movie cast", seen_prompts[0])
+        self.assertIn("Ryland Grace", seen_prompts[0])
+        self.assertTrue(spk_map["Grace"].startswith("male_"))
+        self.assertTrue(spk_map["Stratt"].startswith("female_"))
+
 
 if __name__ == "__main__":
     unittest.main()

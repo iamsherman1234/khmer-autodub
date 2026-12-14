@@ -84,11 +84,82 @@ _FLIP_TO_MALE = {
 _FLIP_TO_FEMALE = {v: k for k, v in _FLIP_TO_MALE.items()}
 
 
-def enforce_speaker_gender_consistency(speaker_name: str, archetype: str) -> str:
-    """Correct LLM archetype gender when speaker label carries unmistakable gender cues."""
+def build_metadata_cast_context(
+    metadata_cast: list[dict] | None,
+) -> tuple[str, dict[str, str]]:
+    """Format verified movie/series cast into an LLM prompt block and gender lookup map."""
+    if not metadata_cast:
+        return "", {}
+    lines: list[str] = []
+    gender_hints: dict[str, str] = {}
+    ignored_tokens = {
+        "the", "and", "voice", "young", "old", "dr", "mr", "mrs", "ms",
+        "man", "woman", "boy", "girl", "king", "queen", "guard", "soldier",
+    }
+    token_genders: dict[str, set[str]] = {}
+    for entry in metadata_cast[:16]:
+        if not isinstance(entry, dict):
+            continue
+        actor = str(entry.get("actor") or "").strip()
+        character = str(entry.get("character") or "").strip()
+        gender = str(entry.get("gender") or "unknown").strip().lower()
+        arch = str(entry.get("suggested_archetype") or "").strip()
+        if not actor and not character:
+            continue
+        char_clean = re.sub(r"\([^)]*\)", "", character).strip()
+        desc = char_clean or actor
+        if actor and char_clean:
+            desc = f"{char_clean} (played by {actor}"
+        elif actor:
+            desc = f"{actor} (cast"
+        else:
+            desc = f"{char_clean} (character"
+        if gender in {"male", "female"}:
+            desc += f", {gender}"
+        if arch in VALID_ARCHETYPES:
+            desc += f" -> prefer {arch}"
+        desc += ")"
+        lines.append(f"- {desc}")
+
+        if char_clean and gender in {"male", "female"}:
+            norm_full = re.sub(r"[^a-z0-9]+", " ", char_clean.lower()).strip()
+            if norm_full:
+                gender_hints[norm_full] = gender
+            for tok in norm_full.split():
+                if len(tok) >= 3 and tok not in ignored_tokens:
+                    token_genders.setdefault(tok, set()).add(gender)
+
+    for tok, genders in token_genders.items():
+        if len(genders) == 1:
+            gender_hints.setdefault(tok, next(iter(genders)))
+
+    summary = "Verified movie cast (match speaker names, genders & roles):\n" + "\n".join(lines) if lines else ""
+    return summary, gender_hints
+
+
+def enforce_speaker_gender_consistency(
+    speaker_name: str,
+    archetype: str,
+    cast_gender_hints: dict[str, str] | None = None,
+) -> str:
+    """Correct LLM archetype gender when speaker label or movie metadata gives clear gender."""
     if archetype not in VALID_ARCHETYPES:
         archetype = "female_warm"
-    tokens = [t for t in re.split(r"[^a-z]+", speaker_name.lower()) if t]
+    clean_name = re.sub(r"[^a-z0-9]+", " ", speaker_name.lower()).strip()
+    tokens = [t for t in clean_name.split() if t]
+    meta_gender = ""
+    if cast_gender_hints:
+        meta_gender = cast_gender_hints.get(clean_name, "")
+        if not meta_gender:
+            for tok in reversed(tokens):
+                if tok in cast_gender_hints:
+                    meta_gender = cast_gender_hints[tok]
+                    break
+    if meta_gender == "male":
+        return _FLIP_TO_MALE.get(archetype, "male_adult") if archetype.startswith("female_") else archetype
+    if meta_gender == "female":
+        return _FLIP_TO_FEMALE.get(archetype, "female_warm") if archetype.startswith("male_") else archetype
+
     is_female_tok = any(t in _FEMALE_SPEAKER_TOKENS for t in tokens) or any(
         k in speaker_name for k in _KHMER_FEMALE_HINTS
     )
@@ -327,11 +398,13 @@ def tag_cues_with_llm(
     checkpoint_path: Path | None = None,
     batch_delay_s: float = 0.4,
     on_progress: Callable[[int, int, dict[str, str]], None] | None = None,
+    metadata_cast: list[dict] | None = None,
 ) -> tuple[list[SubtitleCue], list[str], dict[str, str], list[str]]:
     """Split dual turns, tag speakers + delivery via LLM with checkpoints, and merge clauses."""
     split_cues = split_dual_speaker_cues(cues)
     if not split_cues:
         return [], [], {}, []
+    meta_summary, cast_gender_hints = build_metadata_cast_context(metadata_cast)
 
     resolved_base = (base_url or read_env_value("GEMINI_BASE_URL", env_path)).rstrip("/")
     resolved_key = api_key if api_key is not None else read_env_value("GEMINI_API_KEY", env_path)
@@ -406,6 +479,8 @@ def tag_cues_with_llm(
         lines = []
         if title_hint:
             lines.append(f"Title: {title_hint}")
+        if meta_summary:
+            lines.append(meta_summary)
         known_items = sorted(
             ((k, v) for k, v in speaker_to_arch.items() if k != "SPK_Default"),
             key=lambda kv: -speaker_counts.get(kv[0], 0),
@@ -464,7 +539,9 @@ def tag_cues_with_llm(
                 arch = str(item.get("voice") or "").strip()
                 if arch not in VALID_ARCHETYPES:
                     arch = speaker_to_arch.get(spk, "female_warm")
-                arch = enforce_speaker_gender_consistency(spk, arch)
+                arch = enforce_speaker_gender_consistency(
+                    spk, arch, cast_gender_hints=cast_gender_hints
+                )
                 deliv = str(item.get("delivery") or "normal").strip().lower()
                 if deliv not in VALID_DELIVERIES:
                     deliv = "normal"

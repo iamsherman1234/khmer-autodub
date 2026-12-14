@@ -242,6 +242,241 @@ def separate_stems(orig_wav: Path, work_dir: Path, chunk_sec: int = 600) -> tupl
     return merged_no_vocals, merged_vocals
 
 
+def compute_dialogue_mute_spans(
+    dubbed_spans_ms: list[tuple[int, int]],
+    music_lyric_spans_ms: list[tuple[int, int]] | None = None,
+    pre_pad_ms: int = 300,
+    post_pad_ms: int = 250,
+    merge_gap_ms: int = 1600,
+) -> list[tuple[int, int]]:
+    """Compute merged [start_ms, end_ms] intervals where original vocals must stay muted."""
+    raw_mute = [
+        (max(0, s - pre_pad_ms), max(s, e) + post_pad_ms)
+        for s, e in dubbed_spans_ms
+        if e > s
+    ]
+    if not raw_mute:
+        return []
+    raw_mute.sort()
+    merged: list[tuple[int, int]] = [raw_mute[0]]
+    for s, e in raw_mute[1:]:
+        ps, pe = merged[-1]
+        if s <= pe + merge_gap_ms:
+            merged[-1] = (ps, max(pe, e))
+        else:
+            merged.append((s, e))
+
+    # Explicit lyric cues (♪ ...) reopen vocal preservation unless overlapping actual speech.
+    if music_lyric_spans_ms:
+        carved: list[tuple[int, int]] = merged
+        for ms, me in music_lyric_spans_ms:
+            if me <= ms:
+                continue
+            next_carved: list[tuple[int, int]] = []
+            for ds, de in carved:
+                if me <= ds or ms >= de:
+                    next_carved.append((ds, de))
+                else:
+                    if ms > ds:
+                        next_carved.append((ds, ms))
+                    if me < de:
+                        next_carved.append((me, de))
+            carved = next_carved
+        merged = carved
+
+    # Restore dubbed speech cores so explicit lyric carving never lets English bleed under Khmer TTS.
+    if dubbed_spans_ms and music_lyric_spans_ms:
+        combined = sorted(merged + [(max(0, s), max(s, e)) for s, e in dubbed_spans_ms if e > s])
+        remerged: list[tuple[int, int]] = [combined[0]]
+        for s, e in combined[1:]:
+            ps, pe = remerged[-1]
+            if s <= pe + 100:
+                remerged[-1] = (ps, max(pe, e))
+            else:
+                remerged.append((s, e))
+        merged = remerged
+
+    return merged
+
+
+def _sample_keep_factor(
+    sample_idx: int,
+    mute_sample_spans: list[tuple[int, int]],
+    fade_samples: int,
+) -> float:
+    import math
+
+    keep = 1.0
+    for ms_s, ms_e in mute_sample_spans:
+        if ms_s <= sample_idx < ms_e:
+            return 0.0
+        if ms_s - fade_samples <= sample_idx < ms_s:
+            t = (sample_idx - (ms_s - fade_samples)) / max(1, fade_samples)
+            keep = min(keep, 0.5 * (1.0 + math.cos(math.pi * t)))
+        elif ms_e <= sample_idx < ms_e + fade_samples:
+            t = (sample_idx - ms_e) / max(1, fade_samples)
+            keep = min(keep, 0.5 * (1.0 - math.cos(math.pi * t)))
+    return keep
+
+
+def _mix_smart_bed_stdlib(
+    orig_src: Path,
+    no_vocals_wav: Path,
+    out_wav: Path,
+    mute_spans: list[tuple[int, int]],
+    fade_ms: int,
+    orig_rel_gain: float,
+) -> Path:
+    import array
+    import wave
+
+    with wave.open(str(no_vocals_wav), "rb") as nv_w, wave.open(str(orig_src), "rb") as orig_w:
+        sr = nv_w.getframerate()
+        ch = nv_w.getnchannels()
+        sw = nv_w.getsampwidth()
+        total_frames = min(nv_w.getnframes(), orig_w.getnframes())
+        if orig_w.getframerate() != sr or orig_w.getnchannels() != ch or sw != 2 or orig_w.getsampwidth() != 2:
+            raise RuntimeError("Mismatched WAV format in stdlib smart bed mixer")
+        fade_samples = max(1, int(sr * (fade_ms / 1000.0)))
+        mute_sample_spans = [(int(sr * (s / 1000.0)), int(sr * (e / 1000.0))) for s, e in mute_spans]
+        with wave.open(str(out_wav), "wb") as out_w:
+            out_w.setnchannels(ch)
+            out_w.setsampwidth(2)
+            out_w.setframerate(sr)
+            offset = 0
+            chunk = sr * 10
+            while offset < total_frames:
+                n = min(chunk, total_frames - offset)
+                nv_arr = array.array("h")
+                nv_arr.frombytes(nv_w.readframes(n))
+                orig_arr = array.array("h")
+                orig_arr.frombytes(orig_w.readframes(n))
+                out_arr = array.array("h", [0] * (n * ch))
+                for f in range(n):
+                    keep = _sample_keep_factor(offset + f, mute_sample_spans, fade_samples)
+                    inv = 1.0 - keep
+                    base = f * ch
+                    for c_i in range(ch):
+                        val = inv * nv_arr[base + c_i] + keep * (orig_arr[base + c_i] * orig_rel_gain)
+                        iv = int(round(val))
+                        out_arr[base + c_i] = 32767 if iv > 32767 else (-32768 if iv < -32768 else iv)
+                out_w.writeframes(out_arr.tobytes())
+                offset += n
+    return out_wav
+
+
+def build_smart_bed_wav(
+    orig_wav: Path,
+    no_vocals_wav: Path,
+    dubbed_spans_ms: list[tuple[int, int]],
+    out_wav: Path,
+    music_lyric_spans_ms: list[tuple[int, int]] | None = None,
+    bed_gain: float = 1.30,
+    fade_ms: int = 250,
+    work_dir: Path | None = None,
+) -> Path:
+    """Keep pure Demucs M&E under Khmer speech, and preserve original singing/vocals in songs."""
+    mute_spans = compute_dialogue_mute_spans(
+        dubbed_spans_ms, music_lyric_spans_ms=music_lyric_spans_ms
+    )
+    if not mute_spans:
+        return orig_wav
+
+    orig_rel_gain = min(1.0, 1.0 / max(float(bed_gain), 0.25))
+    try:
+        import numpy as np
+        import soundfile as sf
+    except ImportError:
+        return _mix_smart_bed_stdlib(
+            orig_wav, no_vocals_wav, out_wav, mute_spans, fade_ms, orig_rel_gain
+        )
+
+    with sf.SoundFile(no_vocals_wav) as nv_info:
+        sr = nv_info.samplerate
+        ch = nv_info.channels
+
+    orig_src = orig_wav
+    temp_aligned: Path | None = None
+    with sf.SoundFile(orig_wav) as orig_info:
+        if orig_info.samplerate != sr or orig_info.channels != ch:
+            temp_aligned = (work_dir or out_wav.parent) / "_orig_aligned_bed.wav"
+            run_cmd(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(orig_wav),
+                    "-ar",
+                    str(sr),
+                    "-ac",
+                    str(ch),
+                    str(temp_aligned),
+                ]
+            )
+            orig_src = temp_aligned
+
+    fade_samples = max(1, int(sr * (fade_ms / 1000.0)))
+    mute_sample_spans = [(int(sr * (s / 1000.0)), int(sr * (e / 1000.0))) for s, e in mute_spans]
+
+    chunk_frames = sr * 10
+    try:
+        with (
+            sf.SoundFile(no_vocals_wav) as nv_fh,
+            sf.SoundFile(orig_src) as orig_fh,
+            sf.SoundFile(out_wav, "w", samplerate=sr, channels=ch, subtype="PCM_16") as out_fh,
+        ):
+            total_frames = min(len(nv_fh), len(orig_fh))
+            offset = 0
+            span_idx = 0
+            while offset < total_frames:
+                n = min(chunk_frames, total_frames - offset)
+                nv_chunk = nv_fh.read(n, dtype="float32", always_2d=True)
+                orig_chunk = orig_fh.read(n, dtype="float32", always_2d=True)
+                keep_orig = np.ones(n, dtype=np.float32)
+
+                while span_idx < len(mute_sample_spans) and mute_sample_spans[span_idx][1] + fade_samples <= offset:
+                    span_idx += 1
+
+                j = span_idx
+                while j < len(mute_sample_spans):
+                    ms_s, ms_e = mute_sample_spans[j]
+                    if ms_s - fade_samples >= offset + n:
+                        break
+                    # Inside [ms_s, ms_e]: 0.0 (pure no_vocals). Fade out/in across fade_samples edges.
+                    core_lo = max(0, ms_s - offset)
+                    core_hi = min(n, ms_e - offset)
+                    if core_hi > core_lo:
+                        keep_orig[core_lo:core_hi] = 0.0
+
+                    fi_lo = max(0, (ms_s - fade_samples) - offset)
+                    fi_hi = min(n, ms_s - offset)
+                    if fi_hi > fi_lo:
+                        idx_arr = np.arange(fi_lo, fi_hi, dtype=np.float32) + offset
+                        t = np.clip((idx_arr - (ms_s - fade_samples)) / fade_samples, 0.0, 1.0)
+                        keep_orig[fi_lo:fi_hi] = np.minimum(
+                            keep_orig[fi_lo:fi_hi], 0.5 * (1.0 + np.cos(np.pi * t))
+                        )
+
+                    fo_lo = max(0, ms_e - offset)
+                    fo_hi = min(n, (ms_e + fade_samples) - offset)
+                    if fo_hi > fo_lo:
+                        idx_arr = np.arange(fo_lo, fo_hi, dtype=np.float32) + offset
+                        t = np.clip((idx_arr - ms_e) / fade_samples, 0.0, 1.0)
+                        keep_orig[fo_lo:fo_hi] = np.minimum(
+                            keep_orig[fo_lo:fo_hi], 0.5 * (1.0 - np.cos(np.pi * t))
+                        )
+                    j += 1
+
+                mask = keep_orig[:, None]
+                mixed = (1.0 - mask) * nv_chunk + mask * (orig_chunk * orig_rel_gain)
+                out_fh.write(np.clip(mixed, -0.99, 0.99))
+                offset += n
+    finally:
+        if temp_aligned is not None and temp_aligned.exists():
+            temp_aligned.unlink(missing_ok=True)
+    return out_wav
+
+
 def build_cue_references(
     vocals_wav: Path,
     cues: list,
@@ -500,10 +735,13 @@ def main() -> None:
         )
 
     timeline = np.zeros(int(sr * (total_ms / 1000.0)) + sr, dtype=np.float32)
+    dubbed_spans_ms: list[tuple[int, int]] = []
+    music_lyric_spans_ms: list[tuple[int, int]] = []
 
     t_synth_start = time.perf_counter()
     for idx, (cue, window_ms) in enumerate(zip(cues, windows)):
         if is_music_lyric_cue(cue.text):
+            music_lyric_spans_ms.append((cue.start_ms, cue.end_ms))
             continue
         raw_path = cues_dir / f"cue_{cue.index:04d}_raw.wav"
         fit_path = cues_dir / f"cue_{cue.index:04d}_fit.wav"
@@ -565,6 +803,8 @@ def main() -> None:
         end_sample = min(len(timeline), start_sample + len(fitted))
         if end_sample > start_sample:
             timeline[start_sample:end_sample] += fitted[: end_sample - start_sample]
+            placed_end_ms = int((end_sample / sr) * 1000.0)
+            dubbed_spans_ms.append((cue.start_ms, max(cue.end_ms, placed_end_ms)))
 
         if (idx + 1) % 5 == 0 or idx + 1 == len(cues):
             elapsed = time.perf_counter() - t_synth_start
@@ -580,6 +820,20 @@ def main() -> None:
     sf.write(dub_voice_wav, timeline[: int(sr * (total_ms / 1000.0))], sr)
 
     bed_gain = args.bed_volume if args.bed_volume is not None else (1.30 if args.separate else 0.38)
+    if args.separate and no_vocals_wav is not None and dubbed_spans_ms:
+        log(
+            f"[mux] Preserving singing/song vocals outside {len(dubbed_spans_ms)} dubbed cues "
+            f"({len(music_lyric_spans_ms)} lyric cues)..."
+        )
+        bed_wav = build_smart_bed_wav(
+            orig_wav=orig_wav,
+            no_vocals_wav=no_vocals_wav,
+            dubbed_spans_ms=dubbed_spans_ms,
+            out_wav=work_dir / "smart_bed.wav",
+            music_lyric_spans_ms=music_lyric_spans_ms,
+            bed_gain=bed_gain,
+            work_dir=work_dir,
+        )
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     log(f"[mux] Sidechain-ducking & mixing voice + bed (bed_gain={bed_gain:.2f}) -> {out_path}")

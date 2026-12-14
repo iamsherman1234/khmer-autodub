@@ -1,6 +1,6 @@
 # Khmer AutoDub — Architecture & Pipeline Flow (`FLOW.md`)
 
-This document traces the exact runtime flow across the VPS control plane (`khmer-autodub`), local companion services (`khmer-autosub-addon` & LLM proxy), the ephemeral Google Colab T4 GPU worker, SQLite state transitions, and final Stremio / Pixeldrain delivery.
+End-to-end architecture across the VPS control plane (`khmer-autodub`), companion services (`khmer-autosub-addon`, Cinemeta, TMDB, LLM proxy, GameDrive CDN, Pixeldrain), ephemeral Google Colab T4 workers, SQLite WAL state machine, and vocal-preserving audio processing.
 
 ---
 
@@ -8,48 +8,55 @@ This document traces the exact runtime flow across the VPS control plane (`khmer
 
 ```mermaid
 flowchart LR
-    User["User Browser / Stremio Client"] -->|"HTTPS"| CF["Cloudflare Tunnel (autodub.sudolocal.qzz.io)"]
+    User["Browser Studio / Stremio Client"] -->|"HTTPS"| CF["Cloudflare Tunnel (autodub.sudolocal.qzz.io)"]
     CF -->|"HTTP 127.0.0.1:7225"| Srv["dashboard_server.py"]
 
-    Srv -->|"Read / Write WAL"| DB[("data/autodub.db")]
-    Srv -->|"Search Movies & Streams"| Addons["Stremio Addons (111477, FlyStream, MkvBase, ArrowTV, Cinemeta)"]
+    Srv -->|"WAL Read / Write"| DB[("data/autodub.db")]
+    Srv -->|"Catalog / Meta / Low→High Streams"| Addons["111477 · FlyStream · MkvBase · ArrowTV · Telegram"]
+    Srv -->|"Actor/Character Metadata"| Meta["Cinemeta + TMDB /credits (TMDB_API_KEY)"]
+    Srv -->|"Range 206 Failover Proxy"| GD["gamedrive_cdn.py → GameDrive Edge CDN / Pixeldrain Direct"]
+
     DB -->|"Claim QUEUED job"| QWorker["DubQueueWorker (dub_queue_worker.py)"]
+    QWorker -->|"Prewarm / Poll missing SRT"| Autosub["khmer-autosub-addon (127.0.0.1:7205)"]
+    QWorker -->|"Isolated PGID Subprocess"| Runner["vps_run_colab.py"]
 
-    QWorker -->|"Spawns subprocess"| Runner["vps_run_colab.py"]
-    Runner -->|"GET /api/cache & /api/export"| Autosub["khmer-autosub-addon (127.0.0.1:7205)"]
-    Runner -->|"POST /v1/chat/completions"| Proxy["Local LLM Proxy (127.0.0.1:4041/v1)"]
+    Runner -->|"Metadata-locked 60-cue batches"| Proxy["LLM Proxy (127.0.0.1:4041/v1)"]
+    Source["Remote Stream (.mp4 / .mkv / .m3u8 / .mpd)"] -->|"N_m3u8DL-RE / yt-dlp / aria2c → 48kHz M4A"| Runner
+    Runner -->|"24MB Chunked Upload (audio + SRT + voice_bank + HF_TOKEN)"| Colab["Colab T4 GPU Pool (colab_pool.py → dub_worker.py)"]
 
-    Runner -->|"Upload ~200MB FLAC + SRT + cast_plan"| Colab["Google Colab T4 GPU (dub_worker.py)"]
-    Source["Remote MKV / MP4 Source"] -->|"curl -C - on VPS -> local FLAC"| Runner
-    Colab -->|"Demucs + VoxCPM2-khmer -> ~130MB MKA"| Runner
-    Runner -->|"FFmpeg +faststart MP4 mux + Pixeldrain PUT/POST"| PD["Pixeldrain (pixeldrain.com/api/file/<id>)"]
-    PD -->|"Direct HTTP 206 Stream"| User
+    Colab -->|"Demucs + VoxCPM2 + F0 Guard + Smart Song Bed → MKA"| Runner
+    Runner -->|"FFmpeg (-c:v copy MKV/H264 or libx264 MP4) → Pixeldrain"| PD["Pixeldrain (pixeldrain.com/api/file/<id>)"]
+    PD -->|"Cached GameDrive / Direct HTTP 206"| User
 ```
 
 ---
 
 ## 2. Job Queue State Machine (`JobStore`)
 
-Every web-submitted job passes sequentially through `DubQueueWorker` ([`src/dub_queue_worker.py`](src/dub_queue_worker.py)) and updates [`src/job_store.py`](src/job_store.py) whenever matching log lines arrive from `vps_run_colab.py`.
+Managed sequentially by `DubQueueWorker` ([`src/dub_queue_worker.py`](src/dub_queue_worker.py)) persisting into [`src/job_store.py`](src/job_store.py).
 
 ```mermaid
 stateDiagram-v2
     [*] --> QUEUED: POST /api/jobs
-    QUEUED --> TAGGING: claim_next_queued()
+    QUEUED --> TRANSLATING_SUB: claim_next_queued() when autosub_key empty
+    QUEUED --> TAGGING: claim_next_queued() when autosub_key present
+    TRANSLATING_SUB --> TAGGING: ensure_khmer_subtitle() COMPLETED
     TAGGING --> DUBBING: "[colab] Creating session" or "[tts] Loading"
     DUBBING --> DUBBING: "[tts] Synthesized X/Y cues"
     DUBBING --> MUXING: "[mux]"
     MUXING --> UPLOADING: "Saved dubbed output:"
     UPLOADING --> COMPLETED: returncode == 0
 
+    TRANSLATING_SUB --> FAILED: prewarm / polling error
     TAGGING --> FAILED: returncode != 0 / exception
     DUBBING --> FAILED: returncode != 0 / exception
     MUXING --> FAILED: returncode != 0 / exception
     UPLOADING --> FAILED: returncode != 0 / exception
 
+    TRANSLATING_SUB --> CANCELLED: POST /api/jobs/:id/cancel
     QUEUED --> CANCELLED: POST /api/jobs/:id/cancel
-    TAGGING --> CANCELLED: cancel_if_active()
-    DUBBING --> CANCELLED: cancel_if_active()
+    TAGGING --> CANCELLED: cancel_if_active() (os.killpg SIGTERM)
+    DUBBING --> CANCELLED: cancel_if_active() (os.killpg SIGTERM)
     FAILED --> QUEUED: POST /api/jobs/:id/retry
     CANCELLED --> QUEUED: POST /api/jobs/:id/retry
     COMPLETED --> [*]
@@ -57,126 +64,111 @@ stateDiagram-v2
 
 ---
 
-## 3. VPS $\leftrightarrow$ Colab Execution Sequence
+## 3. UI Selection, Preview & Execution Sequence
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor LO as Operator (Browser / CLI)
-    participant Srv as dashboard_server & JobStore
-    participant Run as vps_run_colab.py
-    participant Auto as khmer-autosub-addon
-    participant LLM as LLM Proxy (gemini-3-flash-preview)
+    actor LO as Operator (Studio / Stremio)
+    participant UI as dashboard_ui & dashboard_server
+    participant Meta as Cinemeta + TMDB API
+    participant Auto as khmer-autosub-addon (7205)
+    participant LLM as LLM Proxy (gemini-3.1-flash-lite-preview)
+    participant Run as vps_run_colab.py & ColabPool
     participant T4 as Colab T4 (dub_worker.py)
-    participant PD as Pixeldrain
+    participant CDN as Pixeldrain & GameDrive CDN
 
-    LO->>Srv: Enqueue job (title, media_id, autosub_key, video_url)
-    Srv->>Run: Launch python3 -u vps_run_colab.py
+    LO->>UI: Select Movie / Enter IMDb ID
+    par Real-time enrichment
+        UI->>Meta: GET /api/addon/meta -> genres, runtime, top 16 cast & TMDB genders
+        UI->>Auto: GET /api/autosub?q=... -> check cached Khmer SRT
+        UI->>UI: GET /api/addon/streams -> sort low→high size/resolution (H264/HEVC)
+    end
+    LO-->>UI: Audition & tweak actor/character archetypes in #metaCastBox (optional)
 
-    Run->>Auto: Fetch Khmer SRT by autosub_key
-    Auto-->>Run: Return .srt text
-
-    alt mode == llm-cast
-        Run->>Run: split_dual_speaker_cues()
-        alt cast_plan cached locally or on khmer-autosub-addon (/api/cast/:key)
-            Run-->>Srv: "[llm-cast] Loaded cached/shared cast plan"
-        else cache miss
-            loop Each 25-cue batch (6-cue overlap context)
-                Run->>LLM: POST /v1/chat/completions (3x backoff + halving fallback)
-                LLM-->>Run: JSON [{id, speaker, voice, delivery}]
-                Run-->>Srv: "[llm-cast] Tagged batch B/N (end/total cues, S speakers)"
-            end
-            Run->>Run: merge_speaker_cues() & write cache + cast_plan.json
-            Run->>Auto: POST /api/cast/:key (share cast_plan with autosub)
+    opt Click "Preview Cast" (non-blocking)
+        loop Every 2.5s until ready
+            UI->>LLM: POST /api/cast/preview (returns 202 progress while running, else 200)
         end
     end
 
-    Run->>Run: Verify complete cache or download via N_m3u8DL-RE/yt-dlp (HLS/DASH) / aria2c/curl (MP4/MKV) & extract 48kHz M4A
-    Run->>T4: ColabPool.allocate_session (rotates across accounts on HTTP 503) -> colab new --gpu T4
-    Run->>T4: Upload code, SRT, cast_plan & chunked (24MB parts) input_audio.m4a -> output_dub.mka (--timeout 1800 idle limit)
-
-    opt --separate / --cast-diarize / --auto-clone
-        T4->>T4: Chunked Demucs htdemucs -> no_vocals.wav + vocals.wav
+    LO->>UI: Submit job (POST /api/jobs)
+    opt autosub_key omitted
+        UI->>Auto: POST /api/prewarm & poll job until COMPLETED
     end
-    T4->>T4: Load ravuthz/VoxCPM2-khmer & synthesize needed cast bank prompts
-    loop Each subtitle cue
-        T4->>T4: Normalize Khmer numbers/time -> generate WAV -> atempo fit -> timeline += clip
-        T4-->>Srv: "[tts] Synthesized X/Y cues"
-    end
-    T4->>T4: Sidechain duck M&E bed -> output_dub.mka
-    T4-->>Run: Finish (exit 0)
 
-    Run->>T4: colab download output_dub.mka
-    Run->>T4: finally: colab stop -s <session>
-    Run->>Run: Local FFmpeg mux (+faststart H.264 MP4, compact if > 9.8 GB) & unlink source cache
-    Run->>PD: Upload MP4 -> pixeldrain.com/u/<id> & /api/file/<id> (unlink local MP4 unless --keep-output)
-    Run-->>Srv: Exit 0 -> state = COMPLETED (stream visible in Stremio)
+    UI->>Run: Spawn python3 -u vps_run_colab.py (start_new_session=True)
+    Run->>Run: load_or_build_cast_plan (uses cache or tags with metadata cast lock + _apply_cast_overrides)
+    Run->>Run: Download source (N_m3u8DL-RE → yt-dlp → aria2c → curl) & extract 48kHz 256k AAC
+    Run->>T4: Allocate authenticated T4 via ColabPool (503 rotation) & inject HF_TOKEN
+    Run->>T4: Chunked upload (code, SRT, cast_plan, 14 voice_bank WAVs, input_audio.m4a)
+
+    T4->>T4: Chunked Demucs htdemucs → no_vocals.wav + vocals.wav
+    T4->>T4: Load VoxCPM2-khmer & synthesize cues w/ F0 pitch gender guard
+    T4->>T4: build_smart_bed_wav() preserves singing vocals in songs/gaps → sidechain mix output_dub.mka
+    T4-->>Run: Download output_dub.mka & finally: colab stop
+
+    Run->>Run: FFmpeg mux (H264/MKV -c:v copy, or libx264 MP4; compact if > 9.8 GB) & cleanup source cache
+    Run->>CDN: Upload to Pixeldrain & expose via /pixeldrain/gamedrive/<id> + Stremio addon
 ```
 
 ---
 
-## 4. Subtitle, Cast & Audio Signal Pipeline
+## 4. Cast Gender Lock, Song Preservation & Audio Mixing Pipeline
 
-Inside [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py), [`src/srt_utils.py`](src/srt_utils.py), [`src/khmer_text.py`](src/khmer_text.py), and [`colab/dub_worker.py`](colab/dub_worker.py), dialogue cues and audio streams flow through four stages:
+Implemented across [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py), [`src/srt_utils.py`](src/srt_utils.py), [`colab/diarizer.py`](colab/diarizer.py), and [`colab/dub_worker.py`](colab/dub_worker.py):
 
 ```mermaid
 flowchart TD
+    MetaCast["TMDB / Cinemeta Cast Credits"] --> Prompt["build_metadata_cast_context()"]
     SRT["Khmer SRT / VTT"] --> Split["split_dual_speaker_cues()"]
-    Split --> CastMode{"Casting Mode"}
+    Split --> Tag["LLM Director (60-cue batches + checkpoints)"]
+    Prompt --> Tag
+    Tag --> Guard["enforce_speaker_gender_consistency() (title + TMDB character gender)"]
+    Guard --> Merge["merge_speaker_cues() (same speaker + delivery, gap <= 450ms)"]
+    Merge --> Win["compute_cue_windows()"]
 
-    CastMode -->|"llm-cast"| LLM["LLM Director (14 archetypes + normal/urgent/soft)"]
-    CastMode -->|"cast-diarize"| Diarize["WavLM x-vectors + YIN Pitch F0 (diarizer.py)"]
-    CastMode -->|"auto-clone"| Clone["Per-cue Reference Extraction from vocals.wav"]
+    Win --> Loop["Per cue synthesis"]
+    Loop --> Lyric{"is_music_lyric_cue()?"}
+    Lyric -->|"Yes"| RecordSong["Record in music_lyric_spans_ms & skip TTS"]
+    Lyric -->|"No"| TTS["VoxCPM2.generate() w/ Studio Voice Bank"]
+    TTS --> F0["estimate_voice_f0() >= 0.4s check (retry cfg+0.4 on wrong gender)"]
+    F0 --> Fit["fit_audio_to_window() (FFmpeg atempo) + delivery gain"]
+    Fit --> Place["Place on 48kHz timeline & record dubbed_spans_ms"]
 
-    LLM --> Merge["merge_speaker_cues() (same speaker + delivery, gap <= 450ms)"]
-    Diarize --> Merge
-    Clone --> Win["compute_cue_windows() (borrows safe inter-cue slack)"]
-    Merge --> Win
-
-    Win --> Loop["For each cue window"]
-    Loop --> Lyric{"is_music_lyric_cue?"}
-    Lyric -->|"Yes"| Skip["Skip cue"]
-    Lyric -->|"No"| Norm["normalize_khmer_for_tts()"]
-    Norm --> Gen["VoxCPM2.generate() using locked cast prompt or ref WAV"]
-    Gen --> Trim["trim_silence() + fit_audio_to_window() (FFmpeg atempo)"]
-    Trim --> Gain["Apply delivery gain (urgent=1.14x, soft=0.86x)"]
-    Gain --> Place["Accumulate at cue.start_ms in 48kHz voice timeline"]
-
-    SrcVid["Source Video"] --> AudMap["select_audio_map(lang=eng)"]
-    AudMap --> Sep{"--separate?"}
-    Sep -->|"Yes"| Demucs["Chunked htdemucs -> no_vocals.wav (bed_gain=1.30)"]
-    Sep -->|"No"| OrigBed["orig_audio.wav (bed_gain=0.38)"]
-
-    Place --> Mix["FFmpeg Filtergraph Mix"]
-    Demucs --> Mix
-    OrigBed --> Mix
-    SrcVid -->|"0:v:0 (copy H.264 or encode NVENC/libx264)"| Mix
-    Mix --> Out["+faststart MP4 / MKV / MKA"]
+    SrcAudio["orig_wav (48kHz)"] --> Demucs["Chunked htdemucs → no_vocals.wav"]
+    Place --> MuteSpans["compute_dialogue_mute_spans() (pad [-300,+250]ms, merge <=1600ms, carve ♪ lyrics)"]
+    RecordSong --> MuteSpans
+    Demucs --> SmartBed["build_smart_bed_wav() (250ms cosine fade: no_vocals in speech, aligned orig_wav in songs)"]
+    MuteSpans --> SmartBed
+    SmartAudio["Smart Bed WAV"] --> Sidechain["FFmpeg: bed*bed_gain + vox*1.05 → sidechaincompress → alimiter=0.95 → aac 192k"]
+    Place --> Sidechain
 ```
 
 ---
 
-## 5. FFmpeg Sidechain Mix Parameters
+## 5. FFmpeg Mix & Failover Stream Parameters
 
-To keep Khmer dialogue clear during explosions, crowds, or background music while avoiding flat silence:
-
-1. **Background bed gain:** `bed_gain = 1.30` when `--separate` is enabled (`0.38` when mixing directly against unseparated original audio), overridable via `--bed-volume`.
-2. **Voice track prep:** Converted to `stereo` and scaled by `volume=1.05`, then split into `[vox]` and sidechain trigger `[vox_sc]`.
-3. **Sidechain ducking:** `sidechaincompress=threshold=0.06:ratio=2.2:attack=25:release=250` gently ducks `[bed_raw]` only while Khmer dialogue is speaking.
-4. **Final mix & safety ceiling:** `amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95` encodes to `aac` at `192k`.
+1. **Vocal-Preserving Bed ([`colab/dub_worker.py`](colab/dub_worker.py)):**
+   - Dialogue spans keep pure `no_vocals.wav` so original speech never leaks under Khmer dialogue.
+   - Singing numbers, `♪` lyric cues, and non-dialogue gaps (`>= 1.6s`) crossfade over `250ms` back to sample-rate-aligned `orig_wav` scaled by $\min(1.0, 1.0 / \max(\text{bed\_gain}, 0.25))$, preserving authentic singing voices at ~`1.0x` level while keeping `SFX Bed Gain` active for action/M&E stems.
+2. **Sidechain Ducking (`colab/dub_worker.py`):**
+   - `[1:a]volume={bed_gain}` (`1.30` default w/ `--separate`, `0.38` without) ducked by `sidechaincompress=threshold=0.06:ratio=2.2:attack=25:release=250` against `[2:a]` (`volume=1.05`), finished via `amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95`.
+3. **Final Mux & Pixeldrain Safe Cap ([`src/media_utils.py`](src/media_utils.py)):**
+   - `.mkv` and H.264 `.mp4` streams copy video zero-cost (`-c:v copy`); non-H.264 `.mp4` sources encode `libx264` (`h264_nvenc` when inside Colab) + `+faststart`. Any `.mp4` exceeding `9.8 GB` auto-compacts to `min(1280, iw)` CRF `24`.
+4. **GameDrive CDN Failover ([`src/gamedrive_cdn.py`](src/gamedrive_cdn.py)):**
+   - Queries `pixeldrain-bypass.gamedrive.org/api/proxy.json` (TTL `300s`, default `cdn.pixeldrain.eu.cc`) and validates HTTP `200`/`206` status + `Content-Range` before piping to clients; if an edge returns non-`206` on mid-file seek (`Range: bytes=N-` with `N > 0`), transparently fails over to Pixeldrain Direct (`pixeldrain.com/api/file/<id>`).
 
 ---
 
-## 6. Log Parsing & Monitoring Reference
-
-`DubQueueWorker` watches stdout from `vps_run_colab.py` (keeps a rolling `deque(maxlen=40)` in `dub_jobs.log_tail`) for these exact markers:
+## 6. Queue Log Parser Markers ([`src/dub_queue_worker.py`](src/dub_queue_worker.py))
 
 | Log Pattern | State / Field Updated |
 | :--- | :--- |
-| `[llm-cast] Tagged batch B/N (X/Y cues, S speakers)` | Updates `log_tail` during long LLM tagging runs |
-| `[llm-cast] Cast map ...: {...}` / `[cast] ...: {...}` / `[diarize] ...: {...}` | Populates `cast_json` (`cast_map`) |
-| `[colab] Creating session` or `[tts] Loading` | Transitions `state` $\rightarrow$ `DUBBING` |
-| `[tts] Synthesized X/Y cues` | Sets `state=DUBBING`, `progress_cues=X`, `total_cues=Y` |
-| `[mux]` | Transitions `state` $\rightarrow$ `MUXING` |
-| `Saved dubbed output: <path>` | Transitions `state` $\rightarrow$ `UPLOADING`, saves `output_path` |
-| `Pixeldrain URL: https://pixeldrain.com/u/<id>` | Extracts `pixeldrain_url`, `pixeldrain_id`, and `pixeldrain_direct` |
+| `[autosub] Translation ...` | Sets `state=TRANSLATING_SUB`, appends cue count tail |
+| `[llm-cast] Cast map ...: {...}` / `[cast] ...: {...}` / `[diarize] ...: {...}` | Updates `cast_json` (`cast_map`) |
+| `[colab] Creating session` or `[tts] Loading` | Transitions `state` → `DUBBING` |
+| `[tts] Synthesized X/Y cues` | Updates `state=DUBBING`, `progress_cues=X`, `total_cues=Y` |
+| `[mux]` | Transitions `state` → `MUXING` |
+| `Saved dubbed output: <path>` | Transitions `state` → `UPLOADING`, records `output_path` |
+| `Pixeldrain URL: https://pixeldrain.com/u/<id>` | Saves `pixeldrain_url`, `pixeldrain_id`, and `pixeldrain_direct` |

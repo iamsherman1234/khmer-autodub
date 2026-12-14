@@ -380,6 +380,20 @@ def make_handler(
                 except Exception as exc:
                     return self._send_json(502, {"error": str(exc)})
 
+            if path == "/api/addon/meta":
+                if not self._require_admin():
+                    return
+                mid = qs.get("id", [""])[0]
+                mtype = qs.get("type", ["movie"])[0]
+                try:
+                    payload = addon_client.get_media_metadata(media_id=mid, media_type=mtype)
+                    payload["archetypes"] = list(VALID_ARCHETYPES)
+                    return self._send_json(200, payload)
+                except ValueError as exc:
+                    return self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._send_json(502, {"error": str(exc)})
+
             if path == "/api/addon/streams":
                 if not self._require_admin():
                     return
@@ -503,6 +517,7 @@ def make_handler(
                                             out_path=tmp_dir / "cast_plan.json",
                                             autosub_key=key,
                                             on_progress=_on_prog,
+                                            media_id=media_id,
                                         )
                                         plan = json.loads(plan_path.read_text(encoding="utf-8"))
                                     counts = Counter(plan.get("speakers") or [])

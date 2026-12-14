@@ -7,9 +7,15 @@ import re
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any
 
+from env_utils import read_env_value
+
 DEFAULT_CINEMETA_BASE = "https://v3-cinemeta.strem.io"
+DEFAULT_TMDB_BASE = "https://api.themoviedb.org/3"
+DEFAULT_AUTODUB_ENV = Path(__file__).resolve().parents[1] / ".env"
+DEFAULT_AUTOSUB_ENV = Path("/home/ubuntu/apps/video/khmer-autosub-addon/.env")
 MAX_DIRECT_UPLOAD_GB = 9.8
 
 DEFAULT_ADDONS: tuple[dict[str, str], ...] = (
@@ -105,6 +111,45 @@ def _fetch_json(url: str, timeout: float = 7.0) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _resolve_tmdb_api_key(explicit_key: str | None = None) -> str:
+    if explicit_key and explicit_key.strip():
+        return explicit_key.strip()
+    for env_p in (DEFAULT_AUTODUB_ENV, DEFAULT_AUTOSUB_ENV):
+        val = read_env_value("TMDB_API_KEY", env_p).strip()
+        if val:
+            return val
+    return ""
+
+
+def suggest_archetype_for_credit(
+    gender: str,
+    character: str = "",
+    order: int = 0,
+) -> str:
+    """Pick a distinct default Khmer voice archetype from actor gender and character hints."""
+    low = (character or "").lower()
+    if any(tok in low for tok in ("boy", "kid", "child", "young ")):
+        return "female_child" if gender == "female" else "male_boy"
+    if any(tok in low for tok in ("girl", "daughter")):
+        return "female_child"
+    if any(tok in low for tok in ("son",)):
+        return "male_boy"
+    if any(tok in low for tok in ("computer", "ai ", "a.i.", "system", "narrator")):
+        return "female_warm" if gender == "female" else "male_deep"
+    if any(tok in low for tok in ("commander", "general", "captain", "admiral", "king", "boss", "director")):
+        return "female_warrior" if gender == "female" else "male_commander"
+    if any(tok in low for tok in ("elder", "grandpa", "grandfather", "old ", "professor", "dr.", "doctor")):
+        return "female_mature" if gender == "female" else "male_elder"
+
+    male_cycle = ("male_adult", "male_brisk", "male_gruff", "male_deep", "male_young")
+    female_cycle = ("female_warm", "female_warrior", "female_young", "female_soft", "female_mature")
+    if gender == "male":
+        return male_cycle[order % len(male_cycle)]
+    if gender == "female":
+        return female_cycle[order % len(female_cycle)]
+    return "male_adult" if order == 0 else "female_warm"
+
+
 class StremioAddonClient:
     """Resolves movies, series, and video streams from preset or custom Stremio addons."""
 
@@ -112,10 +157,15 @@ class StremioAddonClient:
         self,
         addons: tuple[dict[str, str], ...] = DEFAULT_ADDONS,
         cinemeta_base: str = DEFAULT_CINEMETA_BASE,
+        tmdb_base: str = DEFAULT_TMDB_BASE,
+        tmdb_api_key: str | None = None,
     ) -> None:
         self.addons = list(addons)
         self.addons_by_id = {a["id"]: a for a in self.addons}
         self.cinemeta_base = cinemeta_base.rstrip("/")
+        self.tmdb_base = tmdb_base.rstrip("/")
+        self.tmdb_api_key = tmdb_api_key
+        self._meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     def list_presets(self) -> list[dict[str, str]]:
         return [{"id": a["id"], "name": a["name"], "kind": a["kind"]} for a in self.addons]
@@ -295,3 +345,116 @@ class StremioAddonClient:
             )
         )
         return {"streams": results, "errors": errors}
+
+    def get_media_metadata(
+        self,
+        media_id: str,
+        media_type: str = "movie",
+        limit_cast: int = 16,
+    ) -> dict[str, Any]:
+        """Fetch live title metadata and actor/character cast from Cinemeta + TMDB."""
+        raw_id = media_id.strip()
+        if not raw_id:
+            raise ValueError("media_id is required")
+        clean_type = "series" if (media_type == "series" or ":" in raw_id) else "movie"
+        base_id = raw_id.split(":", 1)[0]
+        cache_key = (clean_type, base_id)
+        if cache_key in self._meta_cache:
+            return self._meta_cache[cache_key]
+
+        meta: dict[str, Any] = {}
+        try:
+            cm = _fetch_json(
+                f"{self.cinemeta_base}/meta/{clean_type}/{urllib.parse.quote(base_id, safe='')}.json",
+                timeout=6.0,
+            )
+            if isinstance(cm.get("meta"), dict):
+                meta = cm["meta"]
+        except Exception:
+            meta = {}
+
+        genres = [str(g) for g in (meta.get("genres") or []) if g]
+        genres_low = {g.lower() for g in genres}
+        suggested_bank = "animation" if "animation" in genres_low else "human"
+
+        cast_entries: list[dict[str, Any]] = []
+        tmdb_key = _resolve_tmdb_api_key(self.tmdb_api_key)
+        moviedb_id = meta.get("moviedb_id")
+        if tmdb_key and (moviedb_id or base_id.startswith("tt")):
+            try:
+                tmdb_kind = "tv" if clean_type == "series" else "movie"
+                tmdb_id = moviedb_id if isinstance(moviedb_id, int) else None
+                if tmdb_id is None and base_id.startswith("tt"):
+                    find_url = (
+                        f"{self.tmdb_base}/find/{urllib.parse.quote(base_id, safe='')}"
+                        f"?external_source=imdb_id&api_key={urllib.parse.quote(tmdb_key, safe='')}"
+                    )
+                    find_data = _fetch_json(find_url, timeout=6.0)
+                    bucket = "tv_results" if clean_type == "series" else "movie_results"
+                    hits = find_data.get(bucket) or find_data.get("movie_results") or find_data.get("tv_results") or []
+                    if hits and isinstance(hits[0], dict):
+                        tmdb_id = hits[0].get("id")
+                        if not meta.get("name"):
+                            meta["name"] = hits[0].get("title") or hits[0].get("name") or base_id
+                        if not meta.get("overview") and hits[0].get("overview"):
+                            meta["description"] = hits[0].get("overview")
+                if tmdb_id:
+                    cred_url = (
+                        f"{self.tmdb_base}/{tmdb_kind}/{tmdb_id}/credits"
+                        f"?api_key={urllib.parse.quote(tmdb_key, safe='')}"
+                    )
+                    cred = _fetch_json(cred_url, timeout=6.0)
+                    gmap = {1: "female", 2: "male", 3: "non-binary"}
+                    for idx, c in enumerate((cred.get("cast") or [])[:limit_cast]):
+                        if not isinstance(c, dict):
+                            continue
+                        actor = str(c.get("name") or "").strip()
+                        character = str(c.get("character") or "").strip()
+                        gender = gmap.get(c.get("gender"), "unknown")
+                        prof_path = str(c.get("profile_path") or "").strip()
+                        cast_entries.append(
+                            {
+                                "actor": actor,
+                                "character": character,
+                                "gender": gender,
+                                "order": int(c.get("order", idx)),
+                                "suggested_archetype": suggest_archetype_for_credit(
+                                    gender, character, int(c.get("order", idx))
+                                ),
+                                "profile_url": f"https://image.tmdb.org/t/p/w185{prof_path}" if prof_path else "",
+                            }
+                        )
+            except Exception:
+                cast_entries = []
+
+        if not cast_entries:
+            for idx, actor_name in enumerate((meta.get("cast") or [])[:limit_cast]):
+                name_s = str(actor_name).strip()
+                if not name_s:
+                    continue
+                cast_entries.append(
+                    {
+                        "actor": name_s,
+                        "character": "",
+                        "gender": "unknown",
+                        "order": idx,
+                        "suggested_archetype": suggest_archetype_for_credit("unknown", "", idx),
+                        "profile_url": "",
+                    }
+                )
+
+        result = {
+            "id": base_id,
+            "type": clean_type,
+            "title": str(meta.get("name") or base_id),
+            "year": str(meta.get("releaseInfo") or meta.get("year") or ""),
+            "runtime": str(meta.get("runtime") or ""),
+            "genres": genres,
+            "suggested_voice_profile": suggested_bank,
+            "poster": str(meta.get("poster") or ""),
+            "description": str(meta.get("description") or ""),
+            "director": [str(d) for d in (meta.get("director") or []) if d],
+            "cast": cast_entries,
+        }
+        self._meta_cache[cache_key] = result
+        return result
