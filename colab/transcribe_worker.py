@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+import zlib
 from dataclasses import asdict
 from pathlib import Path
 
@@ -44,6 +45,43 @@ def write_srt(cues: list[SubtitleCue], out_path: Path) -> None:
     out_path.write_text("\n".join(blocks), encoding="utf-8")
 
 
+_NONVERBAL_FILLERS = frozenset(
+    {"oh", "ah", "ha", "ho", "uh", "um", "hm", "hmm", "mm", "eh", "ooh", "aah"}
+)
+_CONSECUTIVE_REPEAT_RE = re.compile(r"\b([A-Za-z']+)(?:[\s,!?.…-]+\1\b){3,}", flags=re.IGNORECASE)
+
+
+def clean_whisper_hallucination(text: str) -> str:
+    """Suppress Whisper repetition loops and pure non-verbal vocalization hallucinations."""
+    clean = re.sub(r"\s+", " ", text or "").strip()
+    if not clean:
+        return ""
+
+    raw_bytes = clean.encode("utf-8")
+    if len(raw_bytes) >= 40 and (len(raw_bytes) / max(1, len(zlib.compress(raw_bytes)))) > 2.4:
+        # Collapse repetitive prefix/suffix loops before deciding whether real dialogue remains
+        collapsed = _CONSECUTIVE_REPEAT_RE.sub(r"\1", clean).strip()
+        cb = collapsed.encode("utf-8")
+        if not collapsed or (len(cb) >= 40 and (len(cb) / max(1, len(zlib.compress(cb)))) > 2.4):
+            return ""
+        clean = collapsed
+    else:
+        clean = _CONSECUTIVE_REPEAT_RE.sub(r"\1", clean).strip()
+
+    words = re.findall(r"[a-z0-9']+", clean.lower())
+    if not words:
+        return ""
+    if len(words) >= 3 and all(w in _NONVERBAL_FILLERS for w in words):
+        return ""
+    if len(words) >= 6 and (len(set(words)) / len(words)) < 0.25:
+        return ""
+    # Drop isolated filler stutters that were collapsed down from 4+ consecutive repeats
+    orig_words = re.findall(r"[a-z0-9']+", (text or "").lower())
+    if len(orig_words) >= 4 and all(w in _NONVERBAL_FILLERS for w in orig_words):
+        return ""
+    return clean
+
+
 def split_whisper_segments_to_cues(
     segments: list,
     max_chars: int = 84,
@@ -53,7 +91,7 @@ def split_whisper_segments_to_cues(
     cues: list[SubtitleCue] = []
 
     def _add(start_s: float, end_s: float, txt: str) -> None:
-        clean = re.sub(r"\s+", " ", txt).strip()
+        clean = clean_whisper_hallucination(txt)
         if not clean:
             return
         s_ms = max(0, int(round(start_s * 1000.0)))
@@ -345,7 +383,12 @@ def _transcribe_with_transformers(
     clips = group_speech_spans_to_clips(_detect_speech_spans(audio_16k, 16000), len(audio_16k), sr=16000)
     log(f"[asr] Prepared {len(clips)} VAD dialogue clips across {dur_min:.1f}m audio")
 
-    gen_kwargs: dict = {"return_timestamps": True, "max_new_tokens": 384, "task": "transcribe"}
+    gen_kwargs: dict = {
+        "return_timestamps": True,
+        "max_new_tokens": 384,
+        "task": "transcribe",
+        "repetition_penalty": 1.15,
+    }
     if language:
         gen_kwargs["language"] = language
     if prompt and hasattr(processor, "get_prompt_ids"):

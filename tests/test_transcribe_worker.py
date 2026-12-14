@@ -15,6 +15,7 @@ from job_store import JobStore
 from llm_cast_tagger import tag_cues_with_llm
 from srt_utils import parse_subtitles
 from transcribe_worker import (
+    clean_whisper_hallucination,
     group_speech_spans_to_clips,
     load_whisper_audio_16k,
     parse_whisper_timestamp_tokens,
@@ -208,12 +209,40 @@ class TestAudioFirstTranscribe(unittest.TestCase):
 
         # Long no-word segments split cleanly at sentence boundaries
         cues = split_whisper_segments_to_cues(
-            [{"start": 10.0, "end": 18.0, "text": "A" * 50 + ". " + "B" * 50 + "."}],
+            [
+                {
+                    "start": 10.0,
+                    "end": 18.0,
+                    "text": (
+                        "First long underwater sentence with enough distinct English words to exceed limit. "
+                        "Second clear sentence continues with completely fresh maritime phrasing right here."
+                    ),
+                }
+            ],
             max_chars=84,
         )
         self.assertEqual(len(cues), 2)
         self.assertTrue(cues[0].text.endswith("."))
         self.assertGreater(cues[1].start_ms, cues[0].start_ms)
+
+    def test_clean_whisper_hallucination_drops_oh_and_laugh_loops_keeps_speech(self) -> None:
+        self.assertEqual(clean_whisper_hallucination("Oh, " * 50 + "oh."), "")
+        self.assertEqual(clean_whisper_hallucination("Ha " * 80 + "ha"), "")
+        self.assertEqual(clean_whisper_hallucination("Ah! Oh! Oh! Ah! Ah!"), "")
+        self.assertEqual(clean_whisper_hallucination("Ho ho ho ho."), "")
+        self.assertEqual(clean_whisper_hallucination("No, no, no!"), "No, no, no!")
+        self.assertEqual(
+            clean_whisper_hallucination("Oh, oh, oh, oh, wait for the wave!"),
+            "Oh, wait for the wave!",
+        )
+        filtered = split_whisper_segments_to_cues(
+            [
+                {"start": 1.0, "end": 6.0, "text": "Oh, " * 40 + "oh."},
+                {"start": 7.0, "end": 9.0, "text": "Hold your breath!"},
+            ]
+        )
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0].text, "Hold your breath!")
 
 
 if __name__ == "__main__":
