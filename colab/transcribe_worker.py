@@ -128,6 +128,24 @@ def ensure_asr_deps(need_demucs: bool) -> None:
         subprocess.check_call([sys.executable, "-m", "pip", "install", *pkgs])
 
 
+def load_whisper_audio_16k(audio_path: Path, work_dir: Path):
+    """Decode audio via ffmpeg + soundfile to 16kHz mono float32 numpy so faster-whisper skips PyAV decode_audio."""
+    import numpy as np
+    import soundfile as sf
+    from media_utils import run_cmd
+
+    wav_16k = work_dir / f"{audio_path.stem}_16k.wav"
+    if not wav_16k.exists() or wav_16k.stat().st_size == 0:
+        log("[asr] Resampling vocals to 16kHz mono WAV for Whisper...")
+        run_cmd(["ffmpeg", "-y", "-i", str(audio_path), "-vn", "-ac", "1", "-ar", "16000", str(wav_16k)])
+
+    audio, _sr = sf.read(str(wav_16k), dtype="float32")
+    arr = np.asarray(audio, dtype=np.float32)
+    if arr.ndim > 1:
+        arr = arr.mean(axis=1)
+    return np.ascontiguousarray(arr, dtype=np.float32)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Transcribe vocals with Whisper + WavLM diarization")
     parser.add_argument("--audio", required=True, help="Input audio/video file")
@@ -178,10 +196,11 @@ def main() -> None:
         raise RuntimeError("No faster-whisper model could be loaded")
 
     t0 = time.perf_counter()
+    audio_16k = load_whisper_audio_16k(vocals_wav, work_dir)
     raw_segments = []
     last_log_min = -1
     seg_iter, info = model.transcribe(
-        str(vocals_wav),
+        audio_16k,
         language=(args.language or None),
         initial_prompt=(args.prompt or None),
         vad_filter=True,

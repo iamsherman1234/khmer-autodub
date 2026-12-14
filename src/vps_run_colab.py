@@ -629,7 +629,7 @@ def _run_colab_asr(
         print(f"[asr] Starting Colab Whisper + WavLM transcription on '{active_profile.name}'...", flush=True)
         run_colab_stream(
             args.colab_bin,
-            ["exec", "-s", asr_session, "--timeout", "1800"],
+            ["exec", "-s", asr_session, "--timeout", "2400"],
             stdin_text=runner_code,
             env=colab_env,
         )

@@ -14,7 +14,7 @@ from autosub_client import AutosubClient
 from job_store import JobStore
 from llm_cast_tagger import tag_cues_with_llm
 from srt_utils import parse_subtitles
-from transcribe_worker import split_whisper_segments_to_cues, write_srt
+from transcribe_worker import load_whisper_audio_16k, split_whisper_segments_to_cues, write_srt
 
 
 class TestAudioFirstTranscribe(unittest.TestCase):
@@ -108,6 +108,60 @@ class TestAudioFirstTranscribe(unittest.TestCase):
                 subtitle_source="transcribe",
             )
             self.assertEqual(job["subtitle_source"], "transcribe")
+
+    def test_load_whisper_audio_16k_uses_ffmpeg_and_bypasses_pyav(self) -> None:
+        class _FakeArr:
+            def __init__(self, vals):
+                self.vals = vals
+                self.ndim = 2 if vals and isinstance(vals[0], list) else 1
+
+            def mean(self, axis=0):
+                return _FakeArr([sum(r) / len(r) for r in self.vals])
+
+        class _FakeNp:
+            float32 = "float32"
+
+            def asarray(self, x, dtype=None):
+                return _FakeArr(x) if not isinstance(x, _FakeArr) else x
+
+            def ascontiguousarray(self, x, dtype=None):
+                return (x.vals, dtype)
+
+        class _FakeSf:
+            def read(self, path, dtype="float32"):
+                self.last_read = (path, dtype)
+                return [[0.25, -0.25], [0.5, 0.5]], 16000
+
+        fake_np = _FakeNp()
+        fake_sf = _FakeSf()
+        cmds = []
+
+        def _fake_run_cmd(cmd):
+            cmds.append(cmd)
+            Path(cmd[-1]).write_bytes(b"RIFF0000WAVE")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp)
+            src = work_dir / "vocals.wav"
+            src.write_bytes(b"fake-48k")
+            with (
+                patch.dict(sys.modules, {"numpy": fake_np, "soundfile": fake_sf}),
+                patch("media_utils.run_cmd", side_effect=_fake_run_cmd),
+            ):
+                arr, dt = load_whisper_audio_16k(src, work_dir)
+                arr2, _ = load_whisper_audio_16k(src, work_dir)
+
+        self.assertEqual(dt, "float32")
+        self.assertEqual(arr, [0.0, 0.5])
+        self.assertEqual(arr2, [0.0, 0.5])
+        self.assertEqual(len(cmds), 1)
+        self.assertIn("-ar", cmds[0])
+        self.assertIn("16000", cmds[0])
+        self.assertIn("-ac", cmds[0])
+        self.assertIn("1", cmds[0])
+        src_text = (Path(__file__).resolve().parents[1] / "colab" / "transcribe_worker.py").read_text(encoding="utf-8")
+        self.assertIn("model.transcribe(\n        audio_16k,", src_text)
+        self.assertNotIn("model.transcribe(\n        str(vocals_wav)", src_text)
 
 
 if __name__ == "__main__":
