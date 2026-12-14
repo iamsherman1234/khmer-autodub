@@ -29,7 +29,7 @@ Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS 
 | [`src/dub_queue_worker.py`](src/dub_queue_worker.py) | Background queue consumer spawning `src/vps_run_colab.py` sequentially and streaming live progress into `JobStore` |
 | [`src/vps_run_colab.py`](src/vps_run_colab.py) | Resumable VPS downloader, `cast_plan` cache (`build/cache/`), audio-only Colab T4 orchestrator, Colab account pool, and Pixeldrain uploader |
 | [`src/colab_pool.py`](src/colab_pool.py) | Multi-account XDG-isolated `google-colab-cli` pool & HTTPS proxy failover (`503` rotation across profiles) |
-| [`src/media_utils.py`](src/media_utils.py) | Multi-engine downloader (`N_m3u8DL-RE` + `yt-dlp` + `ffmpeg` for HLS/DASH; `aria2c` + `curl -C -` + cache verification for MP4/MKV), FFmpeg mapper & Pixeldrain-safe `.mp4` muxer |
+| [`src/media_utils.py`](src/media_utils.py) | Multi-engine downloader (`N_m3u8DL-RE` + `yt-dlp` + `ffmpeg` for HLS/DASH; `aria2c` + `curl -C -` + cache verification for MP4/MKV), FFmpeg `256k` AAC/FLAC extractor & Pixeldrain-safe `.mp4` muxer |
 | [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=25`, `context_overlap=6`, `max_retries=3` backoff, adaptive batch-halving, per-batch progress) |
 | [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`) |
 | [`src/stremio_addon_client.py`](src/stremio_addon_client.py) | Stremio catalog & stream resolver (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`, `Cinemeta`, and custom `stremio://` manifests) |

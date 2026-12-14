@@ -90,10 +90,9 @@ sequenceDiagram
         end
     end
 
-    Run->>Run: Verify complete cache or download via N_m3u8DL-RE/yt-dlp (HLS/DASH) / aria2c/curl (MP4/MKV) & extract FLAC
+    Run->>Run: Verify complete cache or download via N_m3u8DL-RE/yt-dlp (HLS/DASH) / aria2c/curl (MP4/MKV) & extract 48kHz M4A
     Run->>T4: ColabPool.allocate_session (rotates across accounts on HTTP 503) -> colab new --gpu T4
-    Run->>T4: Upload media_utils.py, srt_utils.py, khmer_text.py, colab/*.py, SRT, input_audio.flac, cast_plan.json
-    Run->>T4: colab exec dub_worker.py -> output_dub.mka (--timeout 1800 idle limit)
+    Run->>T4: Upload code, SRT, cast_plan & chunked (24MB parts) input_audio.m4a -> output_dub.mka (--timeout 1800 idle limit)
 
     opt --separate / --cast-diarize / --auto-clone
         T4->>T4: Chunked Demucs htdemucs -> no_vocals.wav + vocals.wav

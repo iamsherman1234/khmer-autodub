@@ -36,6 +36,7 @@ DEFAULT_COLAB_BIN = "/home/ubuntu/sandbox/colab-cli-test/bin/colab"
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
 DEFAULT_PIXELDRAIN_ENV = Path("/home/ubuntu/apps/bridges/pixeldrain-worker/scripts/.env")
 DEFAULT_CACHE_DIR = ROOT_DIR / "build" / "cache"
+COLAB_TRANSFER_CHUNK_BYTES = 24 * 1024 * 1024
 
 
 def run_colab(
@@ -48,6 +49,121 @@ def run_colab(
     res = subprocess.run(cmd, input=stdin_text, text=True, env=env)
     if res.returncode != 0:
         raise RuntimeError(f"Colab command failed ({res.returncode}): {' '.join(cmd)}")
+
+
+def upload_file_chunked(
+    colab_bin: str,
+    session: str,
+    local_p: Path,
+    remote_p: str,
+    tmp_dir: Path,
+    env: dict[str, str] | None = None,
+    chunk_bytes: int = COLAB_TRANSFER_CHUNK_BYTES,
+) -> None:
+    """Upload file to Colab, splitting >24MB files so Jupyter proxy never drops large payloads."""
+    size = local_p.stat().st_size
+    if size <= chunk_bytes:
+        run_colab(colab_bin, ["upload", "-s", session, str(local_p), remote_p], env=env)
+        return
+
+    chunk_dir_local = tmp_dir / f"_up_{local_p.stem}"
+    chunk_dir_local.mkdir(parents=True, exist_ok=True)
+    remote_chunk_dir = f"/content/autodub/_up_{local_p.stem}"
+    run_colab(
+        colab_bin,
+        ["exec", "-s", session],
+        stdin_text=f"import os, shutil\nshutil.rmtree({remote_chunk_dir!r}, ignore_errors=True)\nos.makedirs({remote_chunk_dir!r}, exist_ok=True)\n",
+        env=env,
+    )
+    parts: list[str] = []
+    with local_p.open("rb") as src:
+        idx = 0
+        while True:
+            buf = src.read(chunk_bytes)
+            if not buf:
+                break
+            name = f"part_{idx:04d}"
+            part_local = chunk_dir_local / name
+            part_local.write_bytes(buf)
+            parts.append(name)
+            run_colab(
+                colab_bin,
+                ["upload", "-s", session, str(part_local), f"{remote_chunk_dir}/{name}"],
+                env=env,
+            )
+            part_local.unlink(missing_ok=True)
+            idx += 1
+    print(f"[colab] Assembling {len(parts)} chunks -> {remote_p}...", flush=True)
+    assemble_py = (
+        "import os, shutil\n"
+        f"with open({remote_p!r}, 'wb') as out:\n"
+        f"    for name in {parts!r}:\n"
+        f"        with open(os.path.join({remote_chunk_dir!r}, name), 'rb') as f:\n"
+        "            shutil.copyfileobj(f, out)\n"
+        f"shutil.rmtree({remote_chunk_dir!r}, ignore_errors=True)\n"
+    )
+    run_colab(colab_bin, ["exec", "-s", session], stdin_text=assemble_py, env=env)
+
+
+def download_file_chunked(
+    colab_bin: str,
+    session: str,
+    remote_p: str,
+    local_p: Path,
+    tmp_dir: Path,
+    env: dict[str, str] | None = None,
+    chunk_bytes: int = COLAB_TRANSFER_CHUNK_BYTES,
+) -> None:
+    """Download file from Colab cleanly, splitting >24MB outputs on remote side first."""
+    probe_py = f"import os\nprint(os.path.getsize({remote_p!r}))\n"
+    res = subprocess.run(
+        [colab_bin, "exec", "-s", session],
+        input=probe_py,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Colab remote size check failed for {remote_p}: {res.stdout}")
+    size_lines = [l.strip() for l in (res.stdout or "").splitlines() if l.strip().isdigit()]
+    remote_size = int(size_lines[-1]) if size_lines else 0
+    if remote_size <= chunk_bytes:
+        run_colab(colab_bin, ["download", "-s", session, remote_p, str(local_p)], env=env)
+        return
+
+    n_parts = (remote_size + chunk_bytes - 1) // chunk_bytes
+    remote_chunk_dir = f"/content/autodub/_dl_{local_p.stem}"
+    split_py = (
+        "import os, shutil\n"
+        f"shutil.rmtree({remote_chunk_dir!r}, ignore_errors=True)\n"
+        f"os.makedirs({remote_chunk_dir!r}, exist_ok=True)\n"
+        f"with open({remote_p!r}, 'rb') as src:\n"
+        f"    for idx in range({n_parts}):\n"
+        f"        buf = src.read({chunk_bytes})\n"
+        f"        with open(os.path.join({remote_chunk_dir!r}, f'part_{{idx:04d}}'), 'wb') as out:\n"
+        "            out.write(buf)\n"
+    )
+    run_colab(colab_bin, ["exec", "-s", session], stdin_text=split_py, env=env)
+    chunk_dir_local = tmp_dir / f"_dl_{local_p.stem}"
+    chunk_dir_local.mkdir(parents=True, exist_ok=True)
+    with local_p.open("wb") as out:
+        for idx in range(n_parts):
+            name = f"part_{idx:04d}"
+            part_local = chunk_dir_local / name
+            run_colab(
+                colab_bin,
+                ["download", "-s", session, f"{remote_chunk_dir}/{name}", str(part_local)],
+                env=env,
+            )
+            out.write(part_local.read_bytes())
+            part_local.unlink(missing_ok=True)
+    run_colab(
+        colab_bin,
+        ["exec", "-s", session],
+        stdin_text=f"import shutil\nshutil.rmtree({remote_chunk_dir!r}, ignore_errors=True)\n",
+        env=env,
+    )
 
 
 def upload_pixeldrain(file_path: Path, api_key: str) -> dict[str, str]:
@@ -278,22 +394,22 @@ def main() -> None:
                 download_with_resume(args.video, local_source_vid)
                 downloaded_source_temp = True
 
-            local_audio_flac = tmp_dir / "input_audio.flac"
+            local_audio_m4a = tmp_dir / "input_audio.m4a"
             audio_map = extract_audio_flac(
                 local_source_vid,
-                local_audio_flac,
+                local_audio_m4a,
                 audio_lang=args.audio_lang,
                 max_seconds=args.max_seconds,
             )
-            flac_mb = local_audio_flac.stat().st_size / (1024 * 1024)
+            audio_mb = local_audio_m4a.stat().st_size / (1024 * 1024)
             print(
-                f"[audio] Extracted {audio_map} -> {local_audio_flac.name} ({flac_mb:.1f} MB)",
+                f"[audio] Extracted {audio_map} -> {local_audio_m4a.name} ({audio_mb:.1f} MB)",
                 flush=True,
             )
-            remote_video = f"{remote_dir}/input_audio.flac"
+            remote_video = f"{remote_dir}/input_audio.m4a"
             remote_out = f"{remote_dir}/output_dub.mka"
             colab_download_target = tmp_dir / "output_dub.mka"
-            uploads.append((local_audio_flac, remote_video))
+            uploads.append((local_audio_m4a, remote_video))
         else:
             is_local_video = Path(args.video).exists()
             remote_video = (
@@ -321,9 +437,12 @@ def main() -> None:
             run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py, env=colab_env)
 
             for local_p, remote_p in uploads:
-                run_colab(
+                upload_file_chunked(
                     args.colab_bin,
-                    ["upload", "-s", args.session, str(local_p), remote_p],
+                    args.session,
+                    local_p,
+                    remote_p,
+                    tmp_dir,
                     env=colab_env,
                 )
 
@@ -372,9 +491,12 @@ def main() -> None:
                 stdin_text=runner_code,
                 env=colab_env,
             )
-            run_colab(
+            download_file_chunked(
                 args.colab_bin,
-                ["download", "-s", args.session, remote_out, str(colab_download_target)],
+                args.session,
+                remote_out,
+                colab_download_target,
+                tmp_dir,
                 env=colab_env,
             )
         finally:

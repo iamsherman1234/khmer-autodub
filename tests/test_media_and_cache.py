@@ -17,7 +17,7 @@ from media_utils import (
     select_audio_map,
 )
 from srt_utils import SubtitleCue
-from vps_run_colab import _cached_source_path, load_or_build_cast_plan
+from vps_run_colab import _cached_source_path, load_or_build_cast_plan, upload_file_chunked
 
 
 class TestMediaAndCache(unittest.TestCase):
@@ -107,6 +107,7 @@ class TestMediaAndCache(unittest.TestCase):
             with patch("media_utils.subprocess.check_output", return_value="120.5\n"):
                 self.assertTrue(is_complete_media_file(f, expected_bytes=2048))
                 self.assertFalse(is_complete_media_file(f, expected_bytes=4096))
+                self.assertTrue(is_complete_media_file(f, expected_bytes=2100, min_ratio=0.95))
 
             with (
                 patch("media_utils.probe_remote_headers", return_value=(2048, False)),
@@ -116,6 +117,24 @@ class TestMediaAndCache(unittest.TestCase):
                 got = download_with_resume("http://127.0.0.1:7220/dl/movie.mp4", f)
                 self.assertEqual(got, f)
                 mocked_run.assert_not_called()
+
+    def test_upload_file_chunked_splits_and_assembles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            src = tmp / "big.m4a"
+            src.write_bytes(b"abcde" * 5)  # 25 bytes
+            cmds: list[list[str]] = []
+
+            def fake_run(_bin, args, stdin_text=None, env=None):
+                cmds.append(args)
+
+            with patch("vps_run_colab.run_colab", side_effect=fake_run):
+                upload_file_chunked("colab", "s1", src, "/content/autodub/big.m4a", tmp, chunk_bytes=10)
+
+            upload_cmds = [c for c in cmds if c[0] == "upload"]
+            exec_cmds = [c for c in cmds if c[0] == "exec"]
+            self.assertEqual(len(upload_cmds), 3)
+            self.assertEqual(len(exec_cmds), 2)
 
     def test_download_with_resume_routes_manifest_to_manifest_downloader(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:

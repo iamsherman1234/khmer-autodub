@@ -95,13 +95,17 @@ def probe_remote_headers(url: str, timeout: int = 8) -> tuple[int | None, bool]:
     return length, accepts_ranges
 
 
-def is_complete_media_file(path: Path, expected_bytes: int | None = None) -> bool:
-    """Verify local media file matches expected size (if known) and probes cleanly."""
+def is_complete_media_file(
+    path: Path,
+    expected_bytes: int | None = None,
+    min_ratio: float = 1.0,
+) -> bool:
+    """Verify local media file matches expected size (within min_ratio) and probes cleanly."""
     if not path.is_file() or path.stat().st_size == 0:
         return False
     size = path.stat().st_size
     if expected_bytes is not None:
-        if size != expected_bytes:
+        if size < int(expected_bytes * min_ratio) or size > int(expected_bytes * 1.05):
             return False
     elif size < 1024 * 1024:
         return False
@@ -198,7 +202,8 @@ def download_with_resume(url: str, dest: Path) -> Path:
         return _download_manifest_stream(url, dest)
 
     expected_bytes, supports_ranges = probe_remote_headers(url)
-    if is_complete_media_file(dest, expected_bytes=expected_bytes):
+    ratio = 1.0 if supports_ranges else 0.95
+    if is_complete_media_file(dest, expected_bytes=expected_bytes, min_ratio=ratio):
         print(
             f"[video] Reusing verified local cache: {dest.name} ({dest.stat().st_size / 1e6:.1f} MB)",
             flush=True,
@@ -268,10 +273,15 @@ def extract_audio_flac(
     audio_lang: str | None = "eng",
     max_seconds: float | None = None,
 ) -> str:
-    """Extract lossless 48kHz stereo FLAC audio track matching preferred language."""
+    """Extract compact high-bitrate 48kHz stereo audio (AAC M4A or FLAC by suffix)."""
     audio_map = select_audio_map(str(video_path), audio_lang)
     audio_out.parent.mkdir(parents=True, exist_ok=True)
     trim_args = ["-t", str(max_seconds)] if max_seconds is not None else []
+    codec_args = (
+        ["-c:a", "aac", "-b:a", "256k"]
+        if audio_out.suffix.lower() in {".m4a", ".aac", ".mp4"}
+        else ["-c:a", "flac"]
+    )
     run_cmd(
         [
             "ffmpeg",
@@ -286,8 +296,7 @@ def extract_audio_flac(
             "48000",
             "-ac",
             "2",
-            "-c:a",
-            "flac",
+            *codec_args,
             str(audio_out),
         ]
     )
