@@ -1,0 +1,69 @@
+# Khmer AutoDub — Engineering & Operations Memory (`memories.md`)
+
+Living operational memory for `khmer-autodub` and companion services. Update and push to GitHub whenever new durable rules, verified voice choices, fixes, or infrastructure constraints are established.
+
+> **Security Rule:** Never store API keys, tokens, passwords, or Colab OAuth credentials in this file or anywhere tracked by Git. Store secrets strictly in git-ignored `.env` files and `~/.config/colab-pool/`.
+
+---
+
+## 1. Environment & Service Topology (`2026-12-14`)
+
+- **Workspace & Control Plane:** `/home/ubuntu/apps/video/khmer-autodub` (`127.0.0.1:7225`, Cloudflare route `https://autodub.sudolocal.qzz.io/`, PM2 `khmer-autodub` id `26`).
+- **Disk Constraint:** VPS root disk is ~`150 GB`. Keep `build/` clean — `vps_run_colab.py` auto-deletes downloaded `src_*`, extracted `audio_*`, finished `shard_*`, and local `build/jobs/*` outputs after Pixeldrain upload (unless `--keep-output` is passed), and purges abandoned files `>24h` (`>6h` for `.compact_*`).
+- **Companion Services:**
+  - `khmer-autosub-addon` (`127.0.0.1:7205`, PM2 id `9`, SQLite DB at `/srv/sudo-cloud/state/khmer-autosub/subtitles.db`). Note: in `khmer-autosub-addon`, `translation_jobs.progress` is an integer count of translated cues, not a `0–100` percentage.
+  - Local LLM Proxy (`127.0.0.1:4041/v1`). Subtitle translation uses `gemini-3.6-flash`; `khmer-autodub` cast tagging pins faster non-thinking `LLM_CAST_MODEL=gemini-3.1-flash-lite-preview` in local `.env` (`60` cues in ~`6.8s` vs `25–48s` per `25` cues).
+  - Multi-Account Colab Pool (`~/.config/colab-pool/`): 8 authenticated Google accounts (`default`, `acc2`–`acc8`) rotated automatically across shards and `HTTP 503` capacity limits. `HF_TOKEN` is stored in `.env` and injected into the Colab `dub_worker.py` subprocess environment.
+  - Metadata Enrichment: Reuses `TMDB_API_KEY` from `../khmer-autosub-addon/.env` (or local `.env`) alongside Cinemeta for live actor/character/gender/genre resolution (`/api/addon/meta`).
+
+---
+
+## 2. Voice Bank Decisions & Guardrails
+
+- **Studio Voice Anchors (`colab/voice_bank/`, git-ignored `.wav` + tracked manifests):**
+  - Replaced noisy initial `animation/` & `human/` split banks and discarded *Luca* / *Moana* clones that did not match operator preference.
+  - **Approved `female_child`:** Candidate `#2` (`female_child__cand2.wav`, `230.8 Hz`, Pixeldrain `yns9FUZj`). Rejected `#3` and earlier synthetic child takes.
+  - **Approved `male_boy`:** Candidate `#1` active (`male_boy__cand1.wav`, `211.9 Hz`, `89oQJEyM`); Candidate `#2` also kept (`171.4 Hz`, `1NtzeDbz`). Candidate `#3` rejected.
+  - **Approved KHDiamond Clones (`colab/voice_bank/candidates/`):** `khd_human1` (`152.4 Hz`, `qvDVU565`), `khd_human2` (`328.8 Hz`, `aa86NbDg`), `khd_anim1` (`162.4 Hz`, `zGtc8VWY`), `khd_anim3` (`151.9 Hz`, `6TQ26Qyj`) extracted from verified KHDiamond human/animation streams.
+- **Multi-Layer Pitch & Gender Verification:**
+  - `colab/diarizer.py` calibrates 14 archetypes via `_VOICE_F0_BANDS`, runs up to 6 pitch-checked generations (`estimate_voice_f0`), and prefers pre-vetted `VOICE_BANK_DIR` anchors.
+  - `colab/dub_worker.py` runs per-cue F0 gender validation on segments `>= 0.4s` and retries with `cfg + 0.4` if voice gender drifts.
+  - `src/llm_cast_tagger.py` & `../khmer-autosub-addon/lib/dubCast.js` enforce deterministic gender consistency (`Mr_`, `King_`, `Dad`, `លោក`, `ប៉ា` vs `Mrs_`, `Queen_`, `Mom`, `លោកស្រី`, `អ្នកនាង`) plus TMDB character gender locks (e.g., locking `Ryland Grace` via `Ryan Gosling` to male).
+
+---
+
+## 3. Colab T4, Downloads, Muxing & Audio Mix Lessons
+
+- **Free Colab Session ~80-Minute Ceiling (Solved via Sharding — `ae2ea53`, `3881791`):**
+  - Observed failure: full `1,665`-cue *Project Hail Mary* run (`3728724a5208`) dropped with `RuntimeError: Connection was lost` at cue `805 / 1665` (`~82m` on T4), wiping Colab `/content` cue WAVs.
+  - Permanent solution: `plan_dub_shards()` auto-splits jobs `> 600` cues into balanced shards (`~500 cues/shard`, ~25–30 min each) at silent inter-cue midpoints, rotates starting pool accounts (`start_offset`), caches full audio + each completed `shard_*.mka` on VPS for crash-safe retries, and stitches cleanly via `concat_audio_segments`.
+- **Stream Codec vs Container (`MP4` vs `MKV`):**
+  - Pick **H.264** streams when outputting `.mp4` so FFmpeg uses instant `-c:v copy`.
+  - If picking **HEVC (`h265`)** streams, select **`MKV`** output; otherwise `.mp4` forces hours of CPU `libx264` re-encoding on the VPS (observed ~7 min for a `300s` HEVC test slice of *Steps*).
+  - Stremio addon stream picker (`list_streams`) parses sizes and resolutions (`parse_resolution_p`), sorting streams low → high size then resolution and tagging `H264` / `HEVC`.
+- **Diffusion Steps & Bed Gain:**
+  - Default `bed_volume=1.30` (`--separate`) / `0.38` (unseparated) with sidechain compression (`threshold=0.06`, `ratio=2.2`).
+  - Use `steps=8` for short clips / normal movies (~1,300 cues took ~121m before sharding), and `steps=6` for extra speed on long 2.5h+ movies.
+- **Preserving Singing Vocals in Songs (`build_smart_bed_wav`):**
+  - Demucs `--two-stems=vocals` removes singing alongside dialogue inside `no_vocals.wav`, muting songs into karaoke if used raw.
+  - `build_smart_bed_wav()` locks `no_vocals.wav` only during synthesized dialogue spans (`[-300ms, +250ms]`, merging pauses `<1.6s` to block English bleed) and crossfades (`250ms` cosine) back to sample-rate-aligned `orig_wav` scaled to `~1.0x` during songs, `♪` lyric cues, and `>=1.6s` non-dialogue gaps.
+- **Process-Group Cancellation & UI Proxy Timeouts:**
+  - `DubQueueWorker` spawns jobs with `start_new_session=True` and cancels via `os.killpg(proc.pid, signal.SIGTERM)` so child `yt-dlp` / `aria2c` / `ffmpeg` processes terminate without orphans.
+  - `/api/cast/preview` runs asynchronously (`202` progress polling every `2.5s` → `200`) to avoid Cloudflare's `100s` (`524`) request timeout on long subtitle tracks.
+
+---
+
+## 4. Operational Checklists
+
+- **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.
+- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (all `54` tests passing as of `3881791`) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+
+---
+
+## 5. Dubbed Releases & Benchmarks Log
+
+| Job ID | Title | IMDb | Cues | Format | Notes & Pixeldrain ID |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `68434eb611d5` | *Wildwood* | `tt2056785` | `1661/1661` | `mkv` | `COMPLETED` (`ZVnDLeRv`), registered in `autodub.db` |
+| `014500072a84` | *Mr. Peabody & Sherman* | `tt0864835` | `1311/1311` | `mp4` | `COMPLETED` (`Bvi6DNoo`), `steps=8`, full run `230.7m` wall (`121.3m` T4 TTS) |
+| `7efd8e4ae2d8` | *Steps* (`300s` slice) | `tt14413964` | `79/79` | `mp4` | `COMPLETED` (`Afb24VVG`), tested AutoSub Option 2 auto-chain (`1,488` full cues) + `female_child #2` |
