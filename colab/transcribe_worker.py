@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import re
 import subprocess
@@ -68,7 +69,18 @@ def split_whisper_segments_to_cues(
             continue
 
         if not words:
-            _add(seg_start, seg_end, seg_text)
+            if len(seg_text) > max_chars and re.search(r"[.?!…]\s+", seg_text):
+                parts = [p.strip() for p in re.split(r"(?<=[.?!…])\s+", seg_text) if p.strip()]
+                total_chars = max(1, sum(len(p) for p in parts))
+                cursor = seg_start
+                span = max(0.25, seg_end - seg_start)
+                for idx, part in enumerate(parts):
+                    part_dur = span * (len(part) / total_chars)
+                    end_t = seg_end if idx == len(parts) - 1 else min(seg_end, cursor + part_dur)
+                    _add(cursor, end_t, part)
+                    cursor = end_t
+            else:
+                _add(seg_start, seg_end, seg_text)
             continue
 
         cur_words: list[str] = []
@@ -146,6 +158,232 @@ def load_whisper_audio_16k(audio_path: Path, work_dir: Path):
     return np.ascontiguousarray(arr, dtype=np.float32)
 
 
+_TS_TOKEN_RE = re.compile(r"<\|(\d+(?:\.\d+)?)\|>")
+_SPECIAL_TAG_RE = re.compile(r"<\|[^>]+\|>")
+_HF_WHISPER_MODELS = {
+    "large-v3-turbo": "openai/whisper-large-v3-turbo",
+    "distil-large-v3": "distil-whisper/distil-large-v3",
+    "medium": "openai/whisper-medium",
+}
+
+
+def has_cuda12_cublas() -> bool:
+    """Return True if libcublas.so.12 (required by ctranslate2 CUDA) can be dynamically loaded."""
+    try:
+        ctypes.CDLL("libcublas.so.12")
+        return True
+    except OSError:
+        return False
+
+
+def parse_whisper_timestamp_tokens(
+    decoded_text: str,
+    clip_start_s: float,
+    clip_dur_s: float,
+) -> list[dict]:
+    """Parse Whisper `<|0.12|> ... <|1.48|>` timestamp tokens into global segment dicts."""
+    matches = list(_TS_TOKEN_RE.finditer(decoded_text or ""))
+    if not matches:
+        clean = re.sub(r"\s+", " ", _SPECIAL_TAG_RE.sub("", decoded_text or "")).strip()
+        if not clean:
+            return []
+        return [
+            {
+                "start": clip_start_s,
+                "end": clip_start_s + max(0.3, clip_dur_s),
+                "text": clean,
+            }
+        ]
+
+    segments: list[dict] = []
+    for i, m in enumerate(matches):
+        t0 = float(m.group(1))
+        end_pos = matches[i + 1].start() if i + 1 < len(matches) else len(decoded_text)
+        raw_chunk = decoded_text[m.end() : end_pos]
+        clean = re.sub(r"\s+", " ", _SPECIAL_TAG_RE.sub("", raw_chunk)).strip()
+        if not clean:
+            continue
+        if i + 1 < len(matches):
+            t1 = float(matches[i + 1].group(1))
+        else:
+            t1 = min(clip_dur_s, max(t0 + 0.5, clip_dur_s))
+        if t1 <= t0:
+            t1 = min(max(clip_dur_s, t0 + 0.3), t0 + 2.0)
+        segments.append(
+            {
+                "start": clip_start_s + t0,
+                "end": clip_start_s + t1,
+                "text": clean,
+            }
+        )
+    return segments
+
+
+def group_speech_spans_to_clips(
+    spans: list[tuple[int, int]],
+    total_samples: int,
+    sr: int = 16000,
+    max_clip_s: float = 26.0,
+    merge_gap_s: float = 0.8,
+    pad_s: float = 0.15,
+) -> list[tuple[int, int]]:
+    """Group speech intervals into non-overlapping <=28s clips sized for Whisper frames."""
+    if total_samples <= 0:
+        return []
+    max_len = max(sr, int(round(max_clip_s * sr)))
+    merge_gap = max(0, int(round(merge_gap_s * sr)))
+    pad = max(0, int(round(pad_s * sr)))
+
+    if not spans:
+        return [(s, min(total_samples, s + max_len)) for s in range(0, total_samples, max_len)]
+
+    norm: list[tuple[int, int]] = []
+    for s, e in spans:
+        cs = max(0, min(total_samples, int(s)))
+        ce = max(cs, min(total_samples, int(e)))
+        if ce > cs:
+            norm.append((cs, ce))
+    if not norm:
+        return [(s, min(total_samples, s + max_len)) for s in range(0, total_samples, max_len)]
+
+    split_spans: list[tuple[int, int]] = []
+    for s, e in norm:
+        cur = s
+        while cur < e:
+            nxt = min(e, cur + max_len)
+            split_spans.append((cur, nxt))
+            cur = nxt
+
+    merged: list[tuple[int, int]] = []
+    for s, e in split_spans:
+        if merged and (s - merged[-1][1]) <= merge_gap and (e - merged[-1][0]) <= max_len:
+            merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((s, e))
+
+    padded: list[tuple[int, int]] = []
+    for idx, (s, e) in enumerate(merged):
+        lo = max(0, s - pad)
+        if idx > 0:
+            lo = max(lo, padded[-1][1])
+        hi = min(total_samples, e + pad)
+        if idx + 1 < len(merged):
+            hi = min(hi, merged[idx + 1][0])
+        if (hi - lo) >= max(800, int(0.05 * sr)):
+            padded.append((lo, hi))
+    return padded
+
+
+def _detect_speech_spans(audio_16k, sr: int = 16000) -> list[tuple[int, int]]:
+    """Use ONNX Silero VAD on CPU when present, falling back to numpy RMS gating."""
+    import numpy as np
+
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        stamps = get_speech_timestamps(audio_16k, vad_options=VadOptions(min_silence_duration_ms=300))
+        return [(int(d["start"]), int(d["end"])) for d in stamps]
+    except Exception as exc:
+        log(f"[asr-vad] Silero VAD unavailable ({exc}); using RMS energy gating...")
+
+    frame = max(1, int(0.1 * sr))
+    n_frames = len(audio_16k) // frame
+    if n_frames == 0:
+        return [(0, len(audio_16k))] if len(audio_16k) else []
+    rms = np.sqrt(np.mean(audio_16k[: n_frames * frame].reshape(n_frames, frame) ** 2, axis=1))
+    noise = float(np.percentile(rms, 20))
+    thresh = max(0.004, noise * 2.5)
+    active = rms >= thresh
+    spans: list[tuple[int, int]] = []
+    start_i: int | None = None
+    for i, flag in enumerate(active):
+        if flag and start_i is None:
+            start_i = i
+        elif not flag and start_i is not None:
+            spans.append((start_i * frame, i * frame))
+            start_i = None
+    if start_i is not None:
+        spans.append((start_i * frame, n_frames * frame))
+    return spans
+
+
+def _transcribe_with_transformers(
+    audio_16k,
+    model_name: str,
+    language: str | None,
+    prompt: str | None,
+    device: str,
+    dur_min: float,
+) -> tuple[list[dict], str]:
+    """Run Whisper on PyTorch CUDA 13+ directly via HuggingFace transformers."""
+    import torch
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+    torch_dtype = torch.float16 if device == "cuda" else torch.float32
+    candidates = [
+        _HF_WHISPER_MODELS.get(c, c)
+        for c in dict.fromkeys([model_name, "large-v3-turbo", "distil-large-v3", "medium"])
+    ]
+    model = None
+    processor = None
+    chosen = candidates[0]
+    for repo_id in candidates:
+        try:
+            log(f"[asr] Loading PyTorch Whisper '{repo_id}' on {device} ({torch_dtype})...")
+            processor = AutoProcessor.from_pretrained(repo_id)
+            model = AutoModelForSpeechSeq2Seq.from_pretrained(
+                repo_id, low_cpu_mem_usage=True
+            ).to(device=device, dtype=torch_dtype)
+            model.eval()
+            chosen = repo_id
+            break
+        except Exception as exc:
+            log(f"[asr] PyTorch Whisper '{repo_id}' failed ({exc}); trying fallback...")
+    if model is None or processor is None:
+        raise RuntimeError("No PyTorch Transformers Whisper model could be loaded")
+
+    clips = group_speech_spans_to_clips(_detect_speech_spans(audio_16k, 16000), len(audio_16k), sr=16000)
+    log(f"[asr] Prepared {len(clips)} VAD dialogue clips across {dur_min:.1f}m audio")
+
+    gen_kwargs: dict = {"return_timestamps": True, "max_new_tokens": 384, "task": "transcribe"}
+    if language:
+        gen_kwargs["language"] = language
+    if prompt and hasattr(processor, "get_prompt_ids"):
+        try:
+            gen_kwargs["prompt_ids"] = processor.get_prompt_ids(prompt, return_tensors="pt").to(device)
+        except Exception:
+            pass
+
+    segments: list[dict] = []
+    last_log_min = -1
+    batch_size = 8 if device == "cuda" else 2
+    for start_idx in range(0, len(clips), batch_size):
+        batch = clips[start_idx : start_idx + batch_size]
+        arrays = [audio_16k[s:e] for s, e in batch]
+        inputs = processor(arrays, sampling_rate=16000, return_tensors="pt")
+        input_features = inputs.input_features.to(device=device, dtype=torch_dtype)
+        with torch.inference_mode():
+            try:
+                pred_ids = model.generate(input_features, **gen_kwargs)
+            except Exception:
+                if "prompt_ids" in gen_kwargs:
+                    gen_kwargs.pop("prompt_ids", None)
+                    pred_ids = model.generate(input_features, **gen_kwargs)
+                else:
+                    raise
+        decoded = processor.batch_decode(pred_ids, skip_special_tokens=False)
+        for (s_samp, e_samp), text in zip(batch, decoded):
+            c_start = s_samp / 16000.0
+            c_dur = (e_samp - s_samp) / 16000.0
+            segments.extend(parse_whisper_timestamp_tokens(text, c_start, c_dur))
+        cur_min = int((batch[-1][1] / 16000.0) // 60)
+        if cur_min >= last_log_min + 5:
+            last_log_min = cur_min
+            log(f"[asr] Transcribed {cur_min:.0f}m / {dur_min:.1f}m ({len(segments)} segments)")
+
+    return segments, chosen
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Transcribe vocals with Whisper + WavLM diarization")
     parser.add_argument("--audio", required=True, help="Input audio/video file")
@@ -161,7 +399,6 @@ def main() -> None:
     ensure_asr_deps(args.separate)
 
     import torch
-    from faster_whisper import WhisperModel
     from dub_worker import probe_duration_ms, separate_stems
     from media_utils import run_cmd
 
@@ -182,40 +419,62 @@ def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     compute_type = "float16" if device == "cuda" else "int8"
 
-    model = None
-    chosen_model = args.model
-    for cand in dict.fromkeys([args.model, "large-v3-turbo", "distil-large-v3", "medium"]):
-        try:
-            log(f"[asr] Loading Whisper '{cand}' on {device} ({compute_type})...")
-            model = WhisperModel(cand, device=device, compute_type=compute_type)
-            chosen_model = cand
-            break
-        except Exception as exc:
-            log(f"[asr] Model '{cand}' failed ({exc}); trying fallback...")
-    if model is None:
-        raise RuntimeError("No faster-whisper model could be loaded")
-
     t0 = time.perf_counter()
     audio_16k = load_whisper_audio_16k(vocals_wav, work_dir)
+    dur_min = max(0.1, (len(audio_16k) / 16000.0) / 60.0)
     raw_segments = []
-    last_log_min = -1
-    seg_iter, info = model.transcribe(
-        audio_16k,
-        language=(args.language or None),
-        initial_prompt=(args.prompt or None),
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 300},
-        word_timestamps=True,
-        beam_size=5,
-        condition_on_previous_text=True,
-    )
-    dur_min = max(0.1, (getattr(info, "duration", 0.0) or (total_ms / 1000.0)) / 60.0)
-    for seg in seg_iter:
-        raw_segments.append(seg)
-        cur_min = int(float(getattr(seg, "end", 0.0)) // 60)
-        if cur_min >= last_log_min + 5:
-            last_log_min = cur_min
-            log(f"[asr] Transcribed {cur_min:.0f}m / {dur_min:.1f}m ({len(raw_segments)} segments)")
+    chosen_model = args.model
+
+    use_faster_whisper = device != "cuda" or has_cuda12_cublas()
+    ran_faster_whisper = False
+    if not use_faster_whisper:
+        log("[asr] CUDA 12 libcublas.so.12 not present (Colab CUDA 13+); using PyTorch Whisper on GPU.")
+    else:
+        from faster_whisper import WhisperModel
+
+        model = None
+        for cand in dict.fromkeys([args.model, "large-v3-turbo", "distil-large-v3", "medium"]):
+            try:
+                log(f"[asr] Loading Whisper '{cand}' on {device} ({compute_type})...")
+                model = WhisperModel(cand, device=device, compute_type=compute_type)
+                chosen_model = cand
+                break
+            except Exception as exc:
+                log(f"[asr] Model '{cand}' failed ({exc}); trying fallback...")
+        if model is not None:
+            try:
+                last_log_min = -1
+                seg_iter, info = model.transcribe(
+                    audio_16k,
+                    language=(args.language or None),
+                    initial_prompt=(args.prompt or None),
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 300},
+                    word_timestamps=True,
+                    beam_size=5,
+                    condition_on_previous_text=True,
+                )
+                dur_min = max(0.1, (getattr(info, "duration", 0.0) or (total_ms / 1000.0)) / 60.0)
+                for seg in seg_iter:
+                    raw_segments.append(seg)
+                    cur_min = int(float(getattr(seg, "end", 0.0)) // 60)
+                    if cur_min >= last_log_min + 5:
+                        last_log_min = cur_min
+                        log(f"[asr] Transcribed {cur_min:.0f}m / {dur_min:.1f}m ({len(raw_segments)} segments)")
+                ran_faster_whisper = True
+            except Exception as exc:
+                log(f"[asr] faster-whisper CUDA inference failed ({exc}); falling back to PyTorch Whisper...")
+                raw_segments = []
+
+    if not ran_faster_whisper:
+        raw_segments, chosen_model = _transcribe_with_transformers(
+            audio_16k,
+            model_name=args.model,
+            language=(args.language or None),
+            prompt=(args.prompt or None),
+            device=device,
+            dur_min=dur_min,
+        )
 
     cues = split_whisper_segments_to_cues(raw_segments)
     log(

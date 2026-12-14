@@ -14,7 +14,13 @@ from autosub_client import AutosubClient
 from job_store import JobStore
 from llm_cast_tagger import tag_cues_with_llm
 from srt_utils import parse_subtitles
-from transcribe_worker import load_whisper_audio_16k, split_whisper_segments_to_cues, write_srt
+from transcribe_worker import (
+    group_speech_spans_to_clips,
+    load_whisper_audio_16k,
+    parse_whisper_timestamp_tokens,
+    split_whisper_segments_to_cues,
+    write_srt,
+)
 
 
 class TestAudioFirstTranscribe(unittest.TestCase):
@@ -160,8 +166,54 @@ class TestAudioFirstTranscribe(unittest.TestCase):
         self.assertIn("-ac", cmds[0])
         self.assertIn("1", cmds[0])
         src_text = (Path(__file__).resolve().parents[1] / "colab" / "transcribe_worker.py").read_text(encoding="utf-8")
-        self.assertIn("model.transcribe(\n        audio_16k,", src_text)
+        self.assertIn("model.transcribe(\n                    audio_16k,", src_text)
         self.assertNotIn("model.transcribe(\n        str(vocals_wav)", src_text)
+
+    def test_parse_whisper_timestamp_tokens_and_vad_clip_grouping(self) -> None:
+        decoded = (
+            "<|startoftranscript|><|en|><|transcribe|>"
+            "<|0.20|> Hang on! Don't move!<|1.60|>"
+            "<|2.10|> Wait for the wave.<|4.00|><|endoftext|>"
+        )
+        segs = parse_whisper_timestamp_tokens(decoded, clip_start_s=100.0, clip_dur_s=5.0)
+        self.assertEqual(len(segs), 2)
+        self.assertAlmostEqual(segs[0]["start"], 100.20, places=2)
+        self.assertAlmostEqual(segs[0]["end"], 101.60, places=2)
+        self.assertEqual(segs[0]["text"], "Hang on! Don't move!")
+        self.assertAlmostEqual(segs[1]["start"], 102.10, places=2)
+        self.assertAlmostEqual(segs[1]["end"], 104.00, places=2)
+        self.assertEqual(segs[1]["text"], "Wait for the wave.")
+
+        # No-timestamp fallback cleanly strips special control tokens
+        plain = parse_whisper_timestamp_tokens("<|startoftranscript|> Still breathing.<|endoftext|>", 10.0, 2.5)
+        self.assertEqual(len(plain), 1)
+        self.assertEqual(plain[0]["text"], "Still breathing.")
+        self.assertAlmostEqual(plain[0]["end"], 12.5, places=2)
+
+        # Close speech spans merge cleanly up to max_clip_s and pads never overlap neighbors
+        sr = 16000
+        clips = group_speech_spans_to_clips(
+            [(2 * sr, 4 * sr), (int(4.4 * sr), 6 * sr), (70 * sr, 100 * sr)],
+            total_samples=110 * sr,
+            sr=sr,
+            max_clip_s=26.0,
+            merge_gap_s=0.8,
+            pad_s=0.15,
+        )
+        self.assertEqual(clips[0], (int(1.85 * sr), int(6.15 * sr)))
+        for lo, hi in clips:
+            self.assertLessEqual((hi - lo) / sr, 26.35)
+        for a, b in zip(clips, clips[1:]):
+            self.assertLessEqual(a[1], b[0])
+
+        # Long no-word segments split cleanly at sentence boundaries
+        cues = split_whisper_segments_to_cues(
+            [{"start": 10.0, "end": 18.0, "text": "A" * 50 + ". " + "B" * 50 + "."}],
+            max_chars=84,
+        )
+        self.assertEqual(len(cues), 2)
+        self.assertTrue(cues[0].text.endswith("."))
+        self.assertGreater(cues[1].start_ms, cues[0].start_ms)
 
 
 if __name__ == "__main__":
