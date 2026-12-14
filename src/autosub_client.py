@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -14,7 +15,7 @@ DEFAULT_AUTOSUB_ENV = Path("/home/ubuntu/apps/video/khmer-autosub-addon/.env")
 
 
 class AutosubClient:
-    """HTTP client for khmer-autosub-addon's local cache and export endpoints."""
+    """HTTP client for khmer-autosub-addon's local cache, export, and dub-cast endpoints."""
 
     def __init__(
         self,
@@ -35,6 +36,46 @@ class AutosubClient:
             req.add_header("Authorization", f"Bearer {self.admin_token}")
         with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.read()
+
+    def _post_json(self, path: str, payload: dict) -> bytes:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "x-khmer-admin": "1",
+            },
+        )
+        if self.admin_token:
+            req.add_header("Authorization", f"Bearer {self.admin_token}")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.read()
+
+    def get_cast_plan(self, cache_key: str) -> dict | None:
+        """Fetch pre-tagged bilingual cast_plan for cache_key if available on autosub."""
+        safe_key = urllib.parse.quote(cache_key, safe="")
+        try:
+            data = json.loads(self._get(f"/api/cast/{safe_key}").decode("utf-8"))
+        except (urllib.error.HTTPError, urllib.error.URLError, ValueError):
+            return None
+        plan = data.get("cast_plan") if isinstance(data, dict) else None
+        if isinstance(plan, dict) and plan.get("cues") and plan.get("speaker_to_archetype"):
+            return plan
+        return None
+
+    def save_cast_plan(self, cache_key: str, cast_plan: dict, source: str = "autodub") -> bool:
+        """Persist generated cast_plan back into khmer-autosub-addon sidecar storage."""
+        safe_key = urllib.parse.quote(cache_key, safe="")
+        try:
+            self._post_json(
+                f"/api/cast/{safe_key}",
+                {"source": source, "cast_plan": cast_plan},
+            )
+            return True
+        except (urllib.error.HTTPError, urllib.error.URLError, ValueError):
+            return False
 
     def list_cache(self, query: str = "") -> list[dict]:
         """List cached translated Khmer tracks matching query."""

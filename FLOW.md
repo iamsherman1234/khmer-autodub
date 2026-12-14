@@ -78,8 +78,8 @@ sequenceDiagram
 
     alt mode == llm-cast
         Run->>Run: split_dual_speaker_cues()
-        alt cast_plan cached in build/cache/
-            Run-->>Srv: "[llm-cast] Loaded cached cast plan"
+        alt cast_plan cached locally or on khmer-autosub-addon (/api/cast/:key)
+            Run-->>Srv: "[llm-cast] Loaded cached/shared cast plan"
         else cache miss
             loop Each 25-cue batch (6-cue overlap context)
                 Run->>LLM: POST /v1/chat/completions (3x backoff + halving fallback)
@@ -87,6 +87,7 @@ sequenceDiagram
                 Run-->>Srv: "[llm-cast] Tagged batch B/N (end/total cues, S speakers)"
             end
             Run->>Run: merge_speaker_cues() & write cache + cast_plan.json
+            Run->>Auto: POST /api/cast/:key (share cast_plan with autosub)
         end
     end
 

@@ -31,7 +31,7 @@ Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS 
 | [`src/colab_pool.py`](src/colab_pool.py) | Multi-account XDG-isolated `google-colab-cli` pool & HTTPS proxy failover (`503` rotation across profiles) |
 | [`src/media_utils.py`](src/media_utils.py) | Multi-engine downloader (`N_m3u8DL-RE` + `yt-dlp` + `ffmpeg` for HLS/DASH; `aria2c` + `curl -C -` + cache verification for MP4/MKV), FFmpeg `256k` AAC/FLAC extractor & Pixeldrain-safe `.mp4` muxer |
 | [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=25`, `context_overlap=6`, `max_retries=3` backoff, adaptive batch-halving, per-batch progress) |
-| [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`) |
+| [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`, and shared `/api/cast/:key` cast plans) |
 | [`src/stremio_addon_client.py`](src/stremio_addon_client.py) | Stremio catalog & stream resolver (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`, `Cinemeta`, and custom `stremio://` manifests) |
 | [`src/srt_utils.py`](src/srt_utils.py) | `.srt`/`.vtt` parser, dual-speaker turn splitting (`split_dual_speaker_cues`), same-speaker/delivery clause merging (`merge_speaker_cues`), and safe timing windows (`compute_cue_windows`) |
 | [`src/khmer_text.py`](src/khmer_text.py) | Khmer speech normalizer (integers, percentages, time expressions) & music/lyric cue filter (`is_music_lyric_cue`) |

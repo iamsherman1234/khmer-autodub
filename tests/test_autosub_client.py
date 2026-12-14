@@ -45,6 +45,27 @@ class TestAutosubClient(unittest.TestCase):
                 self.assertEqual(matched["cache_key"], "k_123")
                 self.assertEqual(saved.read_text(encoding="utf-8"), fake_srt)
 
+    def test_get_and_save_cast_plan(self) -> None:
+        client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        plan = {
+            "cues": [{"index": 1, "start_ms": 1000, "end_ms": 2000, "text": "សួស្តី"}],
+            "speakers": ["Dad"],
+            "speaker_to_archetype": {"Dad": "male_deep"},
+            "deliveries": ["normal"],
+        }
+        with patch.object(
+            client,
+            "_get",
+            return_value=json.dumps({"cache_key": "k_123", "cast_plan": plan}).encode("utf-8"),
+        ):
+            got = client.get_cast_plan("k_123")
+        self.assertEqual(got["speaker_to_archetype"]["Dad"], "male_deep")
+
+        with patch.object(client, "_post_json", return_value=b'{"saved":true}') as mocked_post:
+            ok = client.save_cast_plan("k_123", plan)
+        self.assertTrue(ok)
+        mocked_post.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

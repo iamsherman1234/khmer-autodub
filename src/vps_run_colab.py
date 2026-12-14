@@ -229,8 +229,9 @@ def load_or_build_cast_plan(
     max_seconds: float | None,
     cache_dir: Path,
     out_path: Path,
+    autosub_key: str | None = None,
 ) -> Path:
-    """Reuse a cached LLM cast plan for the same SRT/window, or tag and cache it."""
+    """Reuse local or khmer-autosub-addon cast plan for the same SRT, or tag and share it."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(
         srt_local.read_bytes() + f"|llm-cast|{max_seconds}".encode("utf-8")
@@ -252,6 +253,20 @@ def load_or_build_cast_plan(
         except ValueError:
             pass
 
+    if autosub_key and max_seconds is None:
+        shared = AutosubClient().get_cast_plan(autosub_key)
+        if shared:
+            spk_map = shared["speaker_to_archetype"]
+            print(
+                f"[llm-cast] Loaded shared cast plan from khmer-autosub-addon ({len(spk_map)} speakers, {len(shared['cues'])} cues)",
+                flush=True,
+            )
+            print(f"[llm-cast] Cast map ({len(shared['cues'])} merged cues): {spk_map}", flush=True)
+            serialized = json.dumps(shared, ensure_ascii=False)
+            cache_file.write_text(serialized, encoding="utf-8")
+            out_path.write_text(serialized, encoding="utf-8")
+            return out_path
+
     raw_cues = load_subtitles(srt_local)
     if max_seconds is not None:
         cutoff_ms = int(max_seconds * 1000)
@@ -264,17 +279,17 @@ def load_or_build_cast_plan(
         checkpoint_path=ckpt_file,
     )
     print(f"[llm-cast] Cast map ({len(tagged_cues)} merged cues): {spk_map}", flush=True)
-    payload = json.dumps(
-        {
-            "cues": [asdict(c) for c in tagged_cues],
-            "speakers": tagged_spks,
-            "speaker_to_archetype": spk_map,
-            "deliveries": tagged_delivs,
-        },
-        ensure_ascii=False,
-    )
+    plan_obj = {
+        "cues": [asdict(c) for c in tagged_cues],
+        "speakers": tagged_spks,
+        "speaker_to_archetype": spk_map,
+        "deliveries": tagged_delivs,
+    }
+    payload = json.dumps(plan_obj, ensure_ascii=False)
     cache_file.write_text(payload, encoding="utf-8")
     out_path.write_text(payload, encoding="utf-8")
+    if autosub_key and max_seconds is None:
+        AutosubClient().save_cast_plan(autosub_key, plan_obj)
     return out_path
 
 
@@ -357,6 +372,7 @@ def main() -> None:
                 max_seconds=args.max_seconds,
                 cache_dir=DEFAULT_CACHE_DIR,
                 out_path=tmp_dir / "cast_plan.json",
+                autosub_key=args.autosub_key,
             )
 
         out_local = Path(args.output).resolve()
