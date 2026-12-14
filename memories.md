@@ -57,6 +57,10 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 
 ---
 
+- **Audio-First Transcription Mode (`subtitle_source='transcribe'`, `--transcribe-first`):**
+  - VPS has `2` ARM64 vCPU cores / `11 GiB` RAM (`~5.4 GiB` available, swap active) — too tight for local Whisper/WavLM; always run ASR + WavLM on **Colab T4** (`15 GB` VRAM, ~15m full-movie run via [`colab/transcribe_worker.py`](colab/transcribe_worker.py)).
+  - Whisper (`large-v3-turbo`) transcribes isolated `vocals.wav` seeded with TMDB cast names, segments via word pauses (`>= 0.35s`), clusters speakers with `WavLM` + pitch F0 (`diarize_and_classify_cues`), uploads custom SRT + TMDB story to `khmer-autosub-addon` `POST /api/prewarm`, and feeds `[audio=SPK_X/arch]` hints into LLM cast tagging (`vps_run_colab.py` caches `asr_*` on disk for crash-safe retries).
+
 ## 4. Operational Checklists
 
 - **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.

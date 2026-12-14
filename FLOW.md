@@ -38,8 +38,10 @@ Managed sequentially by `DubQueueWorker` ([`src/dub_queue_worker.py`](src/dub_qu
 ```mermaid
 stateDiagram-v2
     [*] --> QUEUED: POST /api/jobs
+    QUEUED --> TRANSCRIBING: subtitle_source == "transcribe" ([asr])
     QUEUED --> TRANSLATING_SUB: claim_next_queued() when autosub_key empty
     QUEUED --> TAGGING: claim_next_queued() when autosub_key present
+    TRANSCRIBING --> TRANSLATING_SUB: "[autosub]" (upload Whisper SRT + TMDB story)
     TRANSLATING_SUB --> TAGGING: ensure_khmer_subtitle() COMPLETED
     TAGGING --> DUBBING: "[colab] Creating session" or "[tts] Loading"
     DUBBING --> DUBBING: "[tts] Synthesized X/Y cues"
@@ -165,7 +167,8 @@ flowchart TD
 
 | Log Pattern | State / Field Updated |
 | :--- | :--- |
-| `[autosub] Translation ...` | Sets `state=TRANSLATING_SUB`, appends cue count tail |
+| `[asr]` / `[asr-setup]` / `[asr-diarize]` | Transitions `state` → `TRANSCRIBING` (Audio-First Whisper + WavLM pass) |
+| `[autosub]` / `[autosub] Translation ...` | Transitions `state` → `TRANSLATING_SUB`, appends cue count tail |
 | `[llm-cast] Cast map ...: {...}` / `[cast] ...: {...}` / `[diarize] ...: {...}` | Updates `cast_json` (`cast_map`) |
 | `[colab] Creating session` or `[tts] Loading` | Transitions `state` → `DUBBING` |
 | `[tts] Synthesized X/Y cues` | Updates `state=DUBBING`, `progress_cues=X`, `total_cues=Y` |

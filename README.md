@@ -44,6 +44,7 @@ Automated Khmer movie, anime, and series dubbing studio pairing an ARM64 VPS con
 | Path | Key Symbols / Responsibility |
 | :--- | :--- |
 | [`colab/dub_worker.py`](colab/dub_worker.py) | T4 GPU pipeline: `separate_stems` (chunked `htdemucs`), `VoxCPM2-khmer` generation, per-cue `is_cue_f0_out_of_gender` retry, `fit_audio_to_window` (`atempo`), `compute_dialogue_mute_spans` + `build_smart_bed_wav` (vocal-preserving songs), `sidechaincompress` + `alimiter` mux |
+| [`colab/transcribe_worker.py`](colab/transcribe_worker.py) | Audio-First Colab T4 ASR worker: Demucs vocal extraction + `faster-whisper` (`large-v3-turbo`, word-level pause segmentation via `split_whisper_segments_to_cues`) + `WavLM` acoustic diarization (`diarize_and_classify_cues`) |
 | [`colab/diarizer.py`](colab/diarizer.py) | 14 `CAST_SPECS`, 3 `DELIVERY_STYLES`, `_VOICE_F0_BANDS`, `estimate_voice_f0`, 6-attempt `_generate_verified_voice`, `build_khmer_cast_bank` (prefers pre-vetted `VOICE_BANK_DIR` WAVs), `is_cue_f0_out_of_gender`, WavLM + YIN diarizer |
 | [`colab/build_voice_bank.py`](colab/build_voice_bank.py) | Synthesizes/verifies active anchors into `colab/voice_bank/` on Colab & uploads verification montage |
 | [`colab/clone_child_voices.py`](colab/clone_child_voices.py) | Generates pitch-verified `male_boy` & `female_child` candidate WAVs + Pixeldrain uploads |
@@ -57,7 +58,7 @@ Automated Khmer movie, anime, and series dubbing studio pairing an ARM64 VPS con
 | :--- | :--- |
 | [`ecosystem.config.cjs`](ecosystem.config.cjs) | PM2 config for `khmer-autodub` (`127.0.0.1:7225`) |
 | [`.env.example`](.env.example) | Template for local `.env` secrets (`HOST`, `PORT`, `AUTODUB_ADMIN_TOKEN`, `COLAB_BIN`, `HF_TOKEN`, `LLM_CAST_MODEL`) |
-| [`tests/`](tests/) | Unit test suite (`test_autosub_client.py`, `test_colab_pool.py`, `test_dashboard_server.py`, `test_gamedrive_cdn.py`, `test_job_store.py`, `test_llm_cast_tagger.py`, `test_media_and_cache.py`, `test_stremio_addon_client.py`, `test_stremio_resources.py`, `test_text_and_srt.py`, `test_voice_bank.py`) |
+| [`tests/`](tests/) | Unit test suite (`test_autosub_client.py`, `test_colab_pool.py`, `test_dashboard_server.py`, `test_gamedrive_cdn.py`, `test_job_store.py`, `test_llm_cast_tagger.py`, `test_media_and_cache.py`, `test_stremio_addon_client.py`, `test_stremio_resources.py`, `test_text_and_srt.py`, `test_transcribe_worker.py`, `test_voice_bank.py`) |
 | `../khmer-autosub-addon` | Sibling subtitle & cast server (`127.0.0.1:7205`): [`lib/dubCast.js`](../khmer-autosub-addon/lib/dubCast.js) & [`server.js`](../khmer-autosub-addon/server.js) share `dub_cast_plans` and run AutoSub prewarm jobs (`TMDB_API_KEY` also reused from its `.env`) |
 
 ---
@@ -163,7 +164,7 @@ python3 -u src/vps_run_colab.py \
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--video` | — | Local file or `http(s)://` / `.m3u8` / `.mpd` stream |
-| `--srt` / `--autosub-key` / `--autosub-query` | — | Local `.srt`/`.vtt`, exact AutoSub key, or search query |
+| `--srt` / `--autosub-key` / `--autosub-query` / `--transcribe-first` | — | Local `.srt`/`.vtt`, AutoSub key/query, or `--transcribe-first` (Whisper + WavLM pre-pass on Colab T4) |
 | `--media-id` | `""` | IMDb/series ID (`tt12042730`, `tt1234567:1:1`) for AutoSub fallback, metadata cast hints, and `auto` bank detection |
 | `--output` | — | Output container (`.mp4`, `.mkv`, or audio-only `.mka`/`.aac`/`.mp3`/`.wav`) |
 | `--llm-cast` / `--cast-diarize` / `--auto-clone` | — | Casting strategy |

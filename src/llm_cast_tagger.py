@@ -391,6 +391,27 @@ def call_chat_completion(
     raise last_exc
 
 
+def _match_acoustic_hint(cue: SubtitleCue, acoustic_diarize: dict | None) -> str:
+    if not acoustic_diarize:
+        return ""
+    ac_cues = acoustic_diarize.get("cues") or []
+    ac_spks = acoustic_diarize.get("speakers") or []
+    s2a = acoustic_diarize.get("speaker_to_archetype") or {}
+    best_overlap = 0
+    best_spk = ""
+    for ac, spk in zip(ac_cues, ac_spks):
+        s_ms = int(ac.get("start_ms", 0))
+        e_ms = int(ac.get("end_ms", 0))
+        ov = min(cue.end_ms, e_ms) - max(cue.start_ms, s_ms)
+        if ov > best_overlap:
+            best_overlap = ov
+            best_spk = str(spk)
+    if not best_spk or best_overlap <= 0:
+        return ""
+    arch = s2a.get(best_spk, "")
+    return f" [audio={best_spk}/{arch}]" if arch else f" [audio={best_spk}]"
+
+
 def tag_cues_with_llm(
     cues: list[SubtitleCue],
     base_url: str | None = None,
@@ -404,6 +425,7 @@ def tag_cues_with_llm(
     batch_delay_s: float = 0.4,
     on_progress: Callable[[int, int, dict[str, str]], None] | None = None,
     metadata_cast: list[dict] | None = None,
+    acoustic_diarize: dict | None = None,
 ) -> tuple[list[SubtitleCue], list[str], dict[str, str], list[str]]:
     """Split dual turns, tag speakers + delivery via LLM with checkpoints, and merge clauses."""
     split_cues, dual_reply_indices = split_dual_speaker_cues_with_pairs(cues)
@@ -501,7 +523,8 @@ def tag_cues_with_llm(
         for i in range(lo, hi):
             c = split_cues[i]
             turn_tag = " [dual-turn reply]" if i in dual_reply_indices else ""
-            lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s]{turn_tag} {c.text}")
+            ac_tag = _match_acoustic_hint(c, acoustic_diarize)
+            lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s]{turn_tag}{ac_tag} {c.text}")
 
         try:
             raw = call_chat_completion(

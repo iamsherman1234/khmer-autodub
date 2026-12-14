@@ -100,7 +100,8 @@ class DubQueueWorker:
 
         try:
             autosub_key = str(job.get("autosub_key") or "").strip()
-            if not autosub_key:
+            subtitle_source = str(job.get("subtitle_source") or "autosub").strip().lower()
+            if not autosub_key and subtitle_source != "transcribe":
                 media_id = str(job.get("media_id") or "").strip()
                 media_type = "series" if re.match(r"^[^:]+:\d+:\d+$", media_id) else "movie"
                 client = self.autosub or AutosubClient()
@@ -138,8 +139,6 @@ class DubQueueWorker:
                 str(RUNNER_PATH),
                 "--video",
                 job["video_url"],
-                "--autosub-key",
-                autosub_key,
                 "--output",
                 str(out_path),
                 "--session",
@@ -152,6 +151,10 @@ class DubQueueWorker:
                 str(job.get("voice_profile") or "auto"),
                 "--upload-pixeldrain",
             ]
+            if autosub_key:
+                cmd.extend(["--autosub-key", autosub_key])
+            if subtitle_source == "transcribe":
+                cmd.append("--transcribe-first")
             if job.get("media_id"):
                 cmd.extend(["--media-id", str(job["media_id"])])
             if job["separate"]:
@@ -186,7 +189,11 @@ class DubQueueWorker:
                 tail.append(line)
                 updates: dict[str, object] = {"log_tail": "\n".join(tail)}
 
-                if "[colab] Creating session" in line or "[tts] Loading" in line:
+                if "[asr]" in line or "[asr-setup]" in line or "[asr-diarize]" in line:
+                    updates["state"] = "TRANSCRIBING"
+                elif "[autosub]" in line:
+                    updates["state"] = "TRANSLATING_SUB"
+                elif "[colab] Creating session" in line or "[tts] Loading" in line:
                     updates["state"] = "DUBBING"
                 elif "[mux]" in line:
                     updates["state"] = "MUXING"

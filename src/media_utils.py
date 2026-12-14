@@ -485,7 +485,7 @@ def cleanup_stale_files(
     removed = 0
 
     if cache_dir.exists():
-        for pattern in ("src_*", "ckpt_*", "audio_*", "shard_*"):
+        for pattern in ("src_*", "ckpt_*", "audio_*", "shard_*", "asr_*"):
             for p in cache_dir.glob(pattern):
                 if p.is_file() and p.stat().st_mtime < src_cutoff:
                     p.unlink(missing_ok=True)

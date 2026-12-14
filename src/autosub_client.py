@@ -119,6 +119,8 @@ class AutosubClient:
         media_id: str,
         media_type: str = "movie",
         srt_text: str | None = None,
+        story: str = "",
+        lang: str = "eng",
     ) -> dict:
         """Enqueue an AutoSub Khmer translation job for media_id (or uploaded SRT text)."""
         payload: dict[str, object] = {
@@ -127,6 +129,10 @@ class AutosubClient:
         }
         if srt_text is not None:
             payload["text"] = srt_text
+            if story.strip():
+                payload["story"] = story.strip()[:1900]
+            if lang.strip():
+                payload["lang"] = lang.strip()[:3]
         return json.loads(self._post_json("/api/prewarm", payload).decode("utf-8"))
 
     def get_translation_job(self, job_id: str) -> dict:
@@ -142,24 +148,34 @@ class AutosubClient:
         timeout_sec: float = 1800.0,
         progress_cb: Callable[[str], None] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        srt_text: str | None = None,
+        story: str = "",
+        skip_cache: bool = False,
     ) -> str:
         """Resolve an existing cached Khmer sub for media_id, or prewarm and wait for it."""
         clean_id = (media_id or "").strip()
         if not clean_id:
             raise ValueError("media_id is required to auto-translate subtitles")
 
-        for row in self.list_cache(clean_id):
-            if str(row.get("media_id") or "").strip().lower() == clean_id.lower():
-                key = str(row.get("cache_key") or "").strip()
-                if key:
-                    if progress_cb:
-                        progress_cb(f"[autosub] Matched existing Khmer sub cache: {key[:12]}...")
-                    return key
+        if srt_text is None and not skip_cache:
+            for row in self.list_cache(clean_id):
+                if str(row.get("media_id") or "").strip().lower() == clean_id.lower():
+                    key = str(row.get("cache_key") or "").strip()
+                    if key:
+                        if progress_cb:
+                            progress_cb(f"[autosub] Matched existing Khmer sub cache: {key[:12]}...")
+                        return key
 
         if progress_cb:
-            progress_cb(f"[autosub] Requesting Khmer translation for {clean_id} ({media_type})...")
+            src_label = "transcribed audio SRT" if srt_text is not None else clean_id
+            progress_cb(f"[autosub] Requesting Khmer translation for {src_label} ({media_type})...")
         try:
-            started = self.start_prewarm(clean_id, media_type=media_type)
+            started = self.start_prewarm(
+                clean_id,
+                media_type=media_type,
+                srt_text=srt_text,
+                story=story,
+            )
         except urllib.error.HTTPError as exc:
             detail = ""
             try:

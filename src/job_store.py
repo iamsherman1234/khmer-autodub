@@ -55,6 +55,10 @@ class JobStore:
                 conn.execute(
                     "ALTER TABLE dub_jobs ADD COLUMN voice_profile TEXT NOT NULL DEFAULT 'auto'"
                 )
+            if "subtitle_source" not in cols:
+                conn.execute(
+                    "ALTER TABLE dub_jobs ADD COLUMN subtitle_source TEXT NOT NULL DEFAULT 'autosub'"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
@@ -88,6 +92,7 @@ class JobStore:
         output_format: str = "mp4",
         cast_map: dict[str, str] | None = None,
         voice_profile: str = "auto",
+        subtitle_source: str = "autosub",
     ) -> dict[str, Any]:
         if mode not in {"llm-cast", "cast-diarize", "auto-clone"}:
             raise ValueError(f"Unsupported dubbing mode: {mode}")
@@ -95,6 +100,8 @@ class JobStore:
             raise ValueError(f"Unsupported output_format: {output_format}")
         if voice_profile not in {"auto", "animation", "human"}:
             raise ValueError(f"Unsupported voice_profile: {voice_profile}")
+        if subtitle_source not in {"autosub", "transcribe"}:
+            raise ValueError(f"Unsupported subtitle_source: {subtitle_source}")
 
         now = int(time.time())
         job_id = uuid.uuid4().hex[:12]
@@ -103,9 +110,9 @@ class JobStore:
                 """
                 INSERT INTO dub_jobs (
                     id, title, media_id, autosub_key, video_url, mode, steps,
-                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, state,
+                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, subtitle_source, state,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
                 """,
                 (
                     job_id,
@@ -121,6 +128,7 @@ class JobStore:
                     output_format,
                     json.dumps(cast_map or {}, ensure_ascii=False),
                     voice_profile,
+                    subtitle_source,
                     now,
                     now,
                 ),

@@ -415,6 +415,7 @@ def load_or_build_cast_plan(
     cast_overrides: dict[str, str] | None = None,
     on_progress=None,
     media_id: str = "",
+    acoustic_diarize: dict | None = None,
 ) -> Path:
     """Reuse local or khmer-autosub-addon cast plan for the same SRT, or tag and share it."""
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -481,12 +482,17 @@ def load_or_build_cast_plan(
     if on_progress:
         on_progress(0, len(raw_cues), {})
     ckpt_file = cache_dir / f"ckpt_{digest}.json"
+    llm_kw: dict = {
+        "title_hint": title_hint,
+        "checkpoint_path": ckpt_file,
+        "on_progress": on_progress,
+        "metadata_cast": metadata_cast,
+    }
+    if acoustic_diarize is not None:
+        llm_kw["acoustic_diarize"] = acoustic_diarize
     tagged_cues, tagged_spks, spk_map, tagged_delivs = tag_cues_with_llm(
         raw_cues,
-        title_hint=title_hint,
-        checkpoint_path=ckpt_file,
-        on_progress=on_progress,
-        metadata_cast=metadata_cast,
+        **llm_kw,
     )
     plan_obj = {
         "cues": [asdict(c) for c in tagged_cues],
@@ -518,6 +524,131 @@ def _cached_source_path(video_url: str, cache_dir: Path) -> Path:
     return cache_dir / f"src_{url_hash}{suffix}"
 
 
+def _build_metadata_hints(media_id: str, title_hint: str) -> tuple[str, str]:
+    """Build Whisper initial_prompt + AutoSub story context from Cinemeta/TMDB metadata."""
+    mid = (media_id or "").strip()
+    if not mid.startswith("tt"):
+        return title_hint, title_hint
+    try:
+        meta = StremioAddonClient().get_media_metadata(mid)
+        title = str(meta.get("title") or title_hint or mid)
+        cast = meta.get("cast") or []
+        chars = []
+        for c in cast[:12]:
+            ch = re.sub(r"\([^)]*\)", "", str(c.get("character") or "")).strip()
+            act = str(c.get("actor") or "").strip()
+            if ch and act:
+                chars.append(f"{ch} ({act})")
+            elif ch or act:
+                chars.append(ch or act)
+        prompt = f"{title}. Characters: {', '.join(chars)}." if chars else title
+        desc = str(meta.get("description") or "").strip()
+        story = f"Title: {title}\nCast: {', '.join(chars)}\nOverview: {desc}".strip()[:1900]
+        return prompt[:450], story
+    except Exception:
+        return title_hint, title_hint
+
+
+def _run_colab_asr(
+    audio_m4a: Path,
+    vid_digest: str,
+    pool: ColabPool,
+    args: argparse.Namespace,
+    colab_proxy: str,
+    tmp_dir: Path,
+    cache_dir: Path,
+    whisper_prompt: str,
+) -> tuple[Path, dict | None]:
+    """Run Whisper + WavLM diarization on Colab T4 (cached on VPS for crash-safe retries)."""
+    asr_srt = cache_dir / f"asr_{vid_digest}.srt"
+    asr_diarize_p = cache_dir / f"asr_diarize_{vid_digest}.json"
+    if asr_srt.is_file() and asr_srt.stat().st_size > 20 and asr_diarize_p.is_file():
+        print(f"[asr] Reusing cached Colab transcription: {asr_srt.name}", flush=True)
+        try:
+            diarize_obj = json.loads(asr_diarize_p.read_text(encoding="utf-8"))
+        except ValueError:
+            diarize_obj = None
+        return asr_srt, diarize_obj
+
+    remote_dir = "/content/autodub"
+    asr_session = f"{args.session}_asr"
+    asr_uploads = [
+        (SRC_DIR / "media_utils.py", f"{remote_dir}/src/media_utils.py"),
+        (SRC_DIR / "srt_utils.py", f"{remote_dir}/src/srt_utils.py"),
+        (SRC_DIR / "khmer_text.py", f"{remote_dir}/src/khmer_text.py"),
+        (ROOT_DIR / "colab" / "diarizer.py", f"{remote_dir}/diarizer.py"),
+        (ROOT_DIR / "colab" / "dub_worker.py", f"{remote_dir}/dub_worker.py"),
+        (ROOT_DIR / "colab" / "transcribe_worker.py", f"{remote_dir}/transcribe_worker.py"),
+        (audio_m4a, f"{remote_dir}/input_audio.m4a"),
+    ]
+    active_profile = pool.allocate_session(
+        colab_bin=args.colab_bin,
+        session=asr_session,
+        gpu=args.gpu,
+        fallback_proxy=colab_proxy,
+    )
+    colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
+    try:
+        setup_py = "import os\nos.makedirs('/content/autodub/src', exist_ok=True)\n"
+        run_colab(args.colab_bin, ["exec", "-s", asr_session], stdin_text=setup_py, env=colab_env)
+        for lp, rp in asr_uploads:
+            upload_file_chunked(args.colab_bin, asr_session, lp, rp, tmp_dir, env=colab_env)
+
+        asr_args = [
+            "--audio",
+            f"{remote_dir}/input_audio.m4a",
+            "--out-srt",
+            f"{remote_dir}/transcribed.srt",
+            "--out-diarize",
+            f"{remote_dir}/transcribe_diarize.json",
+            "--separate",
+        ]
+        if whisper_prompt:
+            asr_args.extend(["--prompt", whisper_prompt])
+
+        hf_token = (os.environ.get("HF_TOKEN") or read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or "").strip()
+        hf_env_lines = (
+            f"runner_env['HF_TOKEN'] = {hf_token!r}\n"
+            f"runner_env['HUGGINGFACE_HUB_TOKEN'] = {hf_token!r}\n"
+            if hf_token
+            else ""
+        )
+        runner_code = (
+            "import os, subprocess, sys\n"
+            "runner_env = os.environ.copy()\n"
+            + hf_env_lines
+            + f"cmd = [sys.executable, '{remote_dir}/transcribe_worker.py', *{asr_args!r}]\n"
+            "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
+            "assert proc.stdout is not None\n"
+            "for line in proc.stdout:\n"
+            "    print(line, end='', flush=True)\n"
+            "rc = proc.wait()\n"
+            "if rc != 0:\n"
+            "    raise SystemExit(rc)\n"
+        )
+        print(f"[asr] Starting Colab Whisper + WavLM transcription on '{active_profile.name}'...", flush=True)
+        run_colab_stream(
+            args.colab_bin,
+            ["exec", "-s", asr_session, "--timeout", "1800"],
+            stdin_text=runner_code,
+            env=colab_env,
+        )
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        dl_srt = tmp_dir / "transcribed.srt"
+        dl_diarize = tmp_dir / "transcribe_diarize.json"
+        download_file_chunked(args.colab_bin, asr_session, f"{remote_dir}/transcribed.srt", dl_srt, tmp_dir, env=colab_env)
+        download_file_chunked(args.colab_bin, asr_session, f"{remote_dir}/transcribe_diarize.json", dl_diarize, tmp_dir, env=colab_env)
+        shutil.move(str(dl_srt), str(asr_srt))
+        shutil.move(str(dl_diarize), str(asr_diarize_p))
+        try:
+            diarize_obj = json.loads(asr_diarize_p.read_text(encoding="utf-8"))
+        except ValueError:
+            diarize_obj = None
+        return asr_srt, diarize_obj
+    finally:
+        subprocess.run([args.colab_bin, "stop", "-s", asr_session], env=colab_env, check=False)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Khmer AutoDub job on Colab T4 from VPS")
     parser.add_argument("--list-autosub", nargs="?", const="", default=None, help="List cached Khmer tracks from khmer-autosub-addon")
@@ -528,6 +659,7 @@ def main() -> None:
     parser.add_argument("--srt", help="Local Khmer SRT/VTT path")
     parser.add_argument("--autosub-key", help="Export Khmer SRT directly from khmer-autosub-addon cache_key")
     parser.add_argument("--autosub-query", help="Export top matching Khmer SRT from khmer-autosub-addon by title/IMDb")
+    parser.add_argument("--transcribe-first", action="store_true", help="Transcribe vocals on Colab T4 (Whisper + WavLM) and translate via AutoSub before dubbing")
     parser.add_argument("--output", help="Local output file path (.mp4/.mkv/.mka)")
     parser.add_argument("--session", default="autodub", help="Colab session name")
     parser.add_argument("--gpu", default="T4", help="Colab GPU type (default: T4)")
@@ -580,25 +712,6 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp_dir = Path(tmp_str)
-        srt_local = resolve_subtitle_file(args, tmp_dir)
-        cast_plan_local: Path | None = None
-        if args.llm_cast:
-            parsed_overrides = None
-            if args.cast_overrides:
-                parsed_overrides = json.loads(args.cast_overrides)
-                if not isinstance(parsed_overrides, dict):
-                    raise ValueError("--cast-overrides must be a JSON object")
-            cast_plan_local = load_or_build_cast_plan(
-                srt_local=srt_local,
-                title_hint=args.autosub_query or Path(args.video).stem,
-                max_seconds=args.max_seconds,
-                cache_dir=DEFAULT_CACHE_DIR,
-                out_path=tmp_dir / "cast_plan.json",
-                autosub_key=args.autosub_key,
-                cast_overrides=parsed_overrides,
-                media_id=args.media_id,
-            )
-
         out_local = Path(args.output).resolve()
         out_local.parent.mkdir(parents=True, exist_ok=True)
         cleanup_stale_files(DEFAULT_CACHE_DIR, out_local.parent)
@@ -609,29 +722,8 @@ def main() -> None:
 
         local_source_vid: Path | None = None
         downloaded_source_temp = False
-        remote_dir = "/content/autodub"
-        remote_srt = f"{remote_dir}/input{srt_local.suffix}"
-        uploads: list[tuple[Path, str]] = [
-            (SRC_DIR / "media_utils.py", f"{remote_dir}/src/media_utils.py"),
-            (SRC_DIR / "srt_utils.py", f"{remote_dir}/src/srt_utils.py"),
-            (SRC_DIR / "khmer_text.py", f"{remote_dir}/src/khmer_text.py"),
-            (ROOT_DIR / "colab" / "diarizer.py", f"{remote_dir}/diarizer.py"),
-            (ROOT_DIR / "colab" / "dub_worker.py", f"{remote_dir}/dub_worker.py"),
-        ]
-        resolved_profile = resolve_voice_profile(
-            requested=args.voice_profile,
-            media_id=args.media_id,
-            title=args.autosub_query or Path(args.video).stem,
-        )
-        bank_root = ROOT_DIR / "colab" / "voice_bank"
-        profile_bank = bank_root / resolved_profile
-        voice_bank_dir = profile_bank if (profile_bank.is_dir() and any(profile_bank.glob("*.wav"))) else bank_root
-        if voice_bank_dir.is_dir():
-            bank_wavs = sorted(voice_bank_dir.glob("*.wav"))
-            print(f"[cast] Selecting '{resolved_profile}' voice bank ({len(bank_wavs)} anchors)", flush=True)
-            for wav_p in bank_wavs:
-                uploads.append((wav_p, f"{remote_dir}/voice_bank/{wav_p.name}"))
-
+        local_audio_m4a: Path | None = None
+        vid_digest = ""
         if use_vps_audio_flow:
             if Path(args.video).exists():
                 local_source_vid = Path(args.video).resolve()
@@ -667,6 +759,88 @@ def main() -> None:
                     f"[audio] Extracted {audio_map} -> {local_audio_m4a.name} ({audio_mb:.1f} MB)",
                     flush=True,
                 )
+
+        acoustic_diarize: dict | None = None
+        resolved_autosub_key = args.autosub_key
+        if args.transcribe_first and not (args.srt or args.autosub_key):
+            if local_audio_m4a is None:
+                raise RuntimeError("--transcribe-first requires VPS FFmpeg/ffprobe audio extraction")
+            whisper_prompt, story_ctx = _build_metadata_hints(
+                args.media_id, args.autosub_query or Path(args.video).stem
+            )
+            asr_srt_path, acoustic_diarize = _run_colab_asr(
+                audio_m4a=local_audio_m4a,
+                vid_digest=vid_digest,
+                pool=pool,
+                args=args,
+                colab_proxy=colab_proxy,
+                tmp_dir=tmp_dir,
+                cache_dir=DEFAULT_CACHE_DIR,
+                whisper_prompt=whisper_prompt,
+            )
+            asr_text = asr_srt_path.read_text(encoding="utf-8")
+            media_target = (args.media_id or "").strip() or f"manual:{vid_digest}"
+            m_type = "series" if re.match(r"^[^:]+:\d+:\d+$", media_target) else "movie"
+            client = AutosubClient()
+            resolved_autosub_key = client.ensure_khmer_subtitle(
+                media_id=media_target,
+                media_type=m_type,
+                progress_cb=lambda line: print(line, flush=True),
+                srt_text=asr_text,
+                story=story_ctx,
+                skip_cache=True,
+            )
+            srt_local = tmp_dir / "autosub_transcribed.km.srt"
+            srt_local.write_text(client.export_subtitle(resolved_autosub_key, ext="srt"), encoding="utf-8")
+            print(f"[autosub] Translated Whisper SRT -> key={resolved_autosub_key}", flush=True)
+        else:
+            srt_local = resolve_subtitle_file(args, tmp_dir)
+
+        cast_plan_local: Path | None = None
+        if args.llm_cast:
+            parsed_overrides = None
+            if args.cast_overrides:
+                parsed_overrides = json.loads(args.cast_overrides)
+                if not isinstance(parsed_overrides, dict):
+                    raise ValueError("--cast-overrides must be a JSON object")
+            cast_plan_local = load_or_build_cast_plan(
+                srt_local=srt_local,
+                title_hint=args.autosub_query or args.media_id or Path(args.video).stem,
+                max_seconds=args.max_seconds,
+                cache_dir=DEFAULT_CACHE_DIR,
+                out_path=tmp_dir / "cast_plan.json",
+                autosub_key=resolved_autosub_key,
+                cast_overrides=parsed_overrides,
+                media_id=args.media_id,
+                acoustic_diarize=acoustic_diarize,
+            )
+
+        remote_dir = "/content/autodub"
+        remote_srt = f"{remote_dir}/input{srt_local.suffix}"
+        uploads: list[tuple[Path, str]] = [
+            (SRC_DIR / "media_utils.py", f"{remote_dir}/src/media_utils.py"),
+            (SRC_DIR / "srt_utils.py", f"{remote_dir}/src/srt_utils.py"),
+            (SRC_DIR / "khmer_text.py", f"{remote_dir}/src/khmer_text.py"),
+            (ROOT_DIR / "colab" / "diarizer.py", f"{remote_dir}/diarizer.py"),
+            (ROOT_DIR / "colab" / "dub_worker.py", f"{remote_dir}/dub_worker.py"),
+        ]
+        resolved_profile = resolve_voice_profile(
+            requested=args.voice_profile,
+            media_id=args.media_id,
+            title=args.autosub_query or Path(args.video).stem,
+        )
+        bank_root = ROOT_DIR / "colab" / "voice_bank"
+        profile_bank = bank_root / resolved_profile
+        voice_bank_dir = profile_bank if (profile_bank.is_dir() and any(profile_bank.glob("*.wav"))) else bank_root
+        if voice_bank_dir.is_dir():
+            bank_wavs = sorted(voice_bank_dir.glob("*.wav"))
+            print(f"[cast] Selecting '{resolved_profile}' voice bank ({len(bank_wavs)} anchors)", flush=True)
+            for wav_p in bank_wavs:
+                uploads.append((wav_p, f"{remote_dir}/voice_bank/{wav_p.name}"))
+
+        if use_vps_audio_flow:
+            assert local_audio_m4a is not None
+            cached_audio_m4a = local_audio_m4a
 
             plan_obj_full: dict | None = None
             if cast_plan_local is not None:
@@ -911,6 +1085,8 @@ def main() -> None:
             cached_audio_m4a.unlink(missing_ok=True)
             if downloaded_source_temp:
                 local_source_vid.unlink(missing_ok=True)
+            (DEFAULT_CACHE_DIR / f"asr_{vid_digest}.srt").unlink(missing_ok=True)
+            (DEFAULT_CACHE_DIR / f"asr_diarize_{vid_digest}.json").unlink(missing_ok=True)
         else:
             is_local_video = Path(args.video).exists()
             remote_video = (

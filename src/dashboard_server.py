@@ -576,8 +576,9 @@ def make_handler(
                     body = self._read_json()
                     autosub_key = str(body.get("autosub_key", "")).strip()
                     media_id = str(body.get("media_id", "")).strip()
-                    if not autosub_key and not media_id:
-                        raise ValueError("Provide either autosub_key or media_id to auto-translate subtitles")
+                    subtitle_source = str(body.get("subtitle_source", "autosub")).strip().lower() or "autosub"
+                    if not autosub_key and not media_id and subtitle_source != "transcribe":
+                        raise ValueError("Provide either autosub_key or media_id, or choose Transcribe Audio First")
                     raw_ov = body.get("cast_overrides")
                     cast_overrides: dict[str, str] = {}
                     if isinstance(raw_ov, dict):
@@ -603,6 +604,7 @@ def make_handler(
                         output_format=str(body.get("output_format", "mp4")),
                         cast_map=cast_overrides,
                         voice_profile=str(body.get("voice_profile", "auto")),
+                        subtitle_source=subtitle_source,
                     )
                     return self._send_json(201, job)
                 except (KeyError, TypeError, ValueError) as exc:

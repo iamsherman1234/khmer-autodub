@@ -144,12 +144,23 @@ DASHBOARD_HTML = """<!doctype html>
             </select>
           </div>
         </div>
-        <label>Voice Bank Profile (Animation vs Human)</label>
-        <select id="voice_profile">
-          <option value="auto" selected>Auto (Detect Animation vs Live-Action)</option>
-          <option value="animation">Animation Voices (Cloned from 834398 &amp; 838489)</option>
-          <option value="human">Human Movie Voices (Cloned from 837604 &amp; 849038)</option>
-        </select>
+        <div class="row">
+          <div>
+            <label>Subtitle Source</label>
+            <select id="subtitle_source">
+              <option value="autosub" selected>AutoSub / OpenSubtitles (Fast)</option>
+              <option value="transcribe">Transcribe Audio First (Colab Whisper + WavLM)</option>
+            </select>
+          </div>
+          <div>
+            <label>Voice Bank Profile (Animation vs Human)</label>
+            <select id="voice_profile">
+              <option value="auto" selected>Auto (Detect Animation vs Live-Action)</option>
+              <option value="animation">Animation Voices</option>
+              <option value="human">Human Movie Voices</option>
+            </select>
+          </div>
+        </div>
         <div class="row">
           <div>
             <label>Diffusion Steps (6 fast, 8 quality)</label>
@@ -622,6 +633,7 @@ async function submitJob(ev) {
     mode: document.getElementById('mode').value,
     output_format: document.getElementById('output_format').value,
     voice_profile: document.getElementById('voice_profile').value,
+    subtitle_source: document.getElementById('subtitle_source').value,
     steps: Number(document.getElementById('steps').value || 8),
     bed_volume: Number(document.getElementById('bed_volume').value || 1.3),
     separate: true,
@@ -679,7 +691,7 @@ async function loadJobs() {
       <div class="job">
         <div class="job-top">
           <div>
-            <strong>${esc(j.title)}</strong> <span class="meta">(${esc(j.media_id || j.id)} · ${esc(j.mode)} · ${esc(j.output_format)})</span>
+            <strong>${esc(j.title)}</strong> <span class="meta">(${esc(j.media_id || j.id)} · ${esc(j.mode)} · ${esc(j.subtitle_source || 'autosub')} · ${esc(j.output_format)})</span>
           </div>
           <span class="badge ${esc(j.state)}">${esc(j.state)} ${j.total_cues ? `${j.progress_cues}/${j.total_cues} (${pct}%)` : ''}</span>
         </div>
@@ -689,7 +701,7 @@ async function loadJobs() {
         <div class="actions">
           ${j.pixeldrain_url ? `<a class="pill" target="_blank" href="${esc(j.pixeldrain_url)}">Watch on Pixeldrain</a>` : ''}
           ${j.pixeldrain_direct ? `<a class="pill" target="_blank" href="${esc(j.pixeldrain_direct)}">Direct Stream URL</a>` : ''}
-          ${['QUEUED','TRANSLATING_SUB','TAGGING','DUBBING','MUXING','UPLOADING'].includes(j.state) ? `<button class="danger" onclick="jobAction('${esc(j.id)}','cancel')">Cancel</button>` : ''}
+          ${['QUEUED','TRANSCRIBING','TRANSLATING_SUB','TAGGING','DUBBING','MUXING','UPLOADING'].includes(j.state) ? `<button class="danger" onclick="jobAction('${esc(j.id)}','cancel')">Cancel</button>` : ''}
           ${['FAILED','CANCELLED'].includes(j.state) ? `<button class="sec" onclick="jobAction('${esc(j.id)}','retry')">Retry</button>` : ''}
         </div>
         ${j.log_tail ? `<details data-job-id="${esc(j.id)}" ${isOpen ? 'open' : ''} ontoggle="if(this.open)openLogs.add('${esc(j.id)}');else openLogs.delete('${esc(j.id)}');" style="margin-top:8px;"><summary class="meta" style="cursor:pointer;">Logs</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
