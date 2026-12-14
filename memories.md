@@ -38,6 +38,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
   - Observed failure: full `1,665`-cue *Project Hail Mary* run (`3728724a5208`) dropped with `RuntimeError: Connection was lost` at cue `805 / 1665` (`~82m` on T4), wiping Colab `/content` cue WAVs.
   - Permanent solution: `plan_dub_shards()` auto-splits jobs `> 600` cues into balanced shards (`~500 cues/shard`, ~25–30 min each) at silent inter-cue midpoints, rotates starting pool accounts (`start_offset`), caches full audio + each completed `shard_*.mka` on VPS for crash-safe retries, and stitches cleanly via `concat_audio_segments`.
   - `download_file_chunked()` wraps `exec` size probes with `--timeout 60` (`90s` host timeout) and falls back to direct `colab download` (`240s` timeout) if a kernel WebSocket stalls after TTS finishes (`120a2fa`).
+  - `run_colab()` and `run_colab_stream()` watch for `colab-cli`'s non-daemon WebSocket zombie hang after `RuntimeError: Connection was lost.` (`futex_do_wait` blocking `subprocess.run` until timeout), reap hung processes within `2s`, and automatically retry transient setup/transfer failures up to `3` times.
 - **Dual-Speaker Overlap & Fast Replies (`srt_utils.py`, `llm_cast_tagger.py`, `dub_worker.py`):**
   - `split_dual_speaker_cues_with_pairs()` tags `- Turn A / - Turn B` (and `Question? - Reply`) reply lines with `[dual-turn reply]` for LLM alternation.
   - `compute_cue_windows(..., speakers=...)` allows natural `450ms` overlap (`900ms` min window floor) across *different* speakers with `max_tempo=1.52`, preventing short replies (`<900ms`) from being truncated mid-syllable while keeping same-speaker lines strictly non-overlapping.
@@ -65,7 +66,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 ## 4. Operational Checklists
 
 - **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.
-- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`59` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`60` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
 
 ---
 

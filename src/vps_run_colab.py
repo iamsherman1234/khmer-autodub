@@ -7,11 +7,14 @@ import hashlib
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import asdict
@@ -133,15 +136,105 @@ def run_colab_stream(
         proc.stdin.write(stdin_text)
         proc.stdin.close()
     assert proc.stdout is not None
-    for raw_line in proc.stdout:
-        line = raw_line.rstrip("\n")
-        if global_total_cues and (m := _TTS_LINE_RE.match(line)):
-            local_done = int(m.group(2))
-            line = f"{m.group(1)}{cue_offset + local_done}/{global_total_cues}{m.group(4)}"
-        print(line, flush=True)
-    rc = proc.wait()
+    kill_timer: threading.Timer | None = None
+    try:
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\n")
+            if global_total_cues and (m := _TTS_LINE_RE.match(line)):
+                local_done = int(m.group(2))
+                line = f"{m.group(1)}{cue_offset + local_done}/{global_total_cues}{m.group(4)}"
+            print(line, flush=True)
+            if kill_timer is None and "Connection was lost." in line and hasattr(proc, "kill"):
+                def _reap_hung() -> None:
+                    if proc.poll() is None:
+                        proc.kill()
+
+                kill_timer = threading.Timer(2.0, _reap_hung)
+                kill_timer.daemon = True
+                kill_timer.start()
+        rc = proc.wait()
+    finally:
+        if kill_timer is not None:
+            kill_timer.cancel()
     if rc != 0:
         raise RuntimeError(f"Colab command failed ({rc}): {' '.join(cmd)}")
+
+
+def _run_colab_once(
+    cmd: list[str],
+    stdin_text: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = 300.0,
+    lost_grace_s: float = 2.0,
+) -> int:
+    """Execute one `colab` command, reaping zombie processes promptly on lost connections."""
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if stdin_text is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+    if stdin_text is not None and proc.stdin is not None:
+        proc.stdin.write(stdin_text)
+        proc.stdin.close()
+
+    q: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                q.put(line)
+        finally:
+            q.put(None)
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
+
+    deadline = (time.monotonic() + timeout) if timeout is not None else None
+    lost_conn_at: float | None = None
+    timed_out = False
+    while True:
+        now = time.monotonic()
+        wait_s = 0.25
+        if deadline is not None:
+            left = deadline - now
+            if left <= 0:
+                timed_out = True
+                break
+            wait_s = min(wait_s, left)
+        if lost_conn_at is not None and (now - lost_conn_at) >= lost_grace_s:
+            break
+        try:
+            item = q.get(timeout=wait_s)
+        except queue.Empty:
+            if proc.poll() is not None and q.empty():
+                break
+            continue
+        if item is None:
+            break
+        print(item, end="", flush=True)
+        if lost_conn_at is None and "Connection was lost." in item:
+            lost_conn_at = time.monotonic()
+
+    if proc.poll() is None:
+        proc.kill()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+    else:
+        proc.wait()
+    reader.join(timeout=1.0)
+    if timed_out:
+        return -1
+    rc = proc.returncode if proc.returncode is not None else -1
+    if rc == 0 and lost_conn_at is not None:
+        return 1
+    return rc
 
 
 def run_colab(
@@ -150,11 +243,32 @@ def run_colab(
     stdin_text: str | None = None,
     env: dict[str, str] | None = None,
     timeout: float | None = 300.0,
+    retries: int = 3,
+    retry_delay_s: float = 5.0,
+    lost_grace_s: float = 2.0,
 ) -> None:
     cmd = [colab_bin, *args]
-    res = subprocess.run(cmd, input=stdin_text, text=True, env=env, timeout=timeout)
-    if res.returncode != 0:
-        raise RuntimeError(f"Colab command failed ({res.returncode}): {' '.join(cmd)}")
+    attempts = max(1, retries)
+    last_rc = 1
+    for attempt in range(1, attempts + 1):
+        last_rc = _run_colab_once(
+            cmd,
+            stdin_text=stdin_text,
+            env=env,
+            timeout=timeout,
+            lost_grace_s=lost_grace_s,
+        )
+        if last_rc == 0:
+            return
+        if attempt < attempts:
+            print(
+                f"[colab] Retrying transient failure ({last_rc}) in {retry_delay_s:.0f}s "
+                f"(attempt {attempt + 1}/{attempts})...",
+                flush=True,
+            )
+            if retry_delay_s > 0:
+                time.sleep(retry_delay_s)
+    raise RuntimeError(f"Colab command failed ({last_rc}): {' '.join(cmd)}")
 
 
 def upload_file_chunked(

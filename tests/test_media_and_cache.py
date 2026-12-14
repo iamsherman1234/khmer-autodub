@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -21,6 +22,7 @@ from vps_run_colab import (
     _cached_source_path,
     load_or_build_cast_plan,
     plan_dub_shards,
+    run_colab,
     run_colab_stream,
     upload_file_chunked,
 )
@@ -196,6 +198,38 @@ class TestMediaAndCache(unittest.TestCase):
                 global_total_cues=1665,
             )
         self.assertIn("[tts] Synthesized 441/1665 cues", buf.getvalue())
+
+    def test_run_colab_reaps_hung_connection_lost_and_retries(self) -> None:
+        import contextlib, io as _io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "calls.txt"
+            py_script = (
+                "import pathlib, sys, time\n"
+                f"p = pathlib.Path({str(marker)!r})\n"
+                "n = len(p.read_text().splitlines()) if p.exists() else 0\n"
+                "p.write_text(('x\\n' * (n + 1)))\n"
+                "if n == 0:\n"
+                "    print('RuntimeError: Connection was lost.', flush=True)\n"
+                "    time.sleep(30)\n"
+                "print('ok', flush=True)\n"
+            )
+            buf = _io.StringIO()
+            t0 = time.monotonic()
+            with contextlib.redirect_stdout(buf):
+                run_colab(
+                    sys.executable,
+                    ["-c", py_script],
+                    timeout=10.0,
+                    retries=2,
+                    retry_delay_s=0.0,
+                    lost_grace_s=0.05,
+                )
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 5.0)
+            self.assertEqual(len(marker.read_text().splitlines()), 2)
+            self.assertIn("Retrying transient failure", buf.getvalue())
+            self.assertIn("ok", buf.getvalue())
 
 
 if __name__ == "__main__":
