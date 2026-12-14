@@ -140,6 +140,11 @@ class AutosubClient:
         safe_id = urllib.parse.quote(job_id, safe="")
         return json.loads(self._get(f"/api/jobs/{safe_id}").decode("utf-8"))
 
+    def retry_translation_job(self, job_id: str) -> dict:
+        """Kick a previously FAILED/CANCELLED AutoSub job back onto the translation queue."""
+        safe_id = urllib.parse.quote(job_id, safe="")
+        return json.loads(self._post_json(f"/api/jobs/{safe_id}/retry", {}).decode("utf-8"))
+
     def ensure_khmer_subtitle(
         self,
         media_id: str,
@@ -189,6 +194,15 @@ class AutosubClient:
         prewarm_id = str(started.get("id") or "").strip()
         if not prewarm_id:
             raise RuntimeError(f"AutoSub prewarm did not return a job id: {started!r}")
+
+        init_state = str(started.get("state") or "").upper()
+        if init_state in {"FAILED", "CANCELLED"}:
+            if progress_cb:
+                progress_cb(f"[autosub] Existing AutoSub job #{prewarm_id} was {init_state}; triggering retry...")
+            try:
+                self.retry_translation_job(prewarm_id)
+            except (urllib.error.HTTPError, urllib.error.URLError, ValueError):
+                pass
 
         if progress_cb:
             progress_cb(f"[autosub] Queued AutoSub translation job #{prewarm_id}...")
