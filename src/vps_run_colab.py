@@ -149,9 +149,10 @@ def run_colab(
     args: list[str],
     stdin_text: str | None = None,
     env: dict[str, str] | None = None,
+    timeout: float | None = 300.0,
 ) -> None:
     cmd = [colab_bin, *args]
-    res = subprocess.run(cmd, input=stdin_text, text=True, env=env)
+    res = subprocess.run(cmd, input=stdin_text, text=True, env=env, timeout=timeout)
     if res.returncode != 0:
         raise RuntimeError(f"Colab command failed ({res.returncode}): {' '.join(cmd)}")
 
@@ -219,22 +220,27 @@ def download_file_chunked(
     env: dict[str, str] | None = None,
     chunk_bytes: int = COLAB_TRANSFER_CHUNK_BYTES,
 ) -> None:
-    """Download file from Colab cleanly, splitting >24MB outputs on remote side first."""
+    """Download file from Colab cleanly, falling back to direct download if exec probe stalls."""
     probe_py = f"import os\nprint(os.path.getsize({remote_p!r}))\n"
-    res = subprocess.run(
-        [colab_bin, "exec", "-s", session],
-        input=probe_py,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env=env,
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"Colab remote size check failed for {remote_p}: {res.stdout}")
-    size_lines = [l.strip() for l in (res.stdout or "").splitlines() if l.strip().isdigit()]
-    remote_size = int(size_lines[-1]) if size_lines else 0
-    if remote_size <= chunk_bytes:
-        run_colab(colab_bin, ["download", "-s", session, remote_p, str(local_p)], env=env)
+    remote_size: int | None = None
+    try:
+        res = subprocess.run(
+            [colab_bin, "exec", "-s", session, "--timeout", "60"],
+            input=probe_py,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+            timeout=90.0,
+        )
+        if res.returncode == 0:
+            size_lines = [l.strip() for l in (res.stdout or "").splitlines() if l.strip().isdigit()]
+            remote_size = int(size_lines[-1]) if size_lines else 0
+    except subprocess.TimeoutExpired:
+        print(f"[colab] Size probe timed out; trying direct download of {remote_p}...", flush=True)
+
+    if remote_size is None or remote_size <= chunk_bytes:
+        run_colab(colab_bin, ["download", "-s", session, remote_p, str(local_p)], env=env, timeout=240.0)
         return
 
     n_parts = (remote_size + chunk_bytes - 1) // chunk_bytes
@@ -249,7 +255,7 @@ def download_file_chunked(
         f"        with open(os.path.join({remote_chunk_dir!r}, f'part_{{idx:04d}}'), 'wb') as out:\n"
         "            out.write(buf)\n"
     )
-    run_colab(colab_bin, ["exec", "-s", session], stdin_text=split_py, env=env)
+    run_colab(colab_bin, ["exec", "-s", session, "--timeout", "120"], stdin_text=split_py, env=env, timeout=180.0)
     chunk_dir_local = tmp_dir / f"_dl_{local_p.stem}"
     chunk_dir_local.mkdir(parents=True, exist_ok=True)
     with local_p.open("wb") as out:
@@ -260,15 +266,20 @@ def download_file_chunked(
                 colab_bin,
                 ["download", "-s", session, f"{remote_chunk_dir}/{name}", str(part_local)],
                 env=env,
+                timeout=180.0,
             )
             out.write(part_local.read_bytes())
             part_local.unlink(missing_ok=True)
-    run_colab(
-        colab_bin,
-        ["exec", "-s", session],
-        stdin_text=f"import shutil\nshutil.rmtree({remote_chunk_dir!r}, ignore_errors=True)\n",
-        env=env,
-    )
+    try:
+        run_colab(
+            colab_bin,
+            ["exec", "-s", session, "--timeout", "60"],
+            stdin_text=f"import shutil\nshutil.rmtree({remote_chunk_dir!r}, ignore_errors=True)\n",
+            env=env,
+            timeout=90.0,
+        )
+    except Exception:
+        pass
 
 
 def upload_pixeldrain(file_path: Path, api_key: str) -> dict[str, str]:
