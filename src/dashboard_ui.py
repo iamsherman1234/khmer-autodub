@@ -380,10 +380,30 @@ async function jobAction(id, action) {
   loadJobs();
 }
 
+const openLogs = new Set();
+let lastJobsRaw = '';
+
 async function loadJobs() {
   const res = await fetch('/api/jobs');
-  const jobs = await res.json();
+  const raw = await res.text();
+  if (raw === lastJobsRaw) return;
+  lastJobsRaw = raw;
+  const jobs = JSON.parse(raw);
   const box = document.getElementById('jobsList');
+  const scrollMap = {};
+  for (const d of box.querySelectorAll('details[data-job-id]')) {
+    const id = d.dataset.jobId;
+    if (d.open) {
+      openLogs.add(id);
+      const pre = d.querySelector('pre');
+      if (pre) {
+        const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 16;
+        scrollMap[id] = atBottom ? -1 : pre.scrollTop;
+      }
+    } else {
+      openLogs.delete(id);
+    }
+  }
   if (!jobs.length) {
     box.innerHTML = '<div class="meta">No dubbing jobs yet.</div>';
     return;
@@ -391,6 +411,7 @@ async function loadJobs() {
   box.innerHTML = jobs.map(j => {
     const pct = j.total_cues ? Math.round((j.progress_cues / j.total_cues) * 100) : 0;
     const cast = Object.entries(j.cast_map || {}).map(([k,v]) => `${k}: ${v}`).join(' · ');
+    const isOpen = openLogs.has(j.id);
     return `
       <div class="job">
         <div class="job-top">
@@ -408,10 +429,20 @@ async function loadJobs() {
           ${['QUEUED','TAGGING','DUBBING','MUXING','UPLOADING'].includes(j.state) ? `<button class="danger" onclick="jobAction('${esc(j.id)}','cancel')">Cancel</button>` : ''}
           ${['FAILED','CANCELLED'].includes(j.state) ? `<button class="sec" onclick="jobAction('${esc(j.id)}','retry')">Retry</button>` : ''}
         </div>
-        ${j.log_tail ? `<details style="margin-top:8px;"><summary class="meta" style="cursor:pointer;">Logs</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
+        ${j.log_tail ? `<details data-job-id="${esc(j.id)}" ${isOpen ? 'open' : ''} ontoggle="if(this.open)openLogs.add('${esc(j.id)}');else openLogs.delete('${esc(j.id)}');" style="margin-top:8px;"><summary class="meta" style="cursor:pointer;">Logs</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
       </div>
     `;
   }).join('');
+  for (const d of box.querySelectorAll('details[data-job-id][open]')) {
+    const id = d.dataset.jobId;
+    const pre = d.querySelector('pre');
+    if (!pre) continue;
+    if (scrollMap[id] === undefined || scrollMap[id] === -1) {
+      pre.scrollTop = pre.scrollHeight;
+    } else {
+      pre.scrollTop = scrollMap[id];
+    }
+  }
 }
 
 loadAddons();

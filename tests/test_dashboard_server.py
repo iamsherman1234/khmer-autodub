@@ -60,6 +60,11 @@ class TestDashboardServer(unittest.TestCase):
                 with urllib.request.urlopen(f"{base}/health") as r:
                     self.assertEqual(json.loads(r.read().decode()), {"status": "ok"})
 
+                with urllib.request.urlopen(f"{base}/") as r:
+                    html = r.read().decode("utf-8")
+                    self.assertIn("openLogs", html)
+                    self.assertIn("data-job-id=", html)
+
                 with urllib.request.urlopen(f"{base}/api/autosub?q=Wild") as r:
                     rows = json.loads(r.read().decode())
                     self.assertEqual(len(rows), 1)
