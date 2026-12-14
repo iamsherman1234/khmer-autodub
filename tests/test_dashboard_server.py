@@ -25,8 +25,11 @@ class _FakeAutosub:
             }
         ]
         if query:
-            return [r for r in rows if query.lower() in r["media_title"].lower()]
+            return [r for r in rows if query.lower() in r["media_title"].lower() or query.lower() in r["media_id"].lower()]
         return rows
+
+    def export_subtitle(self, cache_key: str, ext: str = "srt") -> str:
+        return "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nសួស្តី\n" if ext == "vtt" else "1\n00:00:01,000 --> 00:00:02,000\nសួស្តី\n"
 
 
 class _FakeAddons:
@@ -114,12 +117,24 @@ class TestDashboardServer(unittest.TestCase):
                     cat = json.loads(r.read().decode())
                     self.assertEqual(cat["metas"][0]["id"], "tt2056785")
 
+                with urllib.request.urlopen(f"{base}/meta/movie/tt2056785.json") as r:
+                    meta = json.loads(r.read().decode())
+                    self.assertIn("Wildwood", meta["meta"]["name"])
+
                 with urllib.request.urlopen(f"{base}/stream/movie/tt2056785.json") as r:
                     st = json.loads(r.read().decode())
                     self.assertEqual(
                         st["streams"][0]["url"],
                         "https://pixeldrain.com/api/file/ZVnDLeRv",
                     )
+                    self.assertEqual(st["streams"][0]["subtitles"][0]["lang"], "khm")
+
+                with urllib.request.urlopen(f"{base}/subtitles/movie/tt2056785.json") as r:
+                    subs = json.loads(r.read().decode())
+                    self.assertEqual(subs["subtitles"][0]["lang"], "khm")
+
+                with urllib.request.urlopen(f"{base}/subtitles/track/k_wild.vtt") as r:
+                    self.assertIn("WEBVTT", r.read().decode())
             finally:
                 server.shutdown()
                 server.server_close()

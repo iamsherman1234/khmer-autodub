@@ -26,25 +26,9 @@ from dub_queue_worker import DubQueueWorker
 from env_utils import read_env_value
 from job_store import JobStore
 from stremio_addon_client import StremioAddonClient
+from stremio_resources import STREMIO_MANIFEST, StremioResourceBuilder
 
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
-
-_MANIFEST = {
-    "id": "org.khmerautodub.addon",
-    "version": "1.0.0",
-    "name": "Khmer AutoDub (VoxCPM2)",
-    "description": "Khmer-dubbed movies & series powered by VoxCPM2 + Pixeldrain.",
-    "resources": ["catalog", "stream"],
-    "types": ["movie", "series"],
-    "idPrefixes": ["tt", "autodub:"],
-    "catalogs": [
-        {
-            "type": "movie",
-            "id": "khmer-autodub",
-            "name": "Khmer AutoDub",
-        }
-    ],
-}
 
 
 def _is_authorized(auth_header: str | None, expected_token: str) -> bool:
@@ -74,6 +58,7 @@ def make_handler(
 ):
     """Create HTTP request handler bound to store, autosub client, addon bridge, and worker."""
     addon_client = addons or StremioAddonClient()
+    stremio = StremioResourceBuilder(store=store, autosub=autosub)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -100,6 +85,21 @@ def make_handler(
                 self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_text(self, code: int, text: str, content_type: str, cors: bool = False) -> None:
+            body = text.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if cors:
+                self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _public_origin(self) -> str:
+            proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
+            host = (self.headers.get("Host") or "127.0.0.1:7225").strip()
+            return f"{proto}://{host}"
 
         def _send_html(self, code: int, html: str) -> None:
             body = html.encode("utf-8")
@@ -132,45 +132,67 @@ def make_handler(
             if path == "/health":
                 return self._send_json(200, {"status": "ok"})
             if path == "/manifest.json":
-                return self._send_json(200, _MANIFEST, cors=True)
+                return self._send_json(200, STREMIO_MANIFEST, cors=True)
 
-            if path == "/catalog/movie/khmer-autodub.json":
-                completed = store.list_completed_for_media()
-                metas = []
-                seen: set[str] = set()
-                for job in completed:
-                    mid = job["media_id"] or f"autodub:{job['id']}"
-                    if mid in seen:
-                        continue
-                    seen.add(mid)
-                    metas.append(
-                        {
-                            "id": mid,
-                            "type": "movie",
-                            "name": f"[KH Dub] {job['title']}",
-                            "description": f"Khmer AutoDub ({job['mode']}, {job['output_format']})",
-                        }
-                    )
-                return self._send_json(200, {"metas": metas}, cors=True)
+            m_cat = re.match(r"^/catalog/(movie|series)/([^/]+?)(?:/([^/]+))?\.json$", path)
+            if m_cat:
+                extra = urllib.parse.unquote(m_cat.group(3) or "")
+                return self._send_json(
+                    200,
+                    stremio.build_catalog(
+                        media_type=m_cat.group(1),
+                        catalog_id=urllib.parse.unquote(m_cat.group(2)),
+                        extra_str=extra,
+                    ),
+                    cors=True,
+                )
 
-            m_stream = re.match(r"^/stream/(movie|series)/([^/]+)\.json$", path)
+            m_meta = re.match(r"^/meta/(movie|series)/([^/]+)\.json$", path)
+            if m_meta:
+                meta = stremio.build_meta(
+                    media_type=m_meta.group(1),
+                    raw_id=urllib.parse.unquote(m_meta.group(2)),
+                )
+                return self._send_json(
+                    200 if meta else 404,
+                    meta or {"error": "not_found"},
+                    cors=True,
+                )
+
+            m_stream = re.match(r"^/stream/(movie|series)/([^/]+?)(?:/([^/]+))?\.json$", path)
             if m_stream:
-                raw_id = urllib.parse.unquote(m_stream.group(2))
-                base_id = raw_id.split(":")[0] if raw_id.startswith("tt") else raw_id
-                matches = store.list_completed_for_media(base_id)
-                if not matches and raw_id.startswith("autodub:"):
-                    job = store.get(raw_id.split(":", 1)[1])
-                    if job and job["state"] == "COMPLETED" and job["pixeldrain_direct"]:
-                        matches = [job]
-                streams = [
-                    {
-                        "name": "Khmer AutoDub",
-                        "title": f"{j['title']} · {j['mode']} ({j['output_format']})",
-                        "url": j["pixeldrain_direct"],
-                    }
-                    for j in matches
-                ]
-                return self._send_json(200, {"streams": streams}, cors=True)
+                return self._send_json(
+                    200,
+                    stremio.build_streams(
+                        media_type=m_stream.group(1),
+                        raw_id=urllib.parse.unquote(m_stream.group(2)),
+                        public_origin=self._public_origin(),
+                    ),
+                    cors=True,
+                )
+
+            m_track = re.match(r"^/subtitles/track/([^/]+)\.(srt|vtt)$", path)
+            if m_track:
+                cache_key = urllib.parse.unquote(m_track.group(1))
+                ext = m_track.group(2)
+                try:
+                    content = autosub.export_subtitle(cache_key, ext=ext)
+                except Exception as exc:
+                    return self._send_json(404, {"error": str(exc)}, cors=True)
+                ctype = "text/vtt; charset=utf-8" if ext == "vtt" else "text/plain; charset=utf-8"
+                return self._send_text(200, content, ctype, cors=True)
+
+            m_subs = re.match(r"^/subtitles/(movie|series)/([^/]+?)(?:/([^/]+))?\.json$", path)
+            if m_subs:
+                return self._send_json(
+                    200,
+                    stremio.build_subtitles(
+                        media_type=m_subs.group(1),
+                        raw_id=urllib.parse.unquote(m_subs.group(2)),
+                        public_origin=self._public_origin(),
+                    ),
+                    cors=True,
+                )
 
             if path == "/":
                 if not self._require_admin():

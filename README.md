@@ -33,6 +33,7 @@ Automated Khmer movie, anime, and series dubbing studio that pairs an ARM64 VPS 
 | [`src/llm_cast_tagger.py`](src/llm_cast_tagger.py) | 14-voice LLM speaker & delivery tagger (`batch_size=25`, `context_overlap=6`, `max_retries=3` backoff, adaptive batch-halving, per-batch progress) |
 | [`src/autosub_client.py`](src/autosub_client.py) | HTTP client for `khmer-autosub-addon` (`/api/cache`, `/api/export/:key.:ext`, and shared `/api/cast/:key` cast plans) |
 | [`src/stremio_addon_client.py`](src/stremio_addon_client.py) | Stremio catalog & stream resolver (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`, `Cinemeta`, and custom `stremio://` manifests) |
+| [`src/stremio_resources.py`](src/stremio_resources.py) | Outbound Stremio addon builder serving `catalog` (movie/series + search), `meta` (Cinemeta enrichment + episodes), `stream`, and `subtitles` |
 | [`src/srt_utils.py`](src/srt_utils.py) | `.srt`/`.vtt` parser, dual-speaker turn splitting (`split_dual_speaker_cues`), same-speaker/delivery clause merging (`merge_speaker_cues`), and safe timing windows (`compute_cue_windows`) |
 | [`src/khmer_text.py`](src/khmer_text.py) | Khmer speech normalizer (integers, percentages, time expressions) & music/lyric cue filter (`is_music_lyric_cue`) |
 | [`src/env_utils.py`](src/env_utils.py) | Lightweight `.env` reader helper |
@@ -115,9 +116,11 @@ Public endpoints (`/health`, `/manifest.json`, `/catalog/*`, `/stream/*`) requir
 | Method | Path | Auth | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Public | Liveness check (`{"status": "ok"}`) |
-| `GET` | `/manifest.json` | Public | Stremio addon manifest (`org.khmerautodub.addon`) |
-| `GET` | `/catalog/movie/khmer-autodub.json` | Public | Catalog of completed jobs with Pixeldrain streams |
-| `GET` | `/stream/:type/:id.json` | Public | Resolves `tt...` IMDb IDs or `autodub:<job_id>` to direct Pixeldrain stream URLs |
+| `GET` | `/manifest.json` | Public | Stremio addon manifest (`org.khmerautodub.addon`: `catalog`, `meta`, `stream`, `subtitles`) |
+| `GET` | `/catalog/:type/:id[/search=...].json` | Public | Movie & series catalogs of completed dubbed releases (with search & Cinemeta posters) |
+| `GET` | `/meta/:type/:id.json` | Public | Stremio metadata (`tt...` & `autodub:<id>`, Cinemeta enrichment + series episodes) |
+| `GET` | `/stream/:type/:id.json` | Public | Resolves `tt...` IMDb IDs or `autodub:<job_id>` to direct Pixeldrain stream URLs + Khmer subs |
+| `GET` | `/subtitles/:type/:id.json` & `/subtitles/track/:key.(vtt\|srt)` | Public | Serves Khmer AutoSub tracks alongside dubbed streams |
 | `GET` | `/` | Admin | Web Studio dashboard UI |
 | `GET` | `/api/autosub?q=...` | Admin | Search cached Khmer subtitle tracks from `khmer-autosub-addon` |
 | `GET` | `/api/addons` | Admin | List preset Stremio addons (`111477`, `FlyStream`, `MkvBase`, `ArrowTV`, `Telegram`) |
