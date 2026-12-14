@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -28,9 +29,13 @@ from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
 from media_utils import (
     PIXELDRAIN_SAFE_MAX_BYTES,
     cleanup_stale_files,
+    concat_audio_segments,
     download_with_resume,
     extract_audio_flac,
+    is_complete_media_file,
     mux_dubbed_media,
+    probe_media_duration_ms,
+    slice_audio_segment,
 )
 from srt_utils import load_subtitles
 from stremio_addon_client import StremioAddonClient
@@ -40,6 +45,103 @@ DEFAULT_ENV_PATH = ROOT_DIR / ".env"
 DEFAULT_PIXELDRAIN_ENV = Path("/home/ubuntu/apps/bridges/pixeldrain-worker/scripts/.env")
 DEFAULT_CACHE_DIR = ROOT_DIR / "build" / "cache"
 COLAB_TRANSFER_CHUNK_BYTES = 24 * 1024 * 1024
+
+
+def _format_srt_ts(ms: int) -> str:
+    ms = max(0, int(ms))
+    hrs, rem = divmod(ms, 3_600_000)
+    mins, rem = divmod(rem, 60_000)
+    secs, millis = divmod(rem, 1000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{millis:03d}"
+
+
+def _write_srt_from_cues(cues: list[dict], out_path: Path) -> Path:
+    lines: list[str] = []
+    for idx, c in enumerate(cues, 1):
+        lines.append(f"{idx}\n{_format_srt_ts(int(c['start_ms']))} --> {_format_srt_ts(int(c['end_ms']))}\n{c['text']}\n")
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return out_path
+
+
+def plan_dub_shards(
+    cues: list[dict],
+    total_duration_ms: int,
+    max_cues_per_shard: int = 500,
+    min_cues_to_shard: int = 600,
+) -> list[dict]:
+    """Split large cue lists at silent inter-cue midpoints so each Colab T4 session finishes well under disconnect limits."""
+    if not cues or total_duration_ms <= 0 or max_cues_per_shard <= 0 or len(cues) <= min_cues_to_shard:
+        return [
+            {
+                "shard_index": 0,
+                "start_ms": 0,
+                "end_ms": max(0, int(total_duration_ms)),
+                "cue_start": 0,
+                "cue_end": len(cues),
+            }
+        ]
+
+    num_shards = max(2, math.ceil(len(cues) / max_cues_per_shard))
+    total = len(cues)
+    shards: list[dict] = []
+    prev_ms = 0
+    for i in range(num_shards):
+        cue_lo = (i * total) // num_shards
+        cue_hi = ((i + 1) * total) // num_shards
+        if i == num_shards - 1:
+            win_end = int(total_duration_ms)
+        else:
+            prev_end = int(cues[cue_hi - 1]["end_ms"])
+            next_start = int(cues[cue_hi]["start_ms"])
+            cut = (prev_end + next_start) // 2 if next_start > prev_end else prev_end
+            win_end = max(prev_ms + 1000, min(int(total_duration_ms) - 1000, cut))
+        shards.append(
+            {
+                "shard_index": i,
+                "start_ms": prev_ms,
+                "end_ms": win_end,
+                "cue_start": cue_lo,
+                "cue_end": cue_hi,
+            }
+        )
+        prev_ms = win_end
+    return shards
+
+
+_TTS_LINE_RE = re.compile(r"^(\[tts\]\s+Synthesized\s+)(\d+)/(\d+)(\s+cues.*)$")
+
+
+def run_colab_stream(
+    colab_bin: str,
+    args: list[str],
+    stdin_text: str | None = None,
+    env: dict[str, str] | None = None,
+    cue_offset: int = 0,
+    global_total_cues: int | None = None,
+) -> None:
+    cmd = [colab_bin, *args]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if stdin_text is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+    if stdin_text is not None and proc.stdin is not None:
+        proc.stdin.write(stdin_text)
+        proc.stdin.close()
+    assert proc.stdout is not None
+    for raw_line in proc.stdout:
+        line = raw_line.rstrip("\n")
+        if global_total_cues and (m := _TTS_LINE_RE.match(line)):
+            local_done = int(m.group(2))
+            line = f"{m.group(1)}{cue_offset + local_done}/{global_total_cues}{m.group(4)}"
+        print(line, flush=True)
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"Colab command failed ({rc}): {' '.join(cmd)}")
 
 
 def run_colab(
@@ -419,6 +521,7 @@ def main() -> None:
     parser.add_argument("--session", default="autodub", help="Colab session name")
     parser.add_argument("--gpu", default="T4", help="Colab GPU type (default: T4)")
     parser.add_argument("--steps", type=int, default=8)
+    parser.add_argument("--shard-cues", type=int, default=500, help="Auto-split jobs >600 cues into shards of N cues across Colab pool (0 disables)")
     parser.add_argument("--max-seconds", type=float, default=None, help="Only dub cues within first N seconds")
     parser.add_argument("--bed-volume", type=float, default=None, help="Override M&E background volume (default: 1.30 with --separate)")
     parser.add_argument("--audio-lang", default="eng", help="Preferred source audio language tag (default: eng)")
@@ -503,10 +606,7 @@ def main() -> None:
             (SRC_DIR / "khmer_text.py", f"{remote_dir}/src/khmer_text.py"),
             (ROOT_DIR / "colab" / "diarizer.py", f"{remote_dir}/diarizer.py"),
             (ROOT_DIR / "colab" / "dub_worker.py", f"{remote_dir}/dub_worker.py"),
-            (srt_local, remote_srt),
         ]
-        if cast_plan_local is not None:
-            uploads.append((cast_plan_local, f"{remote_dir}/cast_plan.json"))
         resolved_profile = resolve_voice_profile(
             requested=args.voice_profile,
             media_id=args.media_id,
@@ -532,129 +632,259 @@ def main() -> None:
                 )
                 download_with_resume(args.video, local_source_vid)
                 downloaded_source_temp = True
-
-            local_audio_m4a = tmp_dir / "input_audio.m4a"
-            audio_map = extract_audio_flac(
-                local_source_vid,
-                local_audio_m4a,
-                audio_lang=args.audio_lang,
-                max_seconds=args.max_seconds,
-            )
-            audio_mb = local_audio_m4a.stat().st_size / (1024 * 1024)
-            print(
-                f"[audio] Extracted {audio_map} -> {local_audio_m4a.name} ({audio_mb:.1f} MB)",
-                flush=True,
-            )
-            remote_video = f"{remote_dir}/input_audio.m4a"
-            remote_out = f"{remote_dir}/output_dub.mka"
-            colab_download_target = tmp_dir / "output_dub.mka"
-            uploads.append((local_audio_m4a, remote_video))
-        else:
-            is_local_video = Path(args.video).exists()
-            remote_video = (
-                f"{remote_dir}/input{Path(args.video).suffix}"
-                if is_local_video
-                else args.video
-            )
-            remote_out = f"{remote_dir}/output{out_local.suffix}"
-            colab_download_target = out_local
-            if is_local_video:
-                uploads.append((Path(args.video).resolve(), remote_video))
-
-        active_profile: ColabProfile = pool.allocate_session(
-            colab_bin=args.colab_bin,
-            session=args.session,
-            gpu=args.gpu,
-            fallback_proxy=colab_proxy,
-        )
-        colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
-        try:
-            if args.mount_drive:
-                run_colab(args.colab_bin, ["drivemount", "-s", args.session], env=colab_env)
-
-            setup_py = (
-                "import os\n"
-                "os.makedirs('/content/autodub/src', exist_ok=True)\n"
-                "os.makedirs('/content/autodub/voice_bank', exist_ok=True)\n"
-            )
-            run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py, env=colab_env)
-
-            for local_p, remote_p in uploads:
-                upload_file_chunked(
-                    args.colab_bin,
-                    args.session,
-                    local_p,
-                    remote_p,
-                    tmp_dir,
-                    env=colab_env,
+            vid_digest = hashlib.sha256(
+                f"{local_source_vid.name}|{args.audio_lang}|{args.max_seconds}".encode("utf-8")
+            ).hexdigest()[:16]
+            cached_audio_m4a = DEFAULT_CACHE_DIR / f"audio_{vid_digest}.m4a"
+            if is_complete_media_file(cached_audio_m4a):
+                print(
+                    f"[audio] Reusing extracted audio cache: {cached_audio_m4a.name} "
+                    f"({cached_audio_m4a.stat().st_size / 1e6:.1f} MB)",
+                    flush=True,
+                )
+                local_audio_m4a = cached_audio_m4a
+            else:
+                local_audio_m4a = cached_audio_m4a
+                audio_map = extract_audio_flac(
+                    local_source_vid,
+                    local_audio_m4a,
+                    audio_lang=args.audio_lang,
+                    max_seconds=args.max_seconds,
+                )
+                audio_mb = local_audio_m4a.stat().st_size / (1024 * 1024)
+                print(
+                    f"[audio] Extracted {audio_map} -> {local_audio_m4a.name} ({audio_mb:.1f} MB)",
+                    flush=True,
                 )
 
-            worker_args = [
-                "--video",
-                remote_video,
-                "--srt",
-                remote_srt,
-                "--output",
-                remote_out,
-                "--steps",
-                str(args.steps),
-                "--audio-lang",
-                args.audio_lang,
-            ]
-            if args.max_seconds is not None:
-                worker_args.extend(["--max-seconds", str(args.max_seconds)])
-            if args.bed_volume is not None:
-                worker_args.extend(["--bed-volume", str(args.bed_volume)])
+            plan_obj_full: dict | None = None
             if cast_plan_local is not None:
-                worker_args.extend(["--cast-plan", f"{remote_dir}/cast_plan.json"])
-            for flag, enabled in (
-                ("--separate", args.separate),
-                ("--auto-clone", args.auto_clone),
-                ("--cast-diarize", args.cast_diarize),
-                ("--optimize", args.optimize),
-                ("--resume", args.resume),
-            ):
-                if enabled:
-                    worker_args.append(flag)
+                plan_obj_full = json.loads(cast_plan_local.read_text(encoding="utf-8"))
+                base_cues = list(plan_obj_full.get("cues") or [])
+            else:
+                base_cues = [asdict(c) for c in load_subtitles(srt_local)]
+                if args.max_seconds is not None:
+                    cutoff_ms = int(args.max_seconds * 1000)
+                    base_cues = [c for c in base_cues if int(c["start_ms"]) < cutoff_ms]
 
-            hf_token = (os.environ.get("HF_TOKEN") or read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or "").strip()
-            hf_env_lines = (
-                f"runner_env['HF_TOKEN'] = {hf_token!r}\n"
-                f"runner_env['HUGGINGFACE_HUB_TOKEN'] = {hf_token!r}\n"
-                if hf_token
-                else ""
+            total_dur_ms = probe_media_duration_ms(local_audio_m4a)
+            shards = plan_dub_shards(
+                base_cues,
+                total_duration_ms=total_dur_ms,
+                max_cues_per_shard=args.shard_cues,
             )
-            runner_code = (
-                "import os, subprocess, sys\n"
-                "runner_env = os.environ.copy()\n"
-                + hf_env_lines
-                + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
-                "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
-                "assert proc.stdout is not None\n"
-                "for line in proc.stdout:\n"
-                "    print(line, end='', flush=True)\n"
-                "rc = proc.wait()\n"
-                "if rc != 0:\n"
-                "    raise SystemExit(rc)\n"
-            )
-            run_colab(
-                args.colab_bin,
-                ["exec", "-s", args.session, "--timeout", "1800"],
-                stdin_text=runner_code,
-                env=colab_env,
-            )
-            download_file_chunked(
-                args.colab_bin,
-                args.session,
-                remote_out,
-                colab_download_target,
-                tmp_dir,
-                env=colab_env,
-            )
-        finally:
-            subprocess.run([args.colab_bin, "stop", "-s", args.session], env=colab_env, check=False)
+            global_total_cues = len(base_cues)
+            shard_digest = hashlib.sha256(
+                f"{vid_digest}|{args.mode}|{args.steps}|{args.bed_volume}|{args.separate}|{resolved_profile}|{global_total_cues}".encode(
+                    "utf-8"
+                )
+            ).hexdigest()[:12]
 
-        if use_vps_audio_flow:
+            if len(shards) > 1:
+                print(
+                    f"[shard] Splitting {global_total_cues} cues across {len(shards)} safe Colab T4 shards "
+                    f"(~{max(1, global_total_cues // len(shards))} cues/shard)",
+                    flush=True,
+                )
+
+            shard_outputs: list[Path] = []
+            for s_idx, sh in enumerate(shards):
+                shard_num = s_idx + 1
+                shard_cache = (
+                    DEFAULT_CACHE_DIR
+                    / f"shard_{shard_digest}_{shard_num:02d}_of_{len(shards):02d}.mka"
+                )
+                if len(shards) > 1 and is_complete_media_file(shard_cache):
+                    print(
+                        f"[shard] Reusing completed shard {shard_num}/{len(shards)}: {shard_cache.name}",
+                        flush=True,
+                    )
+                    shard_outputs.append(shard_cache)
+                    continue
+
+                if len(shards) == 1:
+                    shard_audio_p = local_audio_m4a
+                    shard_srt_p = srt_local
+                    shard_plan_p = cast_plan_local
+                    shard_out_p = tmp_dir / "output_dub.mka"
+                else:
+                    sh_start_ms = int(sh["start_ms"])
+                    sh_end_ms = int(sh["end_ms"])
+                    cue_lo = int(sh["cue_start"])
+                    cue_hi = int(sh["cue_end"])
+                    shard_audio_p = tmp_dir / f"shard_audio_{shard_num:02d}.m4a"
+                    slice_audio_segment(
+                        local_audio_m4a,
+                        shard_audio_p,
+                        start_seconds=sh_start_ms / 1000.0,
+                        duration_seconds=(sh_end_ms - sh_start_ms) / 1000.0,
+                    )
+                    shifted_cues = [
+                        {
+                            "index": k + 1,
+                            "start_ms": max(0, int(c["start_ms"]) - sh_start_ms),
+                            "end_ms": max(max(0, int(c["start_ms"]) - sh_start_ms) + 50, int(c["end_ms"]) - sh_start_ms),
+                            "text": c["text"],
+                        }
+                        for k, c in enumerate(base_cues[cue_lo:cue_hi])
+                    ]
+                    shard_srt_p = tmp_dir / f"shard_{shard_num:02d}.srt"
+                    _write_srt_from_cues(shifted_cues, shard_srt_p)
+                    shard_plan_p = None
+                    if plan_obj_full is not None:
+                        shard_plan_p = tmp_dir / f"shard_cast_{shard_num:02d}.json"
+                        shard_plan_p.write_text(
+                            json.dumps(
+                                {
+                                    "cues": shifted_cues,
+                                    "speakers": (plan_obj_full.get("speakers") or [])[cue_lo:cue_hi],
+                                    "speaker_to_archetype": plan_obj_full.get("speaker_to_archetype") or {},
+                                    "deliveries": (plan_obj_full.get("deliveries") or [])[cue_lo:cue_hi],
+                                },
+                                ensure_ascii=False,
+                            ),
+                            encoding="utf-8",
+                        )
+                    shard_out_p = shard_cache
+
+                shard_uploads = [
+                    *uploads,
+                    (shard_srt_p, remote_srt),
+                    (shard_audio_p, f"{remote_dir}/input_audio.m4a"),
+                ]
+                if shard_plan_p is not None:
+                    shard_uploads.append((shard_plan_p, f"{remote_dir}/cast_plan.json"))
+
+                shard_session = args.session if len(shards) == 1 else f"{args.session}_s{shard_num}"
+                last_shard_exc: Exception | None = None
+                for attempt in range(2):
+                    active_profile: ColabProfile = pool.allocate_session(
+                        colab_bin=args.colab_bin,
+                        session=shard_session,
+                        gpu=args.gpu,
+                        fallback_proxy=colab_proxy,
+                        start_offset=s_idx + attempt,
+                    )
+                    colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
+                    try:
+                        if args.mount_drive:
+                            run_colab(args.colab_bin, ["drivemount", "-s", shard_session], env=colab_env)
+                        setup_py = (
+                            "import os\n"
+                            "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+                            "os.makedirs('/content/autodub/voice_bank', exist_ok=True)\n"
+                        )
+                        run_colab(args.colab_bin, ["exec", "-s", shard_session], stdin_text=setup_py, env=colab_env)
+                        for local_p, remote_p in shard_uploads:
+                            upload_file_chunked(
+                                args.colab_bin,
+                                shard_session,
+                                local_p,
+                                remote_p,
+                                tmp_dir,
+                                env=colab_env,
+                            )
+                        worker_args = [
+                            "--video",
+                            f"{remote_dir}/input_audio.m4a",
+                            "--srt",
+                            remote_srt,
+                            "--output",
+                            f"{remote_dir}/output_dub.mka",
+                            "--steps",
+                            str(args.steps),
+                            "--audio-lang",
+                            args.audio_lang,
+                        ]
+                        if len(shards) == 1 and args.max_seconds is not None:
+                            worker_args.extend(["--max-seconds", str(args.max_seconds)])
+                        if args.bed_volume is not None:
+                            worker_args.extend(["--bed-volume", str(args.bed_volume)])
+                        if shard_plan_p is not None:
+                            worker_args.extend(["--cast-plan", f"{remote_dir}/cast_plan.json"])
+                        for flag, enabled in (
+                            ("--separate", args.separate),
+                            ("--auto-clone", args.auto_clone),
+                            ("--cast-diarize", args.cast_diarize),
+                            ("--optimize", args.optimize),
+                            ("--resume", args.resume),
+                        ):
+                            if enabled:
+                                worker_args.append(flag)
+
+                        hf_token = (os.environ.get("HF_TOKEN") or read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or "").strip()
+                        hf_env_lines = (
+                            f"runner_env['HF_TOKEN'] = {hf_token!r}\n"
+                            f"runner_env['HUGGINGFACE_HUB_TOKEN'] = {hf_token!r}\n"
+                            if hf_token
+                            else ""
+                        )
+                        runner_code = (
+                            "import os, subprocess, sys\n"
+                            "runner_env = os.environ.copy()\n"
+                            + hf_env_lines
+                            + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
+                            "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
+                            "assert proc.stdout is not None\n"
+                            "for line in proc.stdout:\n"
+                            "    print(line, end='', flush=True)\n"
+                            "rc = proc.wait()\n"
+                            "if rc != 0:\n"
+                            "    raise SystemExit(rc)\n"
+                        )
+                        if len(shards) > 1:
+                            print(
+                                f"[shard] Running shard {shard_num}/{len(shards)} "
+                                f"(cues {int(sh['cue_start']) + 1}..{int(sh['cue_end'])} / {global_total_cues}) "
+                                f"on '{active_profile.name}'...",
+                                flush=True,
+                            )
+                        run_colab_stream(
+                            args.colab_bin,
+                            ["exec", "-s", shard_session, "--timeout", "1800"],
+                            stdin_text=runner_code,
+                            env=colab_env,
+                            cue_offset=int(sh["cue_start"]),
+                            global_total_cues=global_total_cues if len(shards) > 1 else None,
+                        )
+                        dl_tmp = tmp_dir / f"dl_shard_{shard_num:02d}.mka"
+                        download_file_chunked(
+                            args.colab_bin,
+                            shard_session,
+                            f"{remote_dir}/output_dub.mka",
+                            dl_tmp,
+                            tmp_dir,
+                            env=colab_env,
+                        )
+                        shard_out_p.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(dl_tmp), str(shard_out_p))
+                        last_shard_exc = None
+                        break
+                    except Exception as exc:
+                        last_shard_exc = exc
+                        print(
+                            f"[shard] Shard {shard_num}/{len(shards)} attempt {attempt + 1}/2 failed ({exc}); "
+                            + ("rotating to next Colab account..." if attempt == 0 else "aborting."),
+                            flush=True,
+                        )
+                    finally:
+                        subprocess.run([args.colab_bin, "stop", "-s", shard_session], env=colab_env, check=False)
+
+                if last_shard_exc is not None:
+                    raise last_shard_exc
+                shard_outputs.append(shard_out_p)
+                if len(shards) > 1:
+                    shard_audio_p.unlink(missing_ok=True)
+
+            colab_download_target = tmp_dir / "output_dub.mka"
+            if len(shard_outputs) > 1:
+                print(f"[mux] Joining {len(shard_outputs)} dubbed audio shards...", flush=True)
+                concat_audio_segments(shard_outputs, colab_download_target)
+                for sp in shard_outputs:
+                    sp.unlink(missing_ok=True)
+            else:
+                colab_download_target = shard_outputs[0]
+
             assert local_source_vid is not None
             print(f"[mux] Muxing dubbed audio with source video -> {out_local}", flush=True)
             mux_dubbed_media(
@@ -664,8 +894,113 @@ def main() -> None:
                 max_seconds=args.max_seconds,
                 max_bytes=PIXELDRAIN_SAFE_MAX_BYTES if args.upload_pixeldrain else None,
             )
+            cached_audio_m4a.unlink(missing_ok=True)
             if downloaded_source_temp:
                 local_source_vid.unlink(missing_ok=True)
+        else:
+            is_local_video = Path(args.video).exists()
+            remote_video = (
+                f"{remote_dir}/input{Path(args.video).suffix}"
+                if is_local_video
+                else args.video
+            )
+            remote_out = f"{remote_dir}/output{out_local.suffix}"
+            colab_download_target = out_local
+            full_uploads = [*uploads, (srt_local, remote_srt)]
+            if cast_plan_local is not None:
+                full_uploads.append((cast_plan_local, f"{remote_dir}/cast_plan.json"))
+            if is_local_video:
+                full_uploads.append((Path(args.video).resolve(), remote_video))
+
+            active_profile = pool.allocate_session(
+                colab_bin=args.colab_bin,
+                session=args.session,
+                gpu=args.gpu,
+                fallback_proxy=colab_proxy,
+            )
+            colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
+            try:
+                if args.mount_drive:
+                    run_colab(args.colab_bin, ["drivemount", "-s", args.session], env=colab_env)
+                setup_py = (
+                    "import os\n"
+                    "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+                    "os.makedirs('/content/autodub/voice_bank', exist_ok=True)\n"
+                )
+                run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py, env=colab_env)
+                for local_p, remote_p in full_uploads:
+                    upload_file_chunked(
+                        args.colab_bin,
+                        args.session,
+                        local_p,
+                        remote_p,
+                        tmp_dir,
+                        env=colab_env,
+                    )
+                worker_args = [
+                    "--video",
+                    remote_video,
+                    "--srt",
+                    remote_srt,
+                    "--output",
+                    remote_out,
+                    "--steps",
+                    str(args.steps),
+                    "--audio-lang",
+                    args.audio_lang,
+                ]
+                if args.max_seconds is not None:
+                    worker_args.extend(["--max-seconds", str(args.max_seconds)])
+                if args.bed_volume is not None:
+                    worker_args.extend(["--bed-volume", str(args.bed_volume)])
+                if cast_plan_local is not None:
+                    worker_args.extend(["--cast-plan", f"{remote_dir}/cast_plan.json"])
+                for flag, enabled in (
+                    ("--separate", args.separate),
+                    ("--auto-clone", args.auto_clone),
+                    ("--cast-diarize", args.cast_diarize),
+                    ("--optimize", args.optimize),
+                    ("--resume", args.resume),
+                ):
+                    if enabled:
+                        worker_args.append(flag)
+
+                hf_token = (os.environ.get("HF_TOKEN") or read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or "").strip()
+                hf_env_lines = (
+                    f"runner_env['HF_TOKEN'] = {hf_token!r}\n"
+                    f"runner_env['HUGGINGFACE_HUB_TOKEN'] = {hf_token!r}\n"
+                    if hf_token
+                    else ""
+                )
+                runner_code = (
+                    "import os, subprocess, sys\n"
+                    "runner_env = os.environ.copy()\n"
+                    + hf_env_lines
+                    + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
+                    "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
+                    "assert proc.stdout is not None\n"
+                    "for line in proc.stdout:\n"
+                    "    print(line, end='', flush=True)\n"
+                    "rc = proc.wait()\n"
+                    "if rc != 0:\n"
+                    "    raise SystemExit(rc)\n"
+                )
+                run_colab(
+                    args.colab_bin,
+                    ["exec", "-s", args.session, "--timeout", "1800"],
+                    stdin_text=runner_code,
+                    env=colab_env,
+                )
+                download_file_chunked(
+                    args.colab_bin,
+                    args.session,
+                    remote_out,
+                    colab_download_target,
+                    tmp_dir,
+                    env=colab_env,
+                )
+            finally:
+                subprocess.run([args.colab_bin, "stop", "-s", args.session], env=colab_env, check=False)
 
         print(f"Saved dubbed output: {out_local}", flush=True)
 

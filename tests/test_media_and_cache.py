@@ -17,7 +17,13 @@ from media_utils import (
     select_audio_map,
 )
 from srt_utils import SubtitleCue
-from vps_run_colab import _cached_source_path, load_or_build_cast_plan, upload_file_chunked
+from vps_run_colab import (
+    _cached_source_path,
+    load_or_build_cast_plan,
+    plan_dub_shards,
+    run_colab_stream,
+    upload_file_chunked,
+)
 
 
 class TestMediaAndCache(unittest.TestCase):
@@ -146,6 +152,50 @@ class TestMediaAndCache(unittest.TestCase):
                 got = download_with_resume("https://cdn.example.com/hls/manifest.m3u8", dest)
                 self.assertEqual(got, dest)
                 mocked_dl.assert_called_once()
+
+    def test_plan_dub_shards_splits_large_movies_and_rewrites_tts_progress(self) -> None:
+        small_cues = [{"index": i + 1, "start_ms": i * 2000, "end_ms": i * 2000 + 1000, "text": "a"} for i in range(400)]
+        self.assertEqual(len(plan_dub_shards(small_cues, total_duration_ms=900_000)), 1)
+
+        big_cues = [
+            {"index": i + 1, "start_ms": i * 5000, "end_ms": i * 5000 + 2500, "text": f"line {i}"}
+            for i in range(1665)
+        ]
+        shards = plan_dub_shards(big_cues, total_duration_ms=9_000_000, max_cues_per_shard=500)
+        self.assertEqual(len(shards), 4)
+        self.assertEqual(shards[0]["cue_start"], 0)
+        self.assertEqual(shards[0]["start_ms"], 0)
+        self.assertEqual(shards[-1]["cue_end"], 1665)
+        self.assertEqual(shards[-1]["end_ms"], 9_000_000)
+        for a, b in zip(shards, shards[1:]):
+            self.assertEqual(a["cue_end"], b["cue_start"])
+            self.assertEqual(a["end_ms"], b["start_ms"])
+
+        class _FakeProc:
+            def __init__(self) -> None:
+                import io
+
+                self.stdin = io.StringIO()
+                self.stdout = io.StringIO("[tts] Synthesized 25/416 cues (1.0m elapsed)\n")
+
+            def wait(self) -> int:
+                return 0
+
+        import contextlib, io as _io
+
+        buf = _io.StringIO()
+        with (
+            patch("vps_run_colab.subprocess.Popen", return_value=_FakeProc()),
+            contextlib.redirect_stdout(buf),
+        ):
+            run_colab_stream(
+                "colab",
+                ["exec", "-s", "s2"],
+                stdin_text="print(1)",
+                cue_offset=416,
+                global_total_cues=1665,
+            )
+        self.assertIn("[tts] Synthesized 441/1665 cues", buf.getvalue())
 
 
 if __name__ == "__main__":

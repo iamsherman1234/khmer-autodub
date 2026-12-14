@@ -130,12 +130,16 @@ class ColabPool:
         wait_cycles: int = 2,
         cooldown_s: float = 30.0,
         fallback_proxy: str = "",
+        start_offset: int = 0,
     ) -> ColabProfile:
         """Try `colab new` across authenticated accounts until one allocates a GPU."""
         all_profiles = self.list_profiles()
         candidates = [p for p in all_profiles if p.is_authenticated()]
         if not candidates:
             candidates = [ColabProfile(name="default")]
+        if len(candidates) > 1 and start_offset:
+            off = start_offset % len(candidates)
+            candidates = candidates[off:] + candidates[:off]
 
         print(
             f"[pool] Colab accounts ready ({len(candidates)}): "

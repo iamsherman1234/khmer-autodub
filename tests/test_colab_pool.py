@@ -56,6 +56,28 @@ class TestColabPool(unittest.TestCase):
             self.assertEqual(chosen.name, "acc2")
             self.assertEqual(seen_envs, ["default", str(pool_dir / "acc2" / "data")])
 
+    def test_allocate_session_honors_start_offset_for_shard_rotation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_dir = Path(tmp) / "pool"
+            (pool_dir / "acc2" / "data" / "python_keyring").mkdir(parents=True)
+            pool = ColabPool(pool_dir=pool_dir)
+            seen_envs: list[str] = []
+
+            def fake_run(cmd, env=None, **_kwargs):
+                if cmd[1] == "new":
+                    seen_envs.append((env or {}).get("XDG_DATA_HOME", "default"))
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Creating session...\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+            with (
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_run),
+            ):
+                chosen = pool.allocate_session("colab", "s_shard2", gpu="T4", wait_cycles=1, start_offset=1)
+
+            self.assertEqual(chosen.name, "acc2")
+            self.assertEqual(seen_envs, [str(pool_dir / "acc2" / "data")])
+
 
 if __name__ == "__main__":
     unittest.main()

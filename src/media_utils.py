@@ -267,6 +267,91 @@ def download_with_resume(url: str, dest: Path) -> Path:
     raise RuntimeError(f"Download failed (curl exit {res.returncode}): {url}")
 
 
+def probe_media_duration_ms(media_path: str | Path) -> int:
+    """Return media container duration in milliseconds via ffprobe."""
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return max(0, int(round(float(out) * 1000.0)))
+    except (subprocess.CalledProcessError, ValueError):
+        return 0
+
+
+def slice_audio_segment(
+    audio_in: Path,
+    audio_out: Path,
+    start_seconds: float,
+    duration_seconds: float,
+) -> Path:
+    """Extract an accurate time-bounded stereo 48kHz audio slice from an extracted audio file."""
+    audio_out.parent.mkdir(parents=True, exist_ok=True)
+    run_cmd(
+        [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            f"{max(0.0, start_seconds):.3f}",
+            "-i",
+            str(audio_in),
+            "-t",
+            f"{max(0.25, duration_seconds):.3f}",
+            "-vn",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "256k",
+            str(audio_out),
+        ]
+    )
+    return audio_out
+
+
+def concat_audio_segments(part_paths: list[Path], out_path: Path) -> Path:
+    """Seamlessly concatenate sharded dubbed audio segments into one MKA/AAC track."""
+    if not part_paths:
+        raise ValueError("No audio shard parts to concatenate")
+    if len(part_paths) == 1:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(part_paths[0], out_path)
+        return out_path
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y"]
+    for p in part_paths:
+        cmd.extend(["-i", str(p)])
+    inputs = "".join(f"[{i}:a]" for i in range(len(part_paths)))
+    cmd.extend(
+        [
+            "-filter_complex",
+            f"{inputs}concat=n={len(part_paths)}:v=0:a=1[aout]",
+            "-map",
+            "[aout]",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(out_path),
+        ]
+    )
+    run_cmd(cmd)
+    return out_path
+
+
 def extract_audio_flac(
     video_path: Path,
     audio_out: Path,
@@ -400,7 +485,7 @@ def cleanup_stale_files(
     removed = 0
 
     if cache_dir.exists():
-        for pattern in ("src_*", "ckpt_*"):
+        for pattern in ("src_*", "ckpt_*", "audio_*", "shard_*"):
             for p in cache_dir.glob(pattern):
                 if p.is_file() and p.stat().st_mtime < src_cutoff:
                     p.unlink(missing_ok=True)
