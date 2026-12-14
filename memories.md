@@ -13,7 +13,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 - **Companion Services:**
   - `khmer-autosub-addon` (`127.0.0.1:7205`, PM2 id `9`, SQLite DB at `/srv/sudo-cloud/state/khmer-autosub/subtitles.db`). Note: in `khmer-autosub-addon`, `translation_jobs.progress` is an integer count of translated cues, not a `0–100` percentage.
   - Local LLM Proxy (`127.0.0.1:4041/v1`). Subtitle translation uses `gemini-3.6-flash`; `khmer-autodub` cast tagging pins faster non-thinking `LLM_CAST_MODEL=gemini-3.1-flash-lite-preview` in local `.env` (`60` cues in ~`6.8s` vs `25–48s` per `25` cues).
-  - Multi-Account Colab Pool (`~/.config/colab-pool/`): 8 authenticated Google accounts (`default`, `acc2`–`acc8`) rotated automatically across shards and `HTTP 503` capacity limits. `HF_TOKEN` is stored in `.env` and injected into the Colab `dub_worker.py` subprocess environment.
+  - Multi-Account Colab Pool (`~/.config/colab-pool/`): 10 authenticated Google accounts (`default`, `acc2`–`acc10`) rotated automatically across shards and `HTTP 503` capacity limits. `HF_TOKEN` is stored in `.env` and injected into the Colab `dub_worker.py` subprocess environment.
   - Metadata Enrichment: Reuses `TMDB_API_KEY` from `../khmer-autosub-addon/.env` (or local `.env`) alongside Cinemeta for live actor/character/gender/genre resolution (`/api/addon/meta`).
 
 ---
