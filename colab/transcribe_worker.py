@@ -46,9 +46,61 @@ def write_srt(cues: list[SubtitleCue], out_path: Path) -> None:
 
 
 _NONVERBAL_FILLERS = frozenset(
-    {"oh", "ah", "ha", "ho", "uh", "um", "hm", "hmm", "mm", "eh", "ooh", "aah"}
+    {
+        "oh",
+        "ah",
+        "ha",
+        "ho",
+        "uh",
+        "um",
+        "hm",
+        "hmm",
+        "mm",
+        "eh",
+        "ooh",
+        "aah",
+        "whoa",
+        "mwah",
+        "ugh",
+        "oof",
+    }
 )
 _CONSECUTIVE_REPEAT_RE = re.compile(r"\b([A-Za-z']+)(?:[\s,!?.…-]+\1\b){3,}", flags=re.IGNORECASE)
+
+
+def _collapse_repeated_clauses(text: str) -> str:
+    """Collapse back-to-back repeated sentence/clause loops emitted by Whisper."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?…])\s+", text) if p.strip()]
+    if len(parts) <= 1:
+        return text
+
+    def _norm(s: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9']+", s.lower()))
+
+    kept: list[str] = []
+    run_count = 0
+    prev_norm = ""
+    for p in parts:
+        pn = _norm(p)
+        if not pn:
+            continue
+        if pn == prev_norm:
+            run_count += 1
+            # Collapse consecutive long (>=3 word) repeats immediately and any 3+ identical repeats
+            if len(pn.split()) >= 3 or run_count >= 2:
+                continue
+        else:
+            # Also handle "Lead in, clause X. Clause X." where previous sentence ended with this exact clause
+            if kept and len(pn.split()) >= 3:
+                prev_tail = _norm(kept[-1])
+                if prev_tail.endswith(" " + pn):
+                    prev_norm = pn
+                    run_count = 1
+                    continue
+            prev_norm = pn
+            run_count = 1
+        kept.append(p)
+    return " ".join(kept) if kept else text
 
 
 def clean_whisper_hallucination(text: str) -> str:
@@ -59,25 +111,23 @@ def clean_whisper_hallucination(text: str) -> str:
 
     raw_bytes = clean.encode("utf-8")
     if len(raw_bytes) >= 40 and (len(raw_bytes) / max(1, len(zlib.compress(raw_bytes)))) > 2.4:
-        # Collapse repetitive prefix/suffix loops before deciding whether real dialogue remains
-        collapsed = _CONSECUTIVE_REPEAT_RE.sub(r"\1", clean).strip()
+        collapsed = _collapse_repeated_clauses(_CONSECUTIVE_REPEAT_RE.sub(r"\1", clean)).strip()
         cb = collapsed.encode("utf-8")
         if not collapsed or (len(cb) >= 40 and (len(cb) / max(1, len(zlib.compress(cb)))) > 2.4):
             return ""
         clean = collapsed
     else:
-        clean = _CONSECUTIVE_REPEAT_RE.sub(r"\1", clean).strip()
+        clean = _collapse_repeated_clauses(_CONSECUTIVE_REPEAT_RE.sub(r"\1", clean)).strip()
+
+    if re.search(r"\buh[\s-]+oh\b", clean, flags=re.IGNORECASE):
+        return clean
 
     words = re.findall(r"[a-z0-9']+", clean.lower())
     if not words:
         return ""
-    if len(words) >= 3 and all(w in _NONVERBAL_FILLERS for w in words):
+    if all(w in _NONVERBAL_FILLERS for w in words):
         return ""
     if len(words) >= 6 and (len(set(words)) / len(words)) < 0.25:
-        return ""
-    # Drop isolated filler stutters that were collapsed down from 4+ consecutive repeats
-    orig_words = re.findall(r"[a-z0-9']+", (text or "").lower())
-    if len(orig_words) >= 4 and all(w in _NONVERBAL_FILLERS for w in orig_words):
         return ""
     return clean
 
@@ -96,6 +146,21 @@ def split_whisper_segments_to_cues(
             return
         s_ms = max(0, int(round(start_s * 1000.0)))
         e_ms = max(s_ms + 250, int(round(end_s * 1000.0)))
+        if cues:
+            prev = cues[-1]
+            prev_norm = " ".join(re.findall(r"[a-z0-9']+", prev.text.lower()))
+            cur_norm = " ".join(re.findall(r"[a-z0-9']+", clean.lower()))
+            if cur_norm and cur_norm == prev_norm and (s_ms - prev.end_ms) <= 400:
+                cues[-1] = SubtitleCue(
+                    index=prev.index,
+                    start_ms=prev.start_ms,
+                    end_ms=max(prev.end_ms, e_ms),
+                    text=prev.text,
+                )
+                return
+            if s_ms < prev.end_ms:
+                s_ms = prev.end_ms
+                e_ms = max(s_ms + 250, e_ms)
         cues.append(SubtitleCue(index=len(cues) + 1, start_ms=s_ms, end_ms=e_ms, text=clean))
 
     for seg in segments:
@@ -107,6 +172,9 @@ def split_whisper_segments_to_cues(
             continue
 
         if not words:
+            seg_text = clean_whisper_hallucination(seg_text)
+            if not seg_text:
+                continue
             if len(seg_text) > max_chars and re.search(r"[.?!…]\s+", seg_text):
                 parts = [p.strip() for p in re.split(r"(?<=[.?!…])\s+", seg_text) if p.strip()]
                 total_chars = max(1, sum(len(p) for p in parts))
@@ -234,19 +302,22 @@ def parse_whisper_timestamp_tokens(
         ]
 
     segments: list[dict] = []
+    max_t = max(0.3, float(clip_dur_s))
     for i, m in enumerate(matches):
-        t0 = float(m.group(1))
+        t0 = max(0.0, min(max(0.0, max_t - 0.1), float(m.group(1))))
         end_pos = matches[i + 1].start() if i + 1 < len(matches) else len(decoded_text)
         raw_chunk = decoded_text[m.end() : end_pos]
         clean = re.sub(r"\s+", " ", _SPECIAL_TAG_RE.sub("", raw_chunk)).strip()
         if not clean:
             continue
         if i + 1 < len(matches):
-            t1 = float(matches[i + 1].group(1))
+            t1 = min(max_t, float(matches[i + 1].group(1)))
         else:
-            t1 = min(clip_dur_s, max(t0 + 0.5, clip_dur_s))
+            t1 = min(max_t, max(t0 + 0.5, max_t))
         if t1 <= t0:
-            t1 = min(max(clip_dur_s, t0 + 0.3), t0 + 2.0)
+            t1 = min(max_t, max(t0 + 0.25, t0 + 0.5))
+        if t1 <= t0:
+            continue
         segments.append(
             {
                 "start": clip_start_s + t0,
@@ -319,7 +390,14 @@ def _detect_speech_spans(audio_16k, sr: int = 16000) -> list[tuple[int, int]]:
     try:
         from faster_whisper.vad import VadOptions, get_speech_timestamps
 
-        stamps = get_speech_timestamps(audio_16k, vad_options=VadOptions(min_silence_duration_ms=300))
+        stamps = get_speech_timestamps(
+            audio_16k,
+            vad_options=VadOptions(
+                threshold=0.52,
+                min_speech_duration_ms=250,
+                min_silence_duration_ms=300,
+            ),
+        )
         return [(int(d["start"]), int(d["end"])) for d in stamps]
     except Exception as exc:
         log(f"[asr-vad] Silero VAD unavailable ({exc}); using RMS energy gating...")
@@ -388,6 +466,7 @@ def _transcribe_with_transformers(
         "max_new_tokens": 384,
         "task": "transcribe",
         "repetition_penalty": 1.15,
+        "no_repeat_ngram_size": 5,
     }
     if language:
         gen_kwargs["language"] = language

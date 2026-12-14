@@ -230,19 +230,34 @@ class TestAudioFirstTranscribe(unittest.TestCase):
         self.assertEqual(clean_whisper_hallucination("Ha " * 80 + "ha"), "")
         self.assertEqual(clean_whisper_hallucination("Ah! Oh! Oh! Ah! Ah!"), "")
         self.assertEqual(clean_whisper_hallucination("Ho ho ho ho."), "")
+        self.assertEqual(clean_whisper_hallucination("Oh!"), "")
+        self.assertEqual(clean_whisper_hallucination("."), "")
+        self.assertEqual(clean_whisper_hallucination("Uh-oh."), "Uh-oh.")
         self.assertEqual(clean_whisper_hallucination("No, no, no!"), "No, no, no!")
         self.assertEqual(
             clean_whisper_hallucination("Oh, oh, oh, oh, wait for the wave!"),
             "Oh, wait for the wave!",
         )
+        self.assertEqual(
+            clean_whisper_hallucination(
+                "Look, you and me. You and me. You and me. We're supposed to be a team. We're supposed to be a team."
+            ),
+            "Look, you and me. We're supposed to be a team.",
+        )
+        # Adjacent stutters merge cleanly and clip timestamp overshoot never overlaps neighbors
+        segs = parse_whisper_timestamp_tokens("<|0.50|> Hold on.<|9.50|>", clip_start_s=10.0, clip_dur_s=3.0)
+        self.assertAlmostEqual(segs[0]["end"], 13.0, places=2)
         filtered = split_whisper_segments_to_cues(
             [
                 {"start": 1.0, "end": 6.0, "text": "Oh, " * 40 + "oh."},
-                {"start": 7.0, "end": 9.0, "text": "Hold your breath!"},
+                {"start": 6.2, "end": 7.0, "text": "Oh!"},
+                {"start": 7.0, "end": 8.0, "text": "Hold your breath!"},
+                {"start": 8.0, "end": 8.8, "text": "Hold your breath!"},
             ]
         )
         self.assertEqual(len(filtered), 1)
         self.assertEqual(filtered[0].text, "Hold your breath!")
+        self.assertEqual(filtered[0].end_ms, 8800)
 
 
 if __name__ == "__main__":
