@@ -674,8 +674,11 @@ def main() -> None:
                 max_cues_per_shard=args.shard_cues,
             )
             global_total_cues = len(base_cues)
+            cast_mode_tag = (
+                "llm-cast" if args.llm_cast else ("cast-diarize" if args.cast_diarize else "auto-clone")
+            )
             shard_digest = hashlib.sha256(
-                f"{vid_digest}|{args.mode}|{args.steps}|{args.bed_volume}|{args.separate}|{resolved_profile}|{global_total_cues}".encode(
+                f"{vid_digest}|{cast_mode_tag}|{args.steps}|{args.bed_volume}|{args.separate}|{resolved_profile}|{global_total_cues}".encode(
                     "utf-8"
                 )
             ).hexdigest()[:12]
