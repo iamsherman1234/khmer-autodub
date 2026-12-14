@@ -89,15 +89,34 @@ _DUAL_TURN_RE = re.compile(r"(?:^|\s)-\s*([^\-]+?)(?=\s+-\s*|$)")
 _TERMINAL_PUNCT = ("។", "៕", "?", "!", ".", "…")
 
 
-def split_dual_speaker_cues(cues: list[SubtitleCue]) -> list[SubtitleCue]:
-    """Split '- Turn A - Turn B' subtitle cues proportionally into separate turns."""
+def _split_dual_turn_parts(text: str) -> list[str]:
+    clean = text.strip()
+    if clean.startswith(("-", "–", "—")) and re.search(r"\s+[-–—]", clean):
+        return [
+            p.strip(" -–—").strip()
+            for p in re.split(r"\s+[-–—]", clean[1:].strip())
+            if p.strip(" -–—").strip()
+        ]
+    if re.search(r"[។៕?!…]\s+[-–—]\s*\S", clean):
+        parts = [
+            p.strip(" -–—").strip()
+            for p in re.split(r"(?<=[។៕?!…])\s+[-–—]\s*", clean)
+            if p.strip(" -–—").strip()
+        ]
+        if len(parts) >= 2:
+            return parts
+    return []
+
+
+def split_dual_speaker_cues_with_pairs(
+    cues: list[SubtitleCue],
+) -> tuple[list[SubtitleCue], set[int]]:
+    """Split '- Turn A - Turn B' cues and return (split_cues, reply_indices_set)."""
     out: list[SubtitleCue] = []
+    reply_indices: set[int] = set()
     for cue in cues:
         text = cue.text.strip()
-        if text.startswith("-") and re.search(r"\s+-", text):
-            parts = [p.strip(" -").strip() for p in re.split(r"\s+-", text[1:].strip()) if p.strip(" -").strip()]
-        else:
-            parts = []
+        parts = _split_dual_turn_parts(text)
 
         if len(parts) >= 2 and cue.duration_ms >= 600:
             total_len = sum(max(1, len(p)) for p in parts)
@@ -110,11 +129,18 @@ def split_dual_speaker_cues(cues: list[SubtitleCue]) -> list[SubtitleCue]:
                 )
                 end = min(cue.end_ms, cursor + share)
                 if end > cursor:
+                    if idx > 0:
+                        reply_indices.add(len(out))
                     out.append(SubtitleCue(index=len(out) + 1, start_ms=cursor, end_ms=end, text=part))
                     cursor = end
         else:
             out.append(SubtitleCue(index=len(out) + 1, start_ms=cue.start_ms, end_ms=cue.end_ms, text=text))
-    return out
+    return out, reply_indices
+
+
+def split_dual_speaker_cues(cues: list[SubtitleCue]) -> list[SubtitleCue]:
+    """Split '- Turn A - Turn B' subtitle cues proportionally into separate turns."""
+    return split_dual_speaker_cues_with_pairs(cues)[0]
 
 
 def merge_speaker_cues(
@@ -177,14 +203,28 @@ def compute_cue_windows(
     cues: list[SubtitleCue],
     max_borrow_ms: int = 350,
     min_gap_ms: int = 80,
+    speakers: list[str] | None = None,
+    cross_speaker_overlap_ms: int = 450,
+    min_cross_speaker_window_ms: int = 900,
 ) -> list[int]:
-    """Compute max allowed audio duration (ms) per cue without overlapping the next."""
+    """Compute max allowed audio duration (ms) per cue, allowing natural overlap across different speakers."""
     windows: list[int] = []
     for i, cue in enumerate(cues):
         base = cue.duration_ms
+        is_cross_speaker = bool(
+            speakers is not None
+            and i + 1 < len(cues)
+            and i + 1 < len(speakers)
+            and speakers[i + 1] != speakers[i]
+        )
         if i + 1 < len(cues):
             slack = cues[i + 1].start_ms - cue.end_ms - min_gap_ms
-            if slack > 0:
-                base += min(max_borrow_ms, slack)
-        windows.append(max(250, base))
+            extra = min(max_borrow_ms, slack) if slack > 0 else 0
+            if is_cross_speaker:
+                window = max(min_cross_speaker_window_ms, base + max(extra, cross_speaker_overlap_ms))
+            else:
+                window = max(250, base + extra)
+        else:
+            window = max(250, base)
+        windows.append(window)
     return windows

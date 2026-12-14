@@ -59,6 +59,23 @@ class TestSrtUtils(unittest.TestCase):
         # Cue 3 is last -> 950ms
         self.assertEqual(windows[2], 950)
 
+        # When different speakers talk back-to-back, allow natural overlap and 900ms floor
+        short_conv = parse_subtitles(
+            "1\n00:00:01,000 --> 00:00:01,550\nសួស្តី\n\n"
+            "2\n00:00:01,550 --> 00:00:02,200\nចាស\n\n"
+            "3\n00:00:02,200 --> 00:00:03,000\nបាទ\n"
+        )
+        conv_wins = compute_cue_windows(short_conv, speakers=["Male", "Female", "Female"])
+        self.assertGreaterEqual(conv_wins[0], 1000)
+        self.assertEqual(conv_wins[1], 650)
+
+        from srt_utils import split_dual_speaker_cues_with_pairs
+
+        mixed_turn = parse_subtitles("1\n00:00:01,000 --> 00:00:03,000\nតើអ្នកទៅទេ? - ចាស ទៅ។\n")
+        parts, reply_idxs = split_dual_speaker_cues_with_pairs(mixed_turn)
+        self.assertEqual([p.text for p in parts], ["តើអ្នកទៅទេ?", "ចាស ទៅ។"])
+        self.assertEqual(reply_idxs, {1})
+
     def test_split_dual_speaker_and_merge_same_speaker(self) -> None:
         cues = parse_subtitles(
             "1\n00:00:01,000 --> 00:00:03,000\n-អត់ទេ -ម៉េចអញ្ចឹង?\n\n"

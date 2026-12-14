@@ -37,6 +37,10 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 - **Free Colab Session ~80-Minute Ceiling (Solved via Sharding — `ae2ea53`, `3881791`):**
   - Observed failure: full `1,665`-cue *Project Hail Mary* run (`3728724a5208`) dropped with `RuntimeError: Connection was lost` at cue `805 / 1665` (`~82m` on T4), wiping Colab `/content` cue WAVs.
   - Permanent solution: `plan_dub_shards()` auto-splits jobs `> 600` cues into balanced shards (`~500 cues/shard`, ~25–30 min each) at silent inter-cue midpoints, rotates starting pool accounts (`start_offset`), caches full audio + each completed `shard_*.mka` on VPS for crash-safe retries, and stitches cleanly via `concat_audio_segments`.
+  - `download_file_chunked()` wraps `exec` size probes with `--timeout 60` (`90s` host timeout) and falls back to direct `colab download` (`240s` timeout) if a kernel WebSocket stalls after TTS finishes (`120a2fa`).
+- **Dual-Speaker Overlap & Fast Replies (`srt_utils.py`, `llm_cast_tagger.py`, `dub_worker.py`):**
+  - `split_dual_speaker_cues_with_pairs()` tags `- Turn A / - Turn B` (and `Question? - Reply`) reply lines with `[dual-turn reply]` for LLM alternation.
+  - `compute_cue_windows(..., speakers=...)` allows natural `450ms` overlap (`900ms` min window floor) across *different* speakers with `max_tempo=1.52`, preventing short replies (`<900ms`) from being truncated mid-syllable while keeping same-speaker lines strictly non-overlapping.
 - **Stream Codec vs Container (`MP4` vs `MKV`):**
   - Pick **H.264** streams when outputting `.mp4` so FFmpeg uses instant `-c:v copy`.
   - If picking **HEVC (`h265`)** streams, select **`MKV`** output; otherwise `.mp4` forces hours of CPU `libx264` re-encoding on the VPS (observed ~7 min for a `300s` HEVC test slice of *Steps*).
@@ -67,3 +71,4 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 | `68434eb611d5` | *Wildwood* | `tt2056785` | `1661/1661` | `mkv` | `COMPLETED` (`ZVnDLeRv`), registered in `autodub.db` |
 | `014500072a84` | *Mr. Peabody & Sherman* | `tt0864835` | `1311/1311` | `mp4` | `COMPLETED` (`Bvi6DNoo`), `steps=8`, full run `230.7m` wall (`121.3m` T4 TTS) |
 | `7efd8e4ae2d8` | *Steps* (`300s` slice) | `tt14413964` | `79/79` | `mp4` | `COMPLETED` (`Afb24VVG`), tested AutoSub Option 2 auto-chain (`1,488` full cues) + `female_child #2` |
+| `3728724a5208` | *Project Hail Mary* | `tt12042730` | `1665/1665` | `mkv` | `COMPLETED` (`3VzsmLK4`), first full 4-shard Colab run (`steps=6`, `bed_volume=1.4`, TMDB cast + song bed) |

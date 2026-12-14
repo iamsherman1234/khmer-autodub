@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Callable
 
 from env_utils import read_env_value
-from srt_utils import SubtitleCue, merge_speaker_cues, split_dual_speaker_cues
+from srt_utils import (
+    SubtitleCue,
+    merge_speaker_cues,
+    split_dual_speaker_cues,
+    split_dual_speaker_cues_with_pairs,
+)
 
 DEFAULT_AUTOSUB_ENV = Path("/home/ubuntu/apps/video/khmer-autosub-addon/.env")
 DEFAULT_AUTODUB_ENV = Path(__file__).resolve().parents[1] / ".env"
@@ -185,7 +190,7 @@ _SYSTEM_PROMPT = (
     f"Allowed voice archetypes: {', '.join(VALID_ARCHETYPES)}.\n"
     "Rules:\n"
     "- Keep speaker names consistent across all batches (e.g., Commander, Soldier_1, Soldier_2, Dad, Mom, Daughter, Grandma).\n"
-    "- Rapid Q&A or battle exchanges MUST alternate speakers accurately.\n"
+    "- Rapid Q&A, interruptions, or cues marked `[dual-turn reply]` MUST switch speakers cleanly to the replying character unless context clearly proves the same person spoke twice.\n"
     "- Differentiate multiple same-gender characters with distinct archetypes "
     "(e.g., male_commander vs male_gruff vs male_brisk vs male_adult vs male_elder vs male_boy; "
     "female_warrior vs female_warm vs female_soft vs female_young vs female_mature vs female_child).\n"
@@ -401,7 +406,7 @@ def tag_cues_with_llm(
     metadata_cast: list[dict] | None = None,
 ) -> tuple[list[SubtitleCue], list[str], dict[str, str], list[str]]:
     """Split dual turns, tag speakers + delivery via LLM with checkpoints, and merge clauses."""
-    split_cues = split_dual_speaker_cues(cues)
+    split_cues, dual_reply_indices = split_dual_speaker_cues_with_pairs(cues)
     if not split_cues:
         return [], [], {}, []
     meta_summary, cast_gender_hints = build_metadata_cast_context(metadata_cast)
@@ -495,7 +500,8 @@ def tag_cues_with_llm(
         lines.append("Cues to tag (output JSON for these ids):")
         for i in range(lo, hi):
             c = split_cues[i]
-            lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s] {c.text}")
+            turn_tag = " [dual-turn reply]" if i in dual_reply_indices else ""
+            lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s]{turn_tag} {c.text}")
 
         try:
             raw = call_chat_completion(

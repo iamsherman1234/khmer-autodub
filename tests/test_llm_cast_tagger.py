@@ -311,6 +311,33 @@ class TestLlmCastTagger(unittest.TestCase):
         self.assertTrue(spk_map["Grace"].startswith("male_"))
         self.assertTrue(spk_map["Stratt"].startswith("female_"))
 
+    def test_dual_turn_cues_mark_reply_for_speaker_switch(self) -> None:
+        cues = parse_subtitles("1\n00:00:01,000 --> 00:00:03,000\n- សួស្តី។\n- សួស្តីលោក!\n")
+        fake_resp = json.dumps(
+            [
+                {"id": 1, "speaker": "Grace", "voice": "male_adult", "delivery": "normal"},
+                {"id": 2, "speaker": "Eva_Stratt", "voice": "female_warrior", "delivery": "normal"},
+            ]
+        )
+        prompts = []
+
+        def _cap(_b, _k, _m, messages, **_kw):
+            prompts.append(messages[1]["content"])
+            return fake_resp
+
+        with patch("llm_cast_tagger.call_chat_completion", side_effect=_cap):
+            merged, spks, _smap, _deliv = tag_cues_with_llm(
+                cues,
+                base_url="http://127.0.0.1:4041/v1",
+                api_key="test",
+                model="gemini-3.1-flash-lite-preview",
+                batch_delay_s=0.0,
+            )
+
+        self.assertIn("[dual-turn reply]", prompts[0])
+        self.assertEqual(spks, ["Grace", "Eva_Stratt"])
+        self.assertEqual(len(merged), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -93,7 +93,7 @@ def fit_audio_to_window(
     wav_out: Path,
     window_ms: int,
     sr: int,
-    max_tempo: float = 1.4,
+    max_tempo: float = 1.52,
 ) -> None:
     """Speed up mildly if over cue window, then soft-fade/cap to window_ms."""
     import numpy as np
@@ -675,6 +675,7 @@ def main() -> None:
         cue_speakers = cast_plan["speakers"]
         cue_deliveries = cast_plan.get("deliveries") or ["normal"] * len(cues)
         spk_to_arch = cast_plan["speaker_to_archetype"]
+        windows = compute_cue_windows(cues, speakers=cue_speakers)
         log(f"[cast] Loaded LLM cast plan ({len(spk_to_arch)} speakers): {spk_to_arch}")
     elif args.cast_diarize and vocals_wav is not None:
         cues_json = work_dir / "cues_for_diarize.json"
@@ -702,7 +703,7 @@ def main() -> None:
         spk_to_arch = diarized["speaker_to_archetype"]
         log(f"[diarize] Speaker map: {spk_to_arch}")
         cues, cue_speakers, cue_deliveries = merge_speaker_cues(cues, cue_speakers)
-        windows = compute_cue_windows(cues)
+        windows = compute_cue_windows(cues, speakers=cue_speakers)
         log(f"[srt] After same-speaker clause merging: {len(cues)} cues")
     elif args.auto_clone and vocals_wav is not None:
         cue_refs = build_cue_references(vocals_wav, cues, work_dir / "refs")
