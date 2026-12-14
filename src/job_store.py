@@ -50,6 +50,11 @@ class JobStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(dub_jobs)")}
+            if "voice_profile" not in cols:
+                conn.execute(
+                    "ALTER TABLE dub_jobs ADD COLUMN voice_profile TEXT NOT NULL DEFAULT 'auto'"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
@@ -81,11 +86,15 @@ class JobStore:
         bed_volume: float = 1.30,
         max_seconds: float | None = None,
         output_format: str = "mp4",
+        cast_map: dict[str, str] | None = None,
+        voice_profile: str = "auto",
     ) -> dict[str, Any]:
         if mode not in {"llm-cast", "cast-diarize", "auto-clone"}:
             raise ValueError(f"Unsupported dubbing mode: {mode}")
         if output_format not in {"mp4", "mkv", "mka"}:
             raise ValueError(f"Unsupported output_format: {output_format}")
+        if voice_profile not in {"auto", "animation", "human"}:
+            raise ValueError(f"Unsupported voice_profile: {voice_profile}")
 
         now = int(time.time())
         job_id = uuid.uuid4().hex[:12]
@@ -94,9 +103,9 @@ class JobStore:
                 """
                 INSERT INTO dub_jobs (
                     id, title, media_id, autosub_key, video_url, mode, steps,
-                    separate, bed_volume, max_seconds, output_format, state,
+                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, state,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
                 """,
                 (
                     job_id,
@@ -110,6 +119,8 @@ class JobStore:
                     float(bed_volume),
                     float(max_seconds) if max_seconds is not None else None,
                     output_format,
+                    json.dumps(cast_map or {}, ensure_ascii=False),
+                    voice_profile,
                     now,
                     now,
                 ),
@@ -151,6 +162,7 @@ class JobStore:
     def update(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
         allowed = {
             "state",
+            "autosub_key",
             "progress_cues",
             "total_cues",
             "log_tail",
@@ -180,7 +192,7 @@ class JobStore:
         with self._connect() as conn:
             conn.execute(
                 "UPDATE dub_jobs SET state = 'CANCELLED', updated_at = ? "
-                "WHERE id = ? AND state IN ('QUEUED', 'TAGGING', 'DUBBING', 'MUXING', 'UPLOADING')",
+                "WHERE id = ? AND state IN ('QUEUED', 'TRANSLATING_SUB', 'TAGGING', 'DUBBING', 'MUXING', 'UPLOADING')",
                 (int(time.time()), job_id),
             )
         return self.get(job_id)

@@ -1,0 +1,103 @@
+{
+  "sr": 48000,
+  "voices": [
+    {
+      "archetype": "male_commander",
+      "file": "cast_male_commander__normal.wav",
+      "f0_hz": 121.2,
+      "start_s": 0.0,
+      "end_s": 7.29
+    },
+    {
+      "archetype": "male_gruff",
+      "file": "cast_male_gruff__normal.wav",
+      "f0_hz": 138.9,
+      "start_s": 7.29,
+      "end_s": 13.35
+    },
+    {
+      "archetype": "male_deep",
+      "file": "cast_male_deep__normal.wav",
+      "f0_hz": 103.4,
+      "start_s": 13.35,
+      "end_s": 19.82
+    },
+    {
+      "archetype": "male_adult",
+      "file": "cast_male_adult__normal.wav",
+      "f0_hz": 120.0,
+      "start_s": 19.82,
+      "end_s": 25.27
+    },
+    {
+      "archetype": "male_brisk",
+      "file": "cast_male_brisk__normal.wav",
+      "f0_hz": 149.8,
+      "start_s": 25.27,
+      "end_s": 31.12
+    },
+    {
+      "archetype": "male_young",
+      "file": "cast_male_young__normal.wav",
+      "f0_hz": 186.8,
+      "start_s": 31.12,
+      "end_s": 36.94
+    },
+    {
+      "archetype": "male_elder",
+      "file": "cast_male_elder__normal.wav",
+      "f0_hz": 151.9,
+      "start_s": 36.94,
+      "end_s": 45.28
+    },
+    {
+      "archetype": "male_boy",
+      "file": "cast_male_boy__normal.wav",
+      "f0_hz": 292.7,
+      "start_s": 45.28,
+      "end_s": 51.09
+    },
+    {
+      "archetype": "female_warrior",
+      "file": "cast_female_warrior__normal.wav",
+      "f0_hz": 325.4,
+      "start_s": 51.09,
+      "end_s": 57.09
+    },
+    {
+      "archetype": "female_warm",
+      "file": "cast_female_warm__normal.wav",
+      "f0_hz": 194.3,
+      "start_s": 57.09,
+      "end_s": 62.95
+    },
+    {
+      "archetype": "female_soft",
+      "file": "cast_female_soft__normal.wav",
+      "f0_hz": 313.7,
+      "start_s": 62.95,
+      "end_s": 67.74
+    },
+    {
+      "archetype": "female_young",
+      "file": "cast_female_young__normal.wav",
+      "f0_hz": 309.7,
+      "start_s": 67.74,
+      "end_s": 74.27
+    },
+    {
+      "archetype": "female_mature",
+      "file": "cast_female_mature__normal.wav",
+      "f0_hz": 277.5,
+      "start_s": 74.27,
+      "end_s": 80.27
+    },
+    {
+      "archetype": "female_child",
+      "file": "cast_female_child__normal.wav",
+      "f0_hz": 262.3,
+      "start_s": 80.27,
+      "end_s": 84.45
+    }
+  ]
+}

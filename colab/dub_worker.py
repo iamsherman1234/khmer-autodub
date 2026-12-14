@@ -18,7 +18,12 @@ if str(WORK_DIR) not in sys.path:
 
 from dataclasses import asdict
 import json
-from diarizer import build_khmer_cast_bank
+from diarizer import (
+    build_khmer_cast_bank,
+    estimate_voice_f0,
+    is_cue_f0_out_of_gender,
+    select_better_take,
+)
 from khmer_text import is_music_lyric_cue, normalize_khmer_for_tts
 from media_utils import probe_video_codec, run_cmd, select_audio_map
 from srt_utils import (
@@ -506,7 +511,8 @@ def main() -> None:
             spoken = normalize_khmer_for_tts(cue.text)
             if not spoken:
                 continue
-            if (cast_plan or args.cast_diarize) and cast_bank and idx < len(cue_speakers):
+            using_cast = bool((cast_plan or args.cast_diarize) and cast_bank and idx < len(cue_speakers))
+            if using_cast:
                 arch = spk_to_arch[cue_speakers[idx]]
                 deliv = cue_deliveries[idx] if idx < len(cue_deliveries) else "normal"
                 p_wav, p_text = cast_bank.get((arch, deliv)) or cast_bank[(arch, "normal")]
@@ -518,6 +524,7 @@ def main() -> None:
                     "inference_timesteps": args.steps,
                 }
             else:
+                arch = ""
                 ref_wav = args.reference_wav or cue_refs.get(cue.index)
                 prompt = f"({args.style}) {spoken}" if args.style and not ref_wav else spoken
                 gen_kwargs = {
@@ -530,6 +537,21 @@ def main() -> None:
 
             wav = np.asarray(model.generate(**gen_kwargs), dtype=np.float32).squeeze()
             wav = trim_silence(wav, sr)
+            if using_cast and arch and len(wav) >= int(sr * 0.4):
+                cue_f0 = estimate_voice_f0(wav, sr)
+                if is_cue_f0_out_of_gender(arch, cue_f0):
+                    retry_kwargs = dict(gen_kwargs)
+                    retry_kwargs["cfg_value"] = min(3.0, float(args.cfg) + 0.4)
+                    retry_wav = trim_silence(
+                        np.asarray(model.generate(**retry_kwargs), dtype=np.float32).squeeze(),
+                        sr,
+                    )
+                    retry_f0 = estimate_voice_f0(retry_wav, sr)
+                    wav, chosen_f0 = select_better_take(arch, wav, cue_f0, retry_wav, retry_f0)
+                    log(
+                        f"[tts] Cue #{cue.index} ({arch}) F0={cue_f0:.0f} Hz drifted; "
+                        f"retried -> {f'{chosen_f0:.0f} Hz' if chosen_f0 else 'unvoiced'}"
+                    )
             sf.write(raw_path, wav, sr)
             fit_audio_to_window(raw_path, fit_path, window_ms=window_ms, sr=sr)
 

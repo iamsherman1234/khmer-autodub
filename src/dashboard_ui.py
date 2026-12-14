@@ -36,7 +36,7 @@ DASHBOARD_HTML = """<!doctype html>
   .job { padding:14px; border-radius:10px; background:#0d131d; border:1px solid var(--border); }
   .job-top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
   .badge { font-size:11px; font-weight:700; padding:3px 8px; border-radius:6px; text-transform:uppercase; }
-  .QUEUED,.TAGGING { background:#1e293b; color:#93c5fd; }
+  .QUEUED,.TRANSLATING_SUB,.TAGGING { background:#1e293b; color:#93c5fd; }
   .DUBBING,.MUXING,.UPLOADING { background:#3b2b0c; color:var(--warn); }
   .COMPLETED { background:#0d331d; color:var(--ok); }
   .FAILED,.CANCELLED { background:#3b141a; color:var(--err); }
@@ -118,8 +118,8 @@ DASHBOARD_HTML = """<!doctype html>
             <input id="media_id" placeholder="tt0864835" />
           </div>
           <div>
-            <label>AutoSub Cache Key</label>
-            <input id="autosub_key" required placeholder="Select above or auto-matched" />
+            <label>AutoSub Cache Key (optional if IMDb ID is set)</label>
+            <input id="autosub_key" placeholder="Leave blank to auto-translate via AutoSub" />
           </div>
         </div>
         <label>Direct Video URL (Auto-filled from Addon Stream or paste URL)</label>
@@ -142,6 +142,12 @@ DASHBOARD_HTML = """<!doctype html>
             </select>
           </div>
         </div>
+        <label>Voice Bank Profile (Animation vs Human)</label>
+        <select id="voice_profile">
+          <option value="auto" selected>Auto (Detect Animation vs Live-Action)</option>
+          <option value="animation">Animation Voices (Cloned from 834398 &amp; 838489)</option>
+          <option value="human">Human Movie Voices (Cloned from 837604 &amp; 849038)</option>
+        </select>
         <div class="row">
           <div>
             <label>Diffusion Steps (6 fast, 8 quality)</label>
@@ -157,10 +163,12 @@ DASHBOARD_HTML = """<!doctype html>
             <label>Test Slice (seconds, blank = full movie)</label>
             <input id="max_seconds" type="number" placeholder="e.g. 180 for 3-min test" />
           </div>
-          <div style="display:flex; align-items:flex-end;">
-            <button type="submit" style="width:100%;">Queue Colab T4 Dub</button>
+          <div style="display:flex; align-items:flex-end; gap:8px;">
+            <button type="button" class="sec" onclick="previewCast()" style="flex:1;">Preview Cast</button>
+            <button type="submit" style="flex:1.4;">Queue Colab T4 Dub</button>
           </div>
         </div>
+        <div id="castPreviewBox" class="list" style="max-height:200px; display:none; margin-top:10px;"></div>
       </form>
       <div id="formMsg" class="meta" style="margin-top:8px;"></div>
     </section>
@@ -172,6 +180,15 @@ DASHBOARD_HTML = """<!doctype html>
       <button class="sec" onclick="loadJobs()">Refresh</button>
     </div>
     <div class="jobs" id="jobsList"></div>
+  </section>
+
+  <section class="card" style="margin-top:16px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <h2 style="margin:0;">4. Studio Voice Bank Audition &amp; Selector</h2>
+      <button class="sec" onclick="loadVoiceBank()">Refresh Voices</button>
+    </div>
+    <div id="voiceBankMsg" class="meta" style="margin-bottom:8px;">Click play on any individual voice or choose between candidates below.</div>
+    <div class="jobs" id="voiceBankList"></div>
   </section>
 </div>
 
@@ -287,11 +304,14 @@ async function loadStreams(mediaId, mediaType = 'movie') {
     const tags = [
       s.source,
       s.size_gb != null ? (s.size_gb + ' GB') : null,
-      s.is_h264 ? 'H264' : null,
+      s.resolution_p ? (s.resolution_p + 'p') : null,
+      s.is_h264 ? 'H264' : (s.is_hevc ? 'HEVC' : null),
       s.is_mp4 ? 'MP4' : (s.is_hls ? 'HLS' : 'MKV'),
     ].filter(Boolean).join(' · ');
     const badgeCls = s.oversized ? 'warn' : (s.is_mp4 && !s.is_hls ? 'ok' : '');
-    const note = s.oversized ? 'Over 9.8GB cap (will transcode)' : (s.is_mp4 && !s.is_hls ? 'Recommended fast MP4' : '');
+    const note = s.oversized
+      ? 'Over 9.8GB cap (will transcode)'
+      : (s.is_hevc ? 'HEVC (use MKV to skip CPU encode)' : (s.is_mp4 && !s.is_hls ? 'Fast MP4' : ''));
     return `
       <div class="item">
         <div style="min-width:0; flex:1;">
@@ -322,7 +342,11 @@ async function loadAutosub(autoSelect = false, fallbackTitle = '') {
   }
   const box = document.getElementById('autosubList');
   if (!Array.isArray(data) || !data.length) {
-    box.innerHTML = '<div class="meta">No cached subtitles found for "' + esc(q || fallbackTitle) + '".</div>';
+    if (autoSelect) {
+      document.getElementById('autosub_key').value = '';
+      document.getElementById('formMsg').textContent = 'No cached Khmer sub yet — queuing with IMDb ID will auto-translate it first.';
+    }
+    box.innerHTML = '<div class="meta">No cached subtitles found for "' + esc(q || fallbackTitle) + '". You can still queue with an IMDb ID to auto-translate first.</div>';
     return;
   }
   if (autoSelect && data[0] && data[0].cache_key) {
@@ -344,8 +368,126 @@ function pickTrack(title, mediaId, key) {
   document.getElementById('title').value = title;
   document.getElementById('media_id').value = mediaId;
   document.getElementById('autosub_key').value = key;
+  castOverrides = {};
+  document.getElementById('castPreviewBox').style.display = 'none';
   if (mediaId) {
     loadStreams(mediaId, document.getElementById('mediaType').value);
+  }
+}
+
+let castOverrides = {};
+
+let castPollSeq = 0;
+let castPreviewAudio = null;
+let castPreviewBtn = null;
+
+function stopCastAudio() {
+  if (castPreviewAudio) {
+    castPreviewAudio.pause();
+    castPreviewAudio = null;
+  }
+  if (castPreviewBtn) {
+    castPreviewBtn.textContent = '▶';
+    castPreviewBtn = null;
+  }
+}
+
+function onCastSelect(sel) {
+  const spk = sel.dataset.speaker || '';
+  if (spk) castOverrides[spk] = sel.value;
+  if (castPreviewBtn && castPreviewBtn.dataset.speaker === spk) stopCastAudio();
+}
+
+function toggleCastVoice(btn) {
+  const samePlaying = castPreviewBtn === btn && castPreviewAudio && !castPreviewAudio.paused;
+  stopCastAudio();
+  if (samePlaying) return;
+  const spk = btn.dataset.speaker || '';
+  const arch = castOverrides[spk] || 'female_warm';
+  const audio = new Audio('/api/voice-bank/file/cast_' + encodeURIComponent(arch) + '__normal.wav?v=' + Date.now());
+  castPreviewAudio = audio;
+  castPreviewBtn = btn;
+  btn.textContent = '⏹';
+  audio.onended = () => { if (castPreviewBtn === btn) stopCastAudio(); };
+  audio.onerror = () => {
+    if (castPreviewBtn === btn) stopCastAudio();
+    document.getElementById('formMsg').textContent = 'Could not load voice sample for ' + arch;
+  };
+  audio.play().catch(() => { if (castPreviewBtn === btn) stopCastAudio(); });
+}
+
+async function previewCast() {
+  const seq = ++castPollSeq;
+  const msg = document.getElementById('formMsg');
+  const box = document.getElementById('castPreviewBox');
+  const maxSecVal = document.getElementById('max_seconds').value.trim();
+  msg.textContent = 'Loading / tagging cast preview...';
+  const payload = {
+    title: document.getElementById('title').value.trim(),
+    media_id: document.getElementById('media_id').value.trim(),
+    autosub_key: document.getElementById('autosub_key').value.trim(),
+    max_seconds: maxSecVal ? Number(maxSecVal) : null
+  };
+  try {
+    while (seq === castPollSeq) {
+      const res = await fetch('/api/cast/preview', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+      });
+      const raw = await res.text();
+      let data = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch (_e) {
+        throw new Error('Server returned HTTP ' + res.status);
+      }
+      if (seq !== castPollSeq) return;
+      if (!res.ok) {
+        msg.textContent = data.error || ('Cast preview unavailable (HTTP ' + res.status + ')');
+        box.style.display = 'none';
+        return;
+      }
+      if (data.autosub_key && !document.getElementById('autosub_key').value.trim()) {
+        document.getElementById('autosub_key').value = data.autosub_key;
+        payload.autosub_key = data.autosub_key;
+      }
+      if (res.status === 202 || data.status === 'running') {
+        const done = data.done_cues || 0;
+        const tot = data.total_cues || 0;
+        const pct = tot > 0 ? Math.round((done / tot) * 100) : 0;
+        const spks = (data.speakers || []).slice(0, 6).join(', ');
+        msg.textContent = tot > 0
+          ? `Tagging cast preview... ${done}/${tot} cues (${pct}%)${spks ? ' — ' + spks : ''}`
+          : 'Tagging cast preview with LLM...';
+        await new Promise(r => setTimeout(r, 2500));
+        continue;
+      }
+      const castMap = data.cast_map || {};
+      const counts = data.counts || {};
+      const archs = data.archetypes || [];
+      castOverrides = Object.assign({}, castMap);
+      const entries = Object.entries(castMap).sort((a, b) => (counts[b[0]] || 0) - (counts[a[0]] || 0));
+      stopCastAudio();
+      box.style.display = 'flex';
+      box.innerHTML = entries.map(([spk, arch]) => `
+        <div class="item">
+          <div><strong>${esc(spk)}</strong> <span class="meta">(${counts[spk] || 0} cues)</span></div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select data-speaker="${esc(spk)}" style="width:auto; min-width:170px;" onchange="onCastSelect(this)">
+              ${archs.map(a => `<option value="${esc(a)}" ${a === arch ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+            </select>
+            <button type="button" class="sec" data-speaker="${esc(spk)}" style="padding:7px 10px; min-width:36px;" title="Play selected voice" onclick="toggleCastVoice(this)">▶</button>
+          </div>
+        </div>
+      `).join('');
+      msg.textContent = 'Cast preview ready (' + entries.length + ' characters, ' + (data.total_cues || 0) + ' cues).';
+      return;
+    }
+  } catch (err) {
+    if (seq === castPollSeq) {
+      msg.textContent = 'Cast preview error: ' + (err && err.message ? err.message : err);
+    }
   }
 }
 
@@ -353,17 +495,25 @@ async function submitJob(ev) {
   ev.preventDefault();
   const msg = document.getElementById('formMsg');
   const maxSecVal = document.getElementById('max_seconds').value.trim();
+  const mType = document.getElementById('mediaType').value;
+  let mediaId = document.getElementById('media_id').value.trim();
+  if (mType === 'series' && mediaId && !mediaId.includes(':')) {
+    const ep = (document.getElementById('seasonEp').value || '1:1').trim();
+    if (ep) mediaId = mediaId + ':' + ep;
+  }
   const payload = {
     title: document.getElementById('title').value.trim(),
-    media_id: document.getElementById('media_id').value.trim(),
+    media_id: mediaId,
     autosub_key: document.getElementById('autosub_key').value.trim(),
     video_url: document.getElementById('video_url').value.trim(),
     mode: document.getElementById('mode').value,
     output_format: document.getElementById('output_format').value,
+    voice_profile: document.getElementById('voice_profile').value,
     steps: Number(document.getElementById('steps').value || 8),
     bed_volume: Number(document.getElementById('bed_volume').value || 1.3),
     separate: true,
-    max_seconds: maxSecVal ? Number(maxSecVal) : null
+    max_seconds: maxSecVal ? Number(maxSecVal) : null,
+    cast_overrides: Object.keys(castOverrides).length ? castOverrides : null
   };
   const res = await fetch('/api/jobs', {
     method: 'POST',
@@ -426,7 +576,7 @@ async function loadJobs() {
         <div class="actions">
           ${j.pixeldrain_url ? `<a class="pill" target="_blank" href="${esc(j.pixeldrain_url)}">Watch on Pixeldrain</a>` : ''}
           ${j.pixeldrain_direct ? `<a class="pill" target="_blank" href="${esc(j.pixeldrain_direct)}">Direct Stream URL</a>` : ''}
-          ${['QUEUED','TAGGING','DUBBING','MUXING','UPLOADING'].includes(j.state) ? `<button class="danger" onclick="jobAction('${esc(j.id)}','cancel')">Cancel</button>` : ''}
+          ${['QUEUED','TRANSLATING_SUB','TAGGING','DUBBING','MUXING','UPLOADING'].includes(j.state) ? `<button class="danger" onclick="jobAction('${esc(j.id)}','cancel')">Cancel</button>` : ''}
           ${['FAILED','CANCELLED'].includes(j.state) ? `<button class="sec" onclick="jobAction('${esc(j.id)}','retry')">Retry</button>` : ''}
         </div>
         ${j.log_tail ? `<details data-job-id="${esc(j.id)}" ${isOpen ? 'open' : ''} ontoggle="if(this.open)openLogs.add('${esc(j.id)}');else openLogs.delete('${esc(j.id)}');" style="margin-top:8px;"><summary class="meta" style="cursor:pointer;">Logs</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
@@ -445,10 +595,62 @@ async function loadJobs() {
   }
 }
 
+async function loadVoiceBank() {
+  const res = await fetch('/api/voice-bank');
+  const data = await res.json();
+  const box = document.getElementById('voiceBankList');
+  const voices = data.voices || [];
+  if (!voices.length) {
+    box.innerHTML = '<div class="meta">No voice bank files found yet.</div>';
+    return;
+  }
+  const ts = Date.now();
+  box.innerHTML = voices.map(v => {
+    const f0 = v.f0_hz != null ? ` · ${v.f0_hz} Hz` : '';
+    const candRows = (v.candidates || []).map(c => `
+      <div class="item" style="margin-top:6px;">
+        <div style="min-width:140px;">
+          <strong>${esc(c.label)}</strong>
+          ${c.f0_hz != null ? `<span class="meta">(${c.f0_hz} Hz)</span>` : ''}
+          ${c.pixeldrain_url ? `<div class="meta"><a target="_blank" href="${esc(c.pixeldrain_url)}">Pixeldrain</a></div>` : ''}
+        </div>
+        <audio controls preload="none" src="${esc(c.url)}?v=${ts}" style="height:32px; flex:1;"></audio>
+        <button class="sec" onclick='selectVoice(${JSON.stringify(v.archetype)}, ${JSON.stringify(c.name)})'>Use This</button>
+      </div>
+    `).join('');
+    return `
+      <div class="job">
+        <div class="job-top" style="gap:12px;">
+          <div style="min-width:170px;">
+            <strong>${esc(v.archetype)}</strong><span class="meta">${esc(f0)}</span>
+          </div>
+          ${v.active_url ? `<audio controls preload="none" src="${esc(v.active_url)}?v=${ts}" style="height:34px; flex:1;"></audio>` : '<span class="meta">Not generated</span>'}
+        </div>
+        ${candRows ? `<div style="margin-top:8px; padding-left:12px; border-left:2px solid var(--border);"><div class="meta">Candidates for ${esc(v.archetype)}:</div>${candRows}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
+async function selectVoice(archetype, candidate) {
+  const msg = document.getElementById('voiceBankMsg');
+  const res = await fetch('/api/voice-bank/select', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({archetype, candidate})
+  });
+  const data = await res.json();
+  msg.textContent = res.ok
+    ? `Active voice for ${archetype} updated to ${candidate}.`
+    : ('Error: ' + (data.error || res.status));
+  loadVoiceBank();
+}
+
 loadAddons();
 loadCatalog(true);
 loadAutosub();
 loadJobs();
+loadVoiceBank();
 setInterval(loadJobs, 5000);
 </script>
 </body>

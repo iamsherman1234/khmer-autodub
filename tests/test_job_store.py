@@ -1,13 +1,16 @@
 """Unit tests for SQLite JobStore."""
 
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from job_store import JobStore
+from vps_run_colab import resolve_voice_profile
 
 
 class TestJobStore(unittest.TestCase):
@@ -55,6 +58,36 @@ class TestJobStore(unittest.TestCase):
             retried = store.retry(job["id"])
             assert retried is not None
             self.assertEqual(retried["state"], "QUEUED")
+
+    def test_voice_profile_persist_and_auto_resolve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JobStore(Path(tmp) / "vp.db")
+            j = store.enqueue(
+                title="Action Movie",
+                autosub_key="k3",
+                video_url="https://x/y.mp4",
+                voice_profile="human",
+            )
+            self.assertEqual(j["voice_profile"], "human")
+
+        class _Resp:
+            def __init__(self, body: dict) -> None:
+                self._b = json.dumps(body).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return self._b
+
+        with patch("urllib.request.urlopen", return_value=_Resp({"meta": {"genres": ["Animation", "Comedy"]}})):
+            self.assertEqual(resolve_voice_profile("auto", media_id="tt0864835"), "animation")
+        with patch("urllib.request.urlopen", return_value=_Resp({"meta": {"genres": ["Action", "Thriller"]}})):
+            self.assertEqual(resolve_voice_profile("auto", media_id="tt1111111"), "human")
+        self.assertEqual(resolve_voice_profile("animation", media_id="tt1111111"), "animation")
 
 
 if __name__ == "__main__":

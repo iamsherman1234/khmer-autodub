@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -11,6 +14,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from autosub_client import AutosubClient
 from job_store import JobStore
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -30,9 +34,15 @@ def _safe_slug(text: str) -> str:
 class DubQueueWorker:
     """Single-worker queue processor running Colab T4 dub jobs sequentially."""
 
-    def __init__(self, store: JobStore, poll_interval: float = 2.0) -> None:
+    def __init__(
+        self,
+        store: JobStore,
+        poll_interval: float = 2.0,
+        autosub: AutosubClient | None = None,
+    ) -> None:
         self.store = store
         self.poll_interval = poll_interval
+        self.autosub = autosub
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._active_proc: subprocess.Popen[str] | None = None
@@ -46,18 +56,26 @@ class DubQueueWorker:
         self._thread = threading.Thread(target=self._loop, daemon=True, name="dub-queue-worker")
         self._thread.start()
 
+    def _terminate_active_proc(self) -> None:
+        proc = self._active_proc
+        if not proc or proc.poll() is not None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            proc.terminate()
+
     def stop(self) -> None:
         self._stop_event.set()
         with self._lock:
-            if self._active_proc and self._active_proc.poll() is None:
-                self._active_proc.terminate()
+            self._terminate_active_proc()
         if self._thread:
             self._thread.join(timeout=5.0)
 
     def cancel_if_active(self, job_id: str) -> None:
         with self._lock:
-            if self._active_job_id == job_id and self._active_proc and self._active_proc.poll() is None:
-                self._active_proc.terminate()
+            if self._active_job_id == job_id:
+                self._terminate_active_proc()
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
@@ -73,52 +91,93 @@ class DubQueueWorker:
         out_name = f"{_safe_slug(job['title'])}_{job_id}.{job['output_format']}"
         out_path = BUILD_DIR / out_name
         session_name = f"autodub_{job_id[:8]}"
-
-        cmd = [
-            sys.executable,
-            "-u",
-            str(RUNNER_PATH),
-            "--video",
-            job["video_url"],
-            "--autosub-key",
-            job["autosub_key"],
-            "--output",
-            str(out_path),
-            "--session",
-            session_name,
-            "--steps",
-            str(job["steps"]),
-            "--bed-volume",
-            str(job["bed_volume"]),
-            "--upload-pixeldrain",
-        ]
-        if job["separate"]:
-            cmd.append("--separate")
-        if job["mode"] == "llm-cast":
-            cmd.append("--llm-cast")
-        elif job["mode"] == "cast-diarize":
-            cmd.append("--cast-diarize")
-        else:
-            cmd.append("--auto-clone")
-        if job.get("max_seconds") is not None:
-            cmd.extend(["--max-seconds", str(job["max_seconds"])])
-
         tail: deque[str] = deque(maxlen=40)
         pixeldrain_id = ""
         pixeldrain_url = ""
 
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
         with self._lock:
-            self._active_proc = proc
             self._active_job_id = job_id
 
         try:
+            autosub_key = str(job.get("autosub_key") or "").strip()
+            if not autosub_key:
+                media_id = str(job.get("media_id") or "").strip()
+                media_type = "series" if re.match(r"^[^:]+:\d+:\d+$", media_id) else "movie"
+                client = self.autosub or AutosubClient()
+
+                def _on_sub_progress(line: str) -> None:
+                    tail.append(line)
+                    self.store.update(job_id, state="TRANSLATING_SUB", log_tail="\n".join(tail))
+
+                def _is_cancelled() -> bool:
+                    latest = self.store.get(job_id)
+                    return self._stop_event.is_set() or bool(latest and latest["state"] == "CANCELLED")
+
+                self.store.update(job_id, state="TRANSLATING_SUB")
+                autosub_key = client.ensure_khmer_subtitle(
+                    media_id=media_id,
+                    media_type=media_type,
+                    progress_cb=_on_sub_progress,
+                    is_cancelled=_is_cancelled,
+                )
+                tail.append(f"[autosub] Khmer subtitle ready: {autosub_key}")
+                self.store.update(
+                    job_id,
+                    state="TAGGING",
+                    autosub_key=autosub_key,
+                    log_tail="\n".join(tail),
+                )
+
+            latest = self.store.get(job_id)
+            if self._stop_event.is_set() or (latest and latest["state"] == "CANCELLED"):
+                return
+
+            cmd = [
+                sys.executable,
+                "-u",
+                str(RUNNER_PATH),
+                "--video",
+                job["video_url"],
+                "--autosub-key",
+                autosub_key,
+                "--output",
+                str(out_path),
+                "--session",
+                session_name,
+                "--steps",
+                str(job["steps"]),
+                "--bed-volume",
+                str(job["bed_volume"]),
+                "--voice-profile",
+                str(job.get("voice_profile") or "auto"),
+                "--upload-pixeldrain",
+            ]
+            if job.get("media_id"):
+                cmd.extend(["--media-id", str(job["media_id"])])
+            if job["separate"]:
+                cmd.append("--separate")
+            if job["mode"] == "llm-cast":
+                cmd.append("--llm-cast")
+                if job.get("cast_map"):
+                    cmd.extend(["--cast-overrides", json.dumps(job["cast_map"], ensure_ascii=False)])
+            elif job["mode"] == "cast-diarize":
+                cmd.append("--cast-diarize")
+            else:
+                cmd.append("--auto-clone")
+            if job.get("max_seconds") is not None:
+                cmd.extend(["--max-seconds", str(job["max_seconds"])])
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+            with self._lock:
+                self._active_proc = proc
+
             assert proc.stdout is not None
             for raw_line in proc.stdout:
                 line = raw_line.rstrip()
@@ -188,6 +247,9 @@ class DubQueueWorker:
                     log_tail="\n".join(tail),
                 )
         except Exception as exc:
+            latest = self.store.get(job_id)
+            if latest and latest["state"] == "CANCELLED":
+                return
             self.store.update(job_id, state="FAILED", error=str(exc)[:400], log_tail="\n".join(tail))
         finally:
             with self._lock:

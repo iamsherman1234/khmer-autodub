@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+import urllib.request
 from dataclasses import asdict
 from pathlib import Path
 
@@ -22,7 +23,7 @@ if str(SRC_DIR) not in sys.path:
 from autosub_client import AutosubClient
 from colab_pool import ColabPool, ColabProfile
 from env_utils import read_env_value
-from llm_cast_tagger import tag_cues_with_llm
+from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
 from media_utils import (
     PIXELDRAIN_SAFE_MAX_BYTES,
     cleanup_stale_files,
@@ -223,6 +224,55 @@ def resolve_subtitle_file(args: argparse.Namespace, tmp_dir: Path) -> Path:
     raise ValueError("Provide either --srt, --autosub-key, or --autosub-query")
 
 
+def resolve_voice_profile(
+    requested: str = "auto",
+    media_id: str = "",
+    title: str = "",
+) -> str:
+    """Resolve studio voice bank ('animation' or 'human') from explicit choice or Cinemeta genre."""
+    clean = (requested or "auto").strip().lower()
+    if clean in {"animation", "human"}:
+        return clean
+
+    mid = (media_id or "").strip()
+    if mid.startswith("tt"):
+        base_id = mid.split(":", 1)[0]
+        mtype = "series" if ":" in mid else "movie"
+        url = f"https://v3-cinemeta.strem.io/meta/{mtype}/{urllib.parse.quote(base_id, safe='')}.json"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "KhmerAutoDub/1.1"})
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                meta = json.loads(resp.read().decode("utf-8")).get("meta") or {}
+            genres = [str(g).lower() for g in (meta.get("genres") or [])]
+            if "animation" in genres:
+                return "animation"
+            if genres:
+                return "human"
+        except Exception:
+            pass
+
+    lower_title = (title or "").lower()
+    anim_hints = ("peabody", "wildwood", "luca", "moana", "frozen", "coco", "shrek", "toy", "panda", "minion", "encanto", "zootopia", "anime", "cartoon")
+    return "animation" if any(h in lower_title for h in anim_hints) else "human"
+
+
+def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None) -> dict:
+    if not cast_overrides:
+        return plan_obj
+    spk_map = dict(plan_obj.get("speaker_to_archetype") or {})
+    changed: dict[str, str] = {}
+    for spk, arch in cast_overrides.items():
+        if spk in spk_map and arch in VALID_ARCHETYPES and spk_map[spk] != arch:
+            spk_map[spk] = arch
+            changed[spk] = arch
+    if not changed:
+        return plan_obj
+    updated = dict(plan_obj)
+    updated["speaker_to_archetype"] = spk_map
+    print(f"[llm-cast] Applied cast overrides: {changed}", flush=True)
+    return updated
+
+
 def load_or_build_cast_plan(
     srt_local: Path,
     title_hint: str,
@@ -230,6 +280,8 @@ def load_or_build_cast_plan(
     cache_dir: Path,
     out_path: Path,
     autosub_key: str | None = None,
+    cast_overrides: dict[str, str] | None = None,
+    on_progress=None,
 ) -> Path:
     """Reuse local or khmer-autosub-addon cast plan for the same SRT, or tag and share it."""
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -247,8 +299,12 @@ def load_or_build_cast_plan(
                     f"[llm-cast] Loaded cached cast plan ({len(spk_map)} speakers, {len(cached['cues'])} cues)",
                     flush=True,
                 )
-                print(f"[llm-cast] Cast map ({len(cached['cues'])} merged cues): {spk_map}", flush=True)
-                out_path.write_text(json.dumps(cached, ensure_ascii=False), encoding="utf-8")
+                effective = _apply_cast_overrides(cached, cast_overrides)
+                print(
+                    f"[llm-cast] Cast map ({len(effective['cues'])} merged cues): {effective['speaker_to_archetype']}",
+                    flush=True,
+                )
+                out_path.write_text(json.dumps(effective, ensure_ascii=False), encoding="utf-8")
                 return out_path
         except ValueError:
             pass
@@ -261,10 +317,13 @@ def load_or_build_cast_plan(
                 f"[llm-cast] Loaded shared cast plan from khmer-autosub-addon ({len(spk_map)} speakers, {len(shared['cues'])} cues)",
                 flush=True,
             )
-            print(f"[llm-cast] Cast map ({len(shared['cues'])} merged cues): {spk_map}", flush=True)
-            serialized = json.dumps(shared, ensure_ascii=False)
-            cache_file.write_text(serialized, encoding="utf-8")
-            out_path.write_text(serialized, encoding="utf-8")
+            cache_file.write_text(json.dumps(shared, ensure_ascii=False), encoding="utf-8")
+            effective = _apply_cast_overrides(shared, cast_overrides)
+            print(
+                f"[llm-cast] Cast map ({len(effective['cues'])} merged cues): {effective['speaker_to_archetype']}",
+                flush=True,
+            )
+            out_path.write_text(json.dumps(effective, ensure_ascii=False), encoding="utf-8")
             return out_path
 
     raw_cues = load_subtitles(srt_local)
@@ -272,24 +331,30 @@ def load_or_build_cast_plan(
         cutoff_ms = int(max_seconds * 1000)
         raw_cues = [c for c in raw_cues if c.start_ms < cutoff_ms]
     print(f"[llm-cast] Tagging {len(raw_cues)} cues with LLM...", flush=True)
+    if on_progress:
+        on_progress(0, len(raw_cues), {})
     ckpt_file = cache_dir / f"ckpt_{digest}.json"
     tagged_cues, tagged_spks, spk_map, tagged_delivs = tag_cues_with_llm(
         raw_cues,
         title_hint=title_hint,
         checkpoint_path=ckpt_file,
+        on_progress=on_progress,
     )
-    print(f"[llm-cast] Cast map ({len(tagged_cues)} merged cues): {spk_map}", flush=True)
     plan_obj = {
         "cues": [asdict(c) for c in tagged_cues],
         "speakers": tagged_spks,
         "speaker_to_archetype": spk_map,
         "deliveries": tagged_delivs,
     }
-    payload = json.dumps(plan_obj, ensure_ascii=False)
-    cache_file.write_text(payload, encoding="utf-8")
-    out_path.write_text(payload, encoding="utf-8")
+    cache_file.write_text(json.dumps(plan_obj, ensure_ascii=False), encoding="utf-8")
     if autosub_key and max_seconds is None:
         AutosubClient().save_cast_plan(autosub_key, plan_obj)
+    effective = _apply_cast_overrides(plan_obj, cast_overrides)
+    print(
+        f"[llm-cast] Cast map ({len(effective['cues'])} merged cues): {effective['speaker_to_archetype']}",
+        flush=True,
+    )
+    out_path.write_text(json.dumps(effective, ensure_ascii=False), encoding="utf-8")
     return out_path
 
 
@@ -326,6 +391,9 @@ def main() -> None:
     parser.add_argument("--auto-clone", action="store_true", help="Auto-clone original speakers per cue from vocals")
     parser.add_argument("--cast-diarize", action="store_true", help="Diarize speakers and lock native Khmer cast voices")
     parser.add_argument("--llm-cast", action="store_true", help="Tag character roles via LLM before synthesis")
+    parser.add_argument("--cast-overrides", default=None, help="JSON object overriding speaker -> archetype mappings")
+    parser.add_argument("--voice-profile", default="auto", choices=["auto", "animation", "human"], help="Select cloned studio voice bank")
+    parser.add_argument("--media-id", default="", help="IMDb/media ID for auto-detecting Animation vs Human voice bank")
     parser.add_argument("--colab-full-video", action="store_true", help="Transfer/download full video inside Colab instead of VPS audio extraction")
     parser.add_argument("--mount-drive", action="store_true", help="Mount Google Drive in Colab for HF/Demucs caching")
     parser.add_argument("--optimize", action="store_true", help="Enable torch.compile optimization in VoxCPM2")
@@ -366,6 +434,11 @@ def main() -> None:
         srt_local = resolve_subtitle_file(args, tmp_dir)
         cast_plan_local: Path | None = None
         if args.llm_cast:
+            parsed_overrides = None
+            if args.cast_overrides:
+                parsed_overrides = json.loads(args.cast_overrides)
+                if not isinstance(parsed_overrides, dict):
+                    raise ValueError("--cast-overrides must be a JSON object")
             cast_plan_local = load_or_build_cast_plan(
                 srt_local=srt_local,
                 title_hint=args.autosub_query or Path(args.video).stem,
@@ -373,6 +446,7 @@ def main() -> None:
                 cache_dir=DEFAULT_CACHE_DIR,
                 out_path=tmp_dir / "cast_plan.json",
                 autosub_key=args.autosub_key,
+                cast_overrides=parsed_overrides,
             )
 
         out_local = Path(args.output).resolve()
@@ -397,6 +471,19 @@ def main() -> None:
         ]
         if cast_plan_local is not None:
             uploads.append((cast_plan_local, f"{remote_dir}/cast_plan.json"))
+        resolved_profile = resolve_voice_profile(
+            requested=args.voice_profile,
+            media_id=args.media_id,
+            title=args.autosub_query or Path(args.video).stem,
+        )
+        bank_root = ROOT_DIR / "colab" / "voice_bank"
+        profile_bank = bank_root / resolved_profile
+        voice_bank_dir = profile_bank if (profile_bank.is_dir() and any(profile_bank.glob("*.wav"))) else bank_root
+        if voice_bank_dir.is_dir():
+            bank_wavs = sorted(voice_bank_dir.glob("*.wav"))
+            print(f"[cast] Selecting '{resolved_profile}' voice bank ({len(bank_wavs)} anchors)", flush=True)
+            for wav_p in bank_wavs:
+                uploads.append((wav_p, f"{remote_dir}/voice_bank/{wav_p.name}"))
 
         if use_vps_audio_flow:
             if Path(args.video).exists():
@@ -449,7 +536,11 @@ def main() -> None:
             if args.mount_drive:
                 run_colab(args.colab_bin, ["drivemount", "-s", args.session], env=colab_env)
 
-            setup_py = "import os\nos.makedirs('/content/autodub/src', exist_ok=True)\n"
+            setup_py = (
+                "import os\n"
+                "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+                "os.makedirs('/content/autodub/voice_bank', exist_ok=True)\n"
+            )
             run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py, env=colab_env)
 
             for local_p, remote_p in uploads:
@@ -490,10 +581,19 @@ def main() -> None:
                 if enabled:
                     worker_args.append(flag)
 
+            hf_token = (os.environ.get("HF_TOKEN") or read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or "").strip()
+            hf_env_lines = (
+                f"runner_env['HF_TOKEN'] = {hf_token!r}\n"
+                f"runner_env['HUGGINGFACE_HUB_TOKEN'] = {hf_token!r}\n"
+                if hf_token
+                else ""
+            )
             runner_code = (
-                "import subprocess, sys\n"
-                f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
-                "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n"
+                "import os, subprocess, sys\n"
+                "runner_env = os.environ.copy()\n"
+                + hf_env_lines
+                + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
+                "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
                 "assert proc.stdout is not None\n"
                 "for line in proc.stdout:\n"
                 "    print(line, end='', flush=True)\n"

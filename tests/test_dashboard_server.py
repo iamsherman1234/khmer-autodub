@@ -7,10 +7,12 @@ import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from dashboard_server import create_server
+from dub_queue_worker import DubQueueWorker
 
 
 class _FakeAutosub:
@@ -123,10 +125,14 @@ class TestDashboardServer(unittest.TestCase):
 
                 with urllib.request.urlopen(f"{base}/stream/movie/tt2056785.json") as r:
                     st = json.loads(r.read().decode())
-                    self.assertEqual(
-                        st["streams"][0]["url"],
-                        "https://pixeldrain.com/api/file/ZVnDLeRv",
+                    self.assertEqual(len(st["streams"]), 3)
+                    self.assertTrue(
+                        st["streams"][0]["url"].startswith(f"{base}/pixeldrain/gamedrive/ZVnDLeRv/")
                     )
+                    self.assertTrue(
+                        st["streams"][1]["url"].startswith(f"{base}/pixeldrain/direct/ZVnDLeRv/")
+                    )
+                    self.assertEqual(st["streams"][2]["url"], "https://cdn.pixeldrain.eu.cc/ZVnDLeRv")
                     self.assertEqual(st["streams"][0]["subtitles"][0]["lang"], "khm")
 
                 with urllib.request.urlopen(f"{base}/subtitles/movie/tt2056785.json") as r:
@@ -165,6 +171,177 @@ class TestDashboardServer(unittest.TestCase):
                 )
                 with urllib.request.urlopen(req) as r:
                     self.assertEqual(r.status, 200)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_post_jobs_allows_empty_autosub_key_with_media_id_and_worker_translates(self) -> None:
+        class _AutoTranslateAutosub(_FakeAutosub):
+            def ensure_khmer_subtitle(self, media_id: str, media_type: str = "movie", **_kw) -> str:
+                return "k_translated_1"
+
+        class _FakeProc:
+            stdout = iter(["Pixeldrain URL: https://pixeldrain.com/u/PdNew99\n"])
+
+            def wait(self) -> int:
+                return 0
+
+            def poll(self):
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            server, store, _ = create_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=Path(tmp) / "auto.db",
+                start_worker=False,
+                autosub_client=_AutoTranslateAutosub(),  # type: ignore[arg-type]
+                admin_token="",
+            )
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                bad_req = urllib.request.Request(
+                    f"{base}/api/jobs",
+                    data=json.dumps({"title": "Missing", "video_url": "http://x/v.mp4"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+                    urllib.request.urlopen(bad_req)
+                self.assertEqual(bad_ctx.exception.code, 400)
+
+                ok_req = urllib.request.Request(
+                    f"{base}/api/jobs",
+                    data=json.dumps({
+                        "title": "Auto Movie",
+                        "media_id": "tt7654321",
+                        "autosub_key": "",
+                        "video_url": "http://x/v.mp4",
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ok_req) as r:
+                    self.assertEqual(r.status, 201)
+                    job = json.loads(r.read().decode())
+                    self.assertEqual(job["autosub_key"], "")
+
+                worker = DubQueueWorker(store, autosub=_AutoTranslateAutosub())  # type: ignore[arg-type]
+                with patch("dub_queue_worker.subprocess.Popen", return_value=_FakeProc()) as mocked_popen:
+                    claimed = store.claim_next_queued()
+                    self.assertIsNotNone(claimed)
+                    worker._process_job(claimed)  # type: ignore[arg-type]
+
+                cmd = mocked_popen.call_args[0][0]
+                self.assertIn("k_translated_1", cmd)
+                done = store.get(job["id"])
+                self.assertEqual(done["state"], "COMPLETED")
+                self.assertEqual(done["autosub_key"], "k_translated_1")
+                self.assertEqual(done["pixeldrain_id"], "PdNew99")
+
+                fake_plan = {
+                    "cues": [{"index": 1, "start_ms": 0, "end_ms": 1000, "text": "សួស្តី"}],
+                    "speakers": ["Mr_Peabody"],
+                    "speaker_to_archetype": {"Mr_Peabody": "male_adult"},
+                    "deliveries": ["normal"],
+                }
+
+                def _fake_load_plan(**kw):
+                    kw["out_path"].write_text(json.dumps(fake_plan), encoding="utf-8")
+                    return kw["out_path"]
+
+                with patch("dashboard_server.load_or_build_cast_plan", side_effect=_fake_load_plan):
+                    prev_req = urllib.request.Request(
+                        f"{base}/api/cast/preview",
+                        data=json.dumps({"autosub_key": "k_wild", "title": "Wildwood"}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(prev_req) as pr:
+                        pdata = json.loads(pr.read().decode())
+                        self.assertEqual(pdata["cast_map"]["Mr_Peabody"], "male_adult")
+                        self.assertEqual(pdata["counts"]["Mr_Peabody"], 1)
+                        self.assertIn("male_deep", pdata["archetypes"])
+
+                # Verify slow cast tagging returns 202 immediately with progress, then 200 on poll
+                gate = __import__("threading").Event()
+
+                def _slow_load_plan(**kw):
+                    if kw.get("on_progress"):
+                        kw["on_progress"](25, 100, {"Grace": "male_adult"})
+                    gate.wait(timeout=4.0)
+                    kw["out_path"].write_text(json.dumps(fake_plan), encoding="utf-8")
+                    return kw["out_path"]
+
+                with patch("dashboard_server.load_or_build_cast_plan", side_effect=_slow_load_plan):
+                    slow_req = urllib.request.Request(
+                        f"{base}/api/cast/preview",
+                        data=json.dumps({"autosub_key": "k_slow", "title": "SlowMovie"}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(slow_req) as sr:
+                        self.assertEqual(sr.status, 202)
+                        sdata = json.loads(sr.read().decode())
+                        self.assertEqual(sdata["status"], "running")
+                        self.assertEqual(sdata["done_cues"], 25)
+                        self.assertEqual(sdata["total_cues"], 100)
+                    gate.set()
+                    with urllib.request.urlopen(slow_req) as sr2:
+                        self.assertEqual(sr2.status, 200)
+                        sdata2 = json.loads(sr2.read().decode())
+                        self.assertEqual(sdata2["status"], "ready")
+                        self.assertEqual(sdata2["cast_map"]["Mr_Peabody"], "male_adult")
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_voice_bank_list_range_and_select(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bank_dir = Path(tmp) / "voice_bank"
+            cand_dir = bank_dir / "candidates"
+            cand_dir.mkdir(parents=True)
+            (bank_dir / "cast_male_boy__normal.wav").write_bytes(b"RIFFoldboy")
+            (cand_dir / "male_boy__cand2.wav").write_bytes(b"RIFFnewboy")
+
+            server, _store, _ = create_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=Path(tmp) / "vb.db",
+                start_worker=False,
+                admin_token="",
+                voice_bank_dir=bank_dir,
+            )
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                with urllib.request.urlopen(f"{base}/api/voice-bank") as r:
+                    vb = json.loads(r.read().decode())
+                    self.assertEqual(vb["voices"][0]["archetype"], "male_boy")
+                    self.assertEqual(vb["voices"][0]["candidates"][0]["label"], "cand2")
+
+                rng_req = urllib.request.Request(
+                    f"{base}/api/voice-bank/file/male_boy__cand2.wav",
+                    headers={"Range": "bytes=0-3"},
+                )
+                with urllib.request.urlopen(rng_req) as r:
+                    self.assertEqual(r.status, 206)
+                    self.assertEqual(r.read(), b"RIFF")
+
+                sel_req = urllib.request.Request(
+                    f"{base}/api/voice-bank/select",
+                    data=json.dumps({"archetype": "male_boy", "candidate": "male_boy__cand2.wav"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(sel_req) as r:
+                    self.assertEqual(r.status, 200)
+                self.assertEqual((bank_dir / "cast_male_boy__normal.wav").read_bytes(), b"RIFFnewboy")
             finally:
                 server.shutdown()
                 server.server_close()

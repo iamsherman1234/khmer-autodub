@@ -14,6 +14,7 @@ from env_utils import read_env_value
 from srt_utils import SubtitleCue, merge_speaker_cues, split_dual_speaker_cues
 
 DEFAULT_AUTOSUB_ENV = Path("/home/ubuntu/apps/video/khmer-autosub-addon/.env")
+DEFAULT_AUTODUB_ENV = Path(__file__).resolve().parents[1] / ".env"
 _PREFERRED_CHAT_MODELS = (
     "gemini-3.6-flash",
     "gemini-3-flash-preview",
@@ -59,6 +60,50 @@ VALID_ARCHETYPES = (
     "female_child",
 )
 VALID_DELIVERIES = ("normal", "urgent", "soft")
+
+_MALE_SPEAKER_TOKENS = {
+    "mr", "sir", "king", "prince", "father", "dad", "papa", "brother", "uncle",
+    "grandpa", "grandfather", "boy", "son", "gentleman", "lord", "emperor",
+    "soldier", "general", "captain", "commander", "waiter", "husband", "man", "guy",
+}
+_FEMALE_SPEAKER_TOKENS = {
+    "mrs", "ms", "miss", "queen", "princess", "mother", "mom", "mama", "sister",
+    "aunt", "grandma", "grandmother", "girl", "daughter", "lady", "empress",
+    "waitress", "wife", "maid", "nurse", "woman", "madam",
+}
+_KHMER_MALE_HINTS = ("លោក", "ប៉ា", "ពុក", "តា", "ព្រះបាទ", "បងប្រុស", "កូនប្រុស")
+_KHMER_FEMALE_HINTS = ("លោកស្រី", "អ្នកនាង", "កញ្ញា", "ម៉ាក់", "ម្តាយ", "យាយ", "បងស្រី", "កូនស្រី", "ព្រះនាង")
+_FLIP_TO_MALE = {
+    "female_warrior": "male_commander",
+    "female_warm": "male_adult",
+    "female_soft": "male_deep",
+    "female_mature": "male_elder",
+    "female_young": "male_young",
+    "female_child": "male_boy",
+}
+_FLIP_TO_FEMALE = {v: k for k, v in _FLIP_TO_MALE.items()}
+
+
+def enforce_speaker_gender_consistency(speaker_name: str, archetype: str) -> str:
+    """Correct LLM archetype gender when speaker label carries unmistakable gender cues."""
+    if archetype not in VALID_ARCHETYPES:
+        archetype = "female_warm"
+    tokens = [t for t in re.split(r"[^a-z]+", speaker_name.lower()) if t]
+    is_female_tok = any(t in _FEMALE_SPEAKER_TOKENS for t in tokens) or any(
+        k in speaker_name for k in _KHMER_FEMALE_HINTS
+    )
+    is_male_tok = (
+        not is_female_tok
+        and (
+            any(t in _MALE_SPEAKER_TOKENS for t in tokens)
+            or any(k in speaker_name for k in _KHMER_MALE_HINTS)
+        )
+    )
+    if is_male_tok and archetype.startswith("female_"):
+        return _FLIP_TO_MALE.get(archetype, "male_adult")
+    if is_female_tok and archetype.startswith("male_"):
+        return _FLIP_TO_FEMALE.get(archetype, "female_warm")
+    return archetype
 
 _SYSTEM_PROMPT = (
     "You are a movie dubbing casting director. Given numbered dialogue cues (usually in Khmer), "
@@ -129,6 +174,9 @@ def resolve_model_chain(
         return [explicit_model.strip()]
 
     candidates: list[str] = []
+    cast_model = read_env_value("LLM_CAST_MODEL", DEFAULT_AUTODUB_ENV).strip()
+    if cast_model:
+        candidates.append(cast_model)
     primary = read_env_value("GEMINI_MODEL", env_path).strip()
     if primary:
         candidates.append(primary)
@@ -175,7 +223,7 @@ def call_chat_completion(
                 "model": cur_model,
                 "messages": messages,
                 "temperature": 0.1,
-                "max_tokens": 4096,
+                "max_tokens": 8192,
             }
         ).encode("utf-8")
         req = urllib.request.Request(
@@ -273,11 +321,12 @@ def tag_cues_with_llm(
     api_key: str | None = None,
     model: str | None = None,
     env_path: Path = DEFAULT_AUTOSUB_ENV,
-    batch_size: int = 25,
+    batch_size: int = 60,
     context_overlap: int = 6,
     title_hint: str = "",
     checkpoint_path: Path | None = None,
-    batch_delay_s: float = 1.5,
+    batch_delay_s: float = 0.4,
+    on_progress: Callable[[int, int, dict[str, str]], None] | None = None,
 ) -> tuple[list[SubtitleCue], list[str], dict[str, str], list[str]]:
     """Split dual turns, tag speakers + delivery via LLM with checkpoints, and merge clauses."""
     split_cues = split_dual_speaker_cues(cues)
@@ -326,6 +375,8 @@ def tag_cues_with_llm(
                     f"({len(speaker_counts)} speakers)",
                     flush=True,
                 )
+                if on_progress:
+                    on_progress(completed_until, total_cues, dict(speaker_to_arch))
         except (ValueError, TypeError, KeyError):
             completed_until = 0
 
@@ -413,6 +464,7 @@ def tag_cues_with_llm(
                 arch = str(item.get("voice") or "").strip()
                 if arch not in VALID_ARCHETYPES:
                     arch = speaker_to_arch.get(spk, "female_warm")
+                arch = enforce_speaker_gender_consistency(spk, arch)
                 deliv = str(item.get("delivery") or "normal").strip().lower()
                 if deliv not in VALID_DELIVERIES:
                     deliv = "normal"
@@ -446,6 +498,8 @@ def tag_cues_with_llm(
         span_lo = max(start, completed_until)
         _tag_span(span_lo, end)
         ran_live_batch = True
+        if on_progress:
+            on_progress(completed_until, total_cues, dict(speaker_to_arch))
         print(
             f"[llm-cast] Tagged batch {batch_num}/{total_batches} "
             f"({end}/{total_cues} cues, {len(speaker_counts)} speakers)",

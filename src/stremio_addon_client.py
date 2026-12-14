@@ -46,6 +46,28 @@ DEFAULT_ADDONS: tuple[dict[str, str], ...] = (
 )
 
 _SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(GB|GiB|MB|MiB)\b", re.IGNORECASE)
+_RES_P_RE = re.compile(r"(?:^|[^0-9])(2160|1440|1080|720|540|480|360)p?(?:$|[^0-9])", re.IGNORECASE)
+_4K_RE = re.compile(r"\b(4k|uhd)\b", re.IGNORECASE)
+
+
+def parse_resolution_p(text: str) -> int | None:
+    """Parse video resolution height (e.g. 720, 1080, 2160) from stream labels or URLs."""
+    raw = text or ""
+    if _4K_RE.search(raw):
+        return 2160
+    matches = _RES_P_RE.findall(raw)
+    if matches:
+        for val in matches:
+            num = int(val)
+            if num in {360, 480, 540, 720, 1080, 1440, 2160}:
+                return num
+    if re.search(r"\bfhd\b", raw, re.IGNORECASE):
+        return 1080
+    if re.search(r"\bhd\b", raw, re.IGNORECASE):
+        return 720
+    if re.search(r"\bsd\b", raw, re.IGNORECASE):
+        return 480
+    return None
 
 
 def normalize_addon_base(raw_url: str) -> str:
@@ -235,11 +257,15 @@ class StremioAddonClient:
                         continue
                     s_name = str(s.get("name") or "").strip()
                     s_title = str(s.get("title") or s.get("description") or "").strip()
-                    combined = f"{s_name}\n{s_title}"
-                    size_gb = parse_size_gb(combined)
+                    decoded_url = urllib.parse.unquote(stream_url)
+                    combined = f"{s_name}\n{s_title}\n{decoded_url}"
+                    size_gb = parse_size_gb(f"{s_name}\n{s_title}")
+                    resolution_p = parse_resolution_p(combined)
+                    low_comb = combined.lower()
                     is_hls = ".m3u8" in stream_url.lower()
-                    is_mp4 = ".mp4" in combined.lower() or stream_url.lower().endswith(".mp4")
-                    is_h264 = any(tok in combined.lower() for tok in ("h264", "h.264", "x264", "avc"))
+                    is_mp4 = ".mp4" in f"{s_name}\n{s_title}".lower() or stream_url.lower().split("?", 1)[0].endswith(".mp4")
+                    is_h264 = any(tok in low_comb for tok in ("h264", "h.264", "x264", "avc"))
+                    is_hevc = any(tok in low_comb for tok in ("h265", "h.265", "x265", "hevc"))
                     oversized = bool(size_gb is not None and size_gb > MAX_DIRECT_UPLOAD_GB)
                     results.append(
                         {
@@ -248,9 +274,11 @@ class StremioAddonClient:
                             "title": s_title,
                             "url": stream_url,
                             "size_gb": size_gb,
+                            "resolution_p": resolution_p,
                             "is_hls": is_hls,
                             "is_mp4": is_mp4,
                             "is_h264": is_h264,
+                            "is_hevc": is_hevc,
                             "oversized": oversized,
                         }
                     )
@@ -258,10 +286,12 @@ class StremioAddonClient:
         results.sort(
             key=lambda item: (
                 item["oversized"],
+                item["size_gb"] is None,
+                item["size_gb"] if item["size_gb"] is not None else 9999.0,
+                item["resolution_p"] if item["resolution_p"] is not None else 9999,
                 item["is_hls"],
-                not item["is_mp4"],
                 not item["is_h264"],
-                item["size_gb"] if item["size_gb"] is not None else 50.0,
+                not item["is_mp4"],
             )
         )
         return {"streams": results, "errors": errors}

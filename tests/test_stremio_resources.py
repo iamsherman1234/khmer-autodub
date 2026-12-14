@@ -76,7 +76,19 @@ class TestStremioResources(unittest.TestCase):
                 self.assertEqual(s_meta["meta"]["videos"][0]["episode"], 2)
 
                 st = builder.build_streams("movie", "tt0864835", "https://autodub.sudolocal.qzz.io")
-                self.assertEqual(len(st["streams"]), 1)
+                self.assertEqual(len(st["streams"]), 3)
+                self.assertIn(
+                    "https://autodub.sudolocal.qzz.io/pixeldrain/gamedrive/AbCd12/",
+                    st["streams"][0]["url"],
+                )
+                self.assertIn(
+                    "https://autodub.sudolocal.qzz.io/pixeldrain/direct/AbCd12/",
+                    st["streams"][1]["url"],
+                )
+                self.assertEqual(
+                    st["streams"][2]["url"],
+                    "https://cdn.pixeldrain.eu.cc/AbCd12",
+                )
                 self.assertEqual(
                     st["streams"][0]["subtitles"][0]["url"],
                     "https://autodub.sudolocal.qzz.io/subtitles/track/k_peabody.vtt",

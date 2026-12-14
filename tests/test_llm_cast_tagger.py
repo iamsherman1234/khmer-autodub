@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from llm_cast_tagger import (
     VALID_ARCHETYPES,
     call_chat_completion,
+    enforce_speaker_gender_consistency,
     resolve_model_chain,
     tag_cues_with_llm,
 )
@@ -265,6 +266,13 @@ class TestLlmCastTagger(unittest.TestCase):
         self.assertEqual(chain[0], "gemini-3.6-flash")
         self.assertIn("gemini-3.1-flash-lite-preview", chain)
         self.assertEqual(chain[-1], "gemini-custom-chat")
+
+    def test_enforce_speaker_gender_consistency(self) -> None:
+        self.assertEqual(enforce_speaker_gender_consistency("Mr_Peabody", "female_warm"), "male_adult")
+        self.assertEqual(enforce_speaker_gender_consistency("King_Arthur", "female_warrior"), "male_commander")
+        self.assertEqual(enforce_speaker_gender_consistency("Mrs_Doubtfire", "male_deep"), "female_soft")
+        self.assertEqual(enforce_speaker_gender_consistency("Queen_Marie", "male_elder"), "female_mature")
+        self.assertEqual(enforce_speaker_gender_consistency("Social_Worker", "female_warm"), "female_warm")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,90 @@
+{
+  "voices": [
+    {
+      "archetype": "male_boy",
+      "candidate": 1,
+      "file": "cast_male_boy__cand1.wav",
+      "f0_hz": 211.9,
+      "band_dist": 0.0,
+      "start_s": 0.0,
+      "end_s": 5.29,
+      "local_file": "male_boy__cand1.wav",
+      "pixeldrain_url": "https://pixeldrain.com/u/89oQJEyM",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/89oQJEyM"
+    },
+    {
+      "archetype": "male_boy",
+      "candidate": 2,
+      "file": "cast_male_boy__cand2.wav",
+      "f0_hz": 171.4,
+      "band_dist": 0.0,
+      "start_s": 5.29,
+      "end_s": 9.63,
+      "local_file": "male_boy__cand2.wav",
+      "pixeldrain_url": "https://pixeldrain.com/u/1NtzeDbz",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/1NtzeDbz"
+    },
+    {
+      "archetype": "female_child",
+      "candidate": 1,
+      "local_file": "female_child__cand1.wav",
+      "f0_hz": 242.4,
+      "band_dist": 0.0,
+      "pixeldrain_url": "https://pixeldrain.com/u/X8LWiWBS",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/X8LWiWBS"
+    },
+    {
+      "archetype": "female_child",
+      "candidate": 2,
+      "local_file": "female_child__cand2.wav",
+      "f0_hz": 230.8,
+      "band_dist": 0.0,
+      "pixeldrain_url": "https://pixeldrain.com/u/yns9FUZj",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/yns9FUZj"
+    },
+    {
+      "archetype": "female_child",
+      "candidate": 3,
+      "local_file": "female_child__cand3.wav",
+      "f0_hz": 260.9,
+      "band_dist": 0.0,
+      "pixeldrain_url": "https://pixeldrain.com/u/5ccTZLRw",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/5ccTZLRw"
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khd_human1",
+      "local_file": "male_adult__khd_human1.wav",
+      "f0_hz": 152.4,
+      "pixeldrain_url": "https://pixeldrain.com/u/qvDVU565"
+    },
+    {
+      "archetype": "male_young",
+      "candidate": "khd_human1",
+      "local_file": "male_young__khd_human1.wav",
+      "f0_hz": 152.4,
+      "pixeldrain_url": "https://pixeldrain.com/u/qvDVU565"
+    },
+    {
+      "archetype": "female_young",
+      "candidate": "khd_human2",
+      "local_file": "female_young__khd_human2.wav",
+      "f0_hz": 328.8,
+      "pixeldrain_url": "https://pixeldrain.com/u/aa86NbDg"
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khd_anim3",
+      "local_file": "male_adult__khd_anim3.wav",
+      "f0_hz": 151.9,
+      "pixeldrain_url": "https://pixeldrain.com/u/6TQ26Qyj"
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khd_anim1",
+      "local_file": "male_brisk__khd_anim1.wav",
+      "f0_hz": 162.4,
+      "pixeldrain_url": "https://pixeldrain.com/u/zGtc8VWY"
+    }
+  ]
+}

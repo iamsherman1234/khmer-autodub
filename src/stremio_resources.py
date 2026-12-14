@@ -9,13 +9,14 @@ import urllib.request
 from typing import Any
 
 from autosub_client import AutosubClient
+from gamedrive_cdn import BROWSER_USER_AGENT, GameDriveCdnResolver, extract_pixeldrain_id
 from job_store import JobStore
 
 STREMIO_MANIFEST: dict[str, Any] = {
     "id": "org.khmerautodub.addon",
     "version": "1.1.0",
     "name": "Khmer AutoDub (VoxCPM2)",
-    "description": "Khmer-dubbed movies & series powered by VoxCPM2 + Demucs + Pixeldrain.",
+    "description": "Khmer-dubbed movies & series powered by VoxCPM2 + Demucs + GameDrive CDN.",
     "resources": ["catalog", "meta", "stream", "subtitles"],
     "types": ["movie", "series"],
     "idPrefixes": ["tt", "autodub:"],
@@ -60,10 +61,12 @@ class StremioResourceBuilder:
         store: JobStore,
         autosub: AutosubClient,
         cinemeta_base: str = "https://v3-cinemeta.strem.io",
+        cdn: GameDriveCdnResolver | None = None,
     ) -> None:
         self.store = store
         self.autosub = autosub
         self.cinemeta_base = cinemeta_base.rstrip("/")
+        self.cdn = cdn or GameDriveCdnResolver()
         self._meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _fetch_cinemeta(self, media_type: str, base_id: str) -> dict[str, Any]:
@@ -220,26 +223,66 @@ class StremioResourceBuilder:
         for j in matches:
             cast_n = len(j.get("cast_map") or {})
             fmt = str(j.get("output_format") or "mp4").upper()
-            title_lines = [
-                f"{j['title']} · {j['mode']} ({fmt})",
-                f"Voices: {cast_n} | SFX bed: {float(j.get('bed_volume') or 1.3):.2f}x | Direct Pixeldrain",
-            ]
-            entry: dict[str, Any] = {
-                "name": f"🇰🇭 Khmer AutoDub\n{fmt}",
-                "title": "\n".join(title_lines),
-                "url": j["pixeldrain_direct"],
-                "behaviorHints": {"notWebReady": fmt != "MP4"},
-            }
+            bed_val = float(j.get("bed_volume") or 1.3)
+            meta_line = f"{j['title']} · {j['mode']} ({fmt}) · Voices: {cast_n} | SFX bed: {bed_val:.2f}x"
+
+            subs: list[dict[str, str]] | None = None
             if j.get("autosub_key"):
                 sub_url = f"{public_origin}/subtitles/track/{urllib.parse.quote(j['autosub_key'], safe='')}.vtt"
-                entry["subtitles"] = [
+                subs = [{"id": f"kh-autosub-{j['id']}", "lang": "khm", "url": sub_url}]
+
+            file_id = extract_pixeldrain_id(j.get("pixeldrain_id") or j.get("pixeldrain_direct") or "")
+            if not file_id:
+                entry: dict[str, Any] = {
+                    "name": f"🇰🇭 Khmer AutoDub\n{fmt}",
+                    "title": f"{meta_line}\nDirect Pixeldrain",
+                    "url": j["pixeldrain_direct"],
+                    "behaviorHints": {"notWebReady": fmt != "MP4"},
+                }
+                if subs:
+                    entry["subtitles"] = subs
+                streams.append(entry)
+                continue
+
+            fn_enc = urllib.parse.quote(self.cdn.build_filename(j, file_id), safe="._-")
+            candidates = [
+                (
+                    f"🇰🇭 Khmer AutoDub\nGameDrive CDN ({fmt})",
+                    f"🚀 GameDrive CDN (Auto-Failover)\n{meta_line}",
+                    f"{public_origin}/pixeldrain/gamedrive/{file_id}/{fn_enc}",
+                    {"notWebReady": fmt != "MP4"},
+                ),
+                (
+                    f"🇰🇭 Khmer AutoDub\nDirect Proxy ({fmt})",
+                    f"📦 Pixeldrain Direct API (Byte-Range)\n{meta_line}",
+                    f"{public_origin}/pixeldrain/direct/{file_id}/{fn_enc}",
+                    {"notWebReady": fmt != "MP4"},
+                ),
+                (
+                    f"🇰🇭 Khmer AutoDub\nGameDrive Edge ({fmt})",
+                    f"⚡ GameDrive Edge Bypass (Direct)\n{meta_line}",
+                    self.cdn.edge_url(file_id),
                     {
-                        "id": f"kh-autosub-{j['id']}",
-                        "lang": "khm",
-                        "url": sub_url,
-                    }
-                ]
-            streams.append(entry)
+                        "notWebReady": True,
+                        "proxyHeaders": {
+                            "request": {
+                                "Referer": f"https://pixeldrain.com/u/{file_id}",
+                                "User-Agent": BROWSER_USER_AGENT,
+                            }
+                        },
+                    },
+                ),
+            ]
+            for s_name, s_title, s_url, hints in candidates:
+                entry = {
+                    "name": s_name,
+                    "title": s_title,
+                    "url": s_url,
+                    "behaviorHints": hints,
+                }
+                if subs:
+                    entry["subtitles"] = subs
+                streams.append(entry)
         return {"streams": streams}
 
     def build_subtitles(

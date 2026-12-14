@@ -8,8 +8,12 @@ import hmac
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
+import threading
 import urllib.parse
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -24,9 +28,12 @@ from colab_pool import ColabPool
 from dashboard_ui import DASHBOARD_HTML
 from dub_queue_worker import DubQueueWorker
 from env_utils import read_env_value
+from gamedrive_cdn import GameDriveCdnResolver
 from job_store import JobStore
+from llm_cast_tagger import VALID_ARCHETYPES
 from stremio_addon_client import StremioAddonClient
 from stremio_resources import STREMIO_MANIFEST, StremioResourceBuilder
+from vps_run_colab import DEFAULT_CACHE_DIR, load_or_build_cast_plan
 
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
 
@@ -55,10 +62,106 @@ def make_handler(
     worker: DubQueueWorker | None,
     admin_token: str = "",
     addons: StremioAddonClient | None = None,
+    cdn: GameDriveCdnResolver | None = None,
+    voice_bank_dir: Path | None = None,
 ):
     """Create HTTP request handler bound to store, autosub client, addon bridge, and worker."""
     addon_client = addons or StremioAddonClient()
-    stremio = StremioResourceBuilder(store=store, autosub=autosub)
+    cdn_resolver = cdn or GameDriveCdnResolver()
+    stremio = StremioResourceBuilder(store=store, autosub=autosub, cdn=cdn_resolver)
+    bank_dir = voice_bank_dir or (ROOT_DIR / "colab" / "voice_bank")
+    preview_lock = threading.Lock()
+    preview_tasks: dict[str, dict[str, Any]] = {}
+
+    def _list_voice_bank() -> list[dict[str, Any]]:
+        f0_lookup: dict[str, Any] = {}
+        pd_lookup: dict[str, str] = {}
+        for mpath in (bank_dir / "manifest.json", bank_dir / "candidates" / "manifest.json"):
+            if mpath.is_file():
+                try:
+                    data = json.loads(mpath.read_text(encoding="utf-8"))
+                    for item in data.get("voices") or []:
+                        fn = str(item.get("local_file") or item.get("file") or "")
+                        if fn and item.get("f0_hz") is not None:
+                            f0_lookup[fn] = item["f0_hz"]
+                        if fn and item.get("pixeldrain_url"):
+                            pd_lookup[fn] = str(item["pixeldrain_url"])
+                except ValueError:
+                    pass
+
+        cand_root = bank_dir / "candidates"
+        entries: list[dict[str, Any]] = []
+        for arch in VALID_ARCHETYPES:
+            active_name = f"cast_{arch}__normal.wav"
+            active_path = bank_dir / active_name
+            cands: list[dict[str, Any]] = []
+            if cand_root.is_dir():
+                for cp in sorted(cand_root.glob(f"{arch}__*.wav")):
+                    label = cp.name[len(arch) + 2 : -4]
+                    cands.append(
+                        {
+                            "name": cp.name,
+                            "label": label,
+                            "f0_hz": f0_lookup.get(cp.name),
+                            "pixeldrain_url": pd_lookup.get(cp.name, ""),
+                            "url": f"/api/voice-bank/file/{urllib.parse.quote(cp.name, safe='')}",
+                        }
+                    )
+            if active_path.is_file() or cands:
+                entries.append(
+                    {
+                        "archetype": arch,
+                        "active_file": active_name if active_path.is_file() else "",
+                        "active_url": (
+                            f"/api/voice-bank/file/{urllib.parse.quote(active_name, safe='')}"
+                            if active_path.is_file()
+                            else ""
+                        ),
+                        "f0_hz": f0_lookup.get(active_name),
+                        "candidates": cands,
+                    }
+                )
+        return entries
+
+    def _serve_voice_file(handler: BaseHTTPRequestHandler, raw_name: str, head_only: bool) -> None:
+        safe_name = Path(urllib.parse.unquote(raw_name)).name
+        if not safe_name or "/" in safe_name or "\\" in safe_name or not safe_name.endswith(".wav"):
+            return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
+        target = bank_dir / safe_name
+        if not target.is_file():
+            target = bank_dir / "candidates" / safe_name
+        if not target.is_file():
+            return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
+
+        data = target.read_bytes()
+        total = len(data)
+        range_hdr = handler.headers.get("Range") or ""
+        start, end, status = 0, total - 1, 200
+        m_rng = re.match(r"^\s*bytes=(\d*)-(\d*)\s*$", range_hdr, re.IGNORECASE)
+        if m_rng and total > 0:
+            s_str, e_str = m_rng.group(1), m_rng.group(2)
+            if s_str:
+                start = min(int(s_str), total - 1)
+                end = min(int(e_str), total - 1) if e_str else total - 1
+            elif e_str:
+                tail_n = min(int(e_str), total)
+                start = total - tail_n
+            if start <= end:
+                status = 206
+            else:
+                start, end = 0, total - 1
+
+        chunk = data[start : end + 1] if total else b""
+        handler.send_response(status)
+        handler.send_header("Content-Type", "audio/wav")
+        handler.send_header("Accept-Ranges", "bytes")
+        handler.send_header("Cache-Control", "no-store")
+        if status == 206:
+            handler.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        handler.send_header("Content-Length", str(len(chunk)))
+        handler.end_headers()
+        if not head_only and chunk:
+            handler.wfile.write(chunk)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -84,7 +187,8 @@ def make_handler(
             if cors:
                 self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _send_text(self, code: int, text: str, content_type: str, cors: bool = False) -> None:
             body = text.encode("utf-8")
@@ -94,7 +198,8 @@ def make_handler(
             if cors:
                 self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _public_origin(self) -> str:
             proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
@@ -107,7 +212,8 @@ def make_handler(
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or 0)
@@ -120,9 +226,12 @@ def make_handler(
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
+
+        def do_HEAD(self) -> None:
+            self.do_GET()
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -194,6 +303,15 @@ def make_handler(
                     cors=True,
                 )
 
+            m_pd = re.match(r"^/pixeldrain/(gamedrive|direct)/([^/]+)(?:/[^/]*)?$", path)
+            if m_pd:
+                return cdn_resolver.proxy_stream(
+                    urllib.parse.unquote(m_pd.group(2)),
+                    self,
+                    mode=m_pd.group(1),
+                    head_only=(self.command == "HEAD"),
+                )
+
             if path == "/":
                 if not self._require_admin():
                     return
@@ -213,6 +331,21 @@ def make_handler(
                 if not self._require_admin():
                     return
                 return self._send_json(200, addon_client.list_presets())
+
+            if path == "/api/voice-bank":
+                if not self._require_admin():
+                    return
+                return self._send_json(200, {"voices": _list_voice_bank()})
+
+            m_vfile = re.match(r"^/api/voice-bank/file/([^/]+)$", path)
+            if m_vfile:
+                if not self._require_admin():
+                    return
+                return _serve_voice_file(
+                    self,
+                    m_vfile.group(1),
+                    head_only=(self.command == "HEAD"),
+                )
 
             if path == "/api/colab-pool":
                 if not self._require_admin():
@@ -279,14 +412,170 @@ def make_handler(
             if not self._require_admin():
                 return
 
+            if path == "/api/voice-bank/select":
+                try:
+                    body = self._read_json()
+                    arch = str(body.get("archetype", "")).strip()
+                    cand = Path(str(body.get("candidate", "")).strip()).name
+                    if arch not in VALID_ARCHETYPES:
+                        raise ValueError(f"Invalid archetype: {arch}")
+                    if not cand.startswith(f"{arch}__") or not cand.endswith(".wav"):
+                        raise ValueError("Candidate does not match archetype")
+                    src = bank_dir / "candidates" / cand
+                    if not src.is_file():
+                        return self._send_json(404, {"error": "candidate_not_found"})
+                    bank_dir.mkdir(parents=True, exist_ok=True)
+                    dest = bank_dir / f"cast_{arch}__normal.wav"
+                    shutil.copy2(src, dest)
+                    return self._send_json(
+                        200,
+                        {"selected": arch, "candidate": cand, "active_file": dest.name},
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/cast/preview":
+                try:
+                    body = self._read_json()
+                    key = str(body.get("autosub_key", "")).strip()
+                    media_id = str(body.get("media_id", "")).strip()
+                    title = str(body.get("title", "")).strip() or media_id or "Untitled"
+                    max_sec = (
+                        float(body["max_seconds"])
+                        if body.get("max_seconds") not in (None, "")
+                        else None
+                    )
+                    if not key and media_id:
+                        rows = autosub.list_cache(media_id)
+                        exact = [
+                            r
+                            for r in rows
+                            if str(r.get("media_id") or "").strip().lower() == media_id.lower()
+                        ]
+                        chosen = exact[0] if exact else (rows[0] if rows else None)
+                        if chosen:
+                            key = str(chosen.get("cache_key") or "").strip()
+                    if not key:
+                        return self._send_json(
+                            404,
+                            {"error": "No cached Khmer subtitle yet — click Queue to auto-translate first."},
+                        )
+
+                    task_id = f"{key}|{max_sec if max_sec is not None else 'full'}"
+                    wait_thread: threading.Thread | None = None
+                    with preview_lock:
+                        task = preview_tasks.get(task_id)
+                        if task and task.get("status") == "error":
+                            preview_tasks.pop(task_id, None)
+                            task = None
+                        if task is None:
+                            task = {
+                                "status": "running",
+                                "done_cues": 0,
+                                "total_cues": 0,
+                                "speakers": [],
+                                "result": None,
+                                "error": "",
+                                "thread": None,
+                            }
+                            preview_tasks[task_id] = task
+
+                            def _on_prog(done_n: int, total_n: int, spk_map_now: dict[str, str]) -> None:
+                                with preview_lock:
+                                    task["done_cues"] = int(done_n)
+                                    task["total_cues"] = int(total_n)
+                                    task["speakers"] = [
+                                        s for s in spk_map_now.keys() if s != "SPK_Default"
+                                    ]
+
+                            def _worker() -> None:
+                                try:
+                                    srt_text = autosub.export_subtitle(key, ext="srt")
+                                    with tempfile.TemporaryDirectory() as tmp_str:
+                                        tmp_dir = Path(tmp_str)
+                                        srt_path = tmp_dir / "preview.srt"
+                                        srt_path.write_text(srt_text, encoding="utf-8")
+                                        plan_path = load_or_build_cast_plan(
+                                            srt_local=srt_path,
+                                            title_hint=title,
+                                            max_seconds=max_sec,
+                                            cache_dir=DEFAULT_CACHE_DIR,
+                                            out_path=tmp_dir / "cast_plan.json",
+                                            autosub_key=key,
+                                            on_progress=_on_prog,
+                                        )
+                                        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                                    counts = Counter(plan.get("speakers") or [])
+                                    payload = {
+                                        "status": "ready",
+                                        "autosub_key": key,
+                                        "cast_map": plan.get("speaker_to_archetype") or {},
+                                        "counts": dict(counts),
+                                        "total_cues": len(plan.get("cues") or []),
+                                        "archetypes": list(VALID_ARCHETYPES),
+                                    }
+                                    with preview_lock:
+                                        task["status"] = "ready"
+                                        task["result"] = payload
+                                except Exception as exc:
+                                    with preview_lock:
+                                        task["status"] = "error"
+                                        task["error"] = str(exc)
+
+                            th = threading.Thread(target=_worker, daemon=True)
+                            task["thread"] = th
+                            th.start()
+                        if task.get("status") == "running":
+                            wait_thread = task.get("thread")
+
+                    if wait_thread is not None and wait_thread.is_alive():
+                        wait_thread.join(timeout=1.5)
+
+                    with preview_lock:
+                        cur = preview_tasks.get(task_id) or {}
+                        if cur.get("status") == "ready" and cur.get("result"):
+                            result_payload = dict(cur["result"])
+                            preview_tasks.pop(task_id, None)
+                            return self._send_json(200, result_payload)
+                        if cur.get("status") == "error":
+                            err_msg = str(cur.get("error") or "Cast preview failed")
+                            preview_tasks.pop(task_id, None)
+                            return self._send_json(502, {"error": err_msg})
+                        return self._send_json(
+                            202,
+                            {
+                                "status": "running",
+                                "autosub_key": key,
+                                "done_cues": cur.get("done_cues", 0),
+                                "total_cues": cur.get("total_cues", 0),
+                                "speakers": list(cur.get("speakers") or []),
+                            },
+                        )
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._send_json(502, {"error": str(exc)})
+
             if path == "/api/jobs":
                 try:
                     body = self._read_json()
+                    autosub_key = str(body.get("autosub_key", "")).strip()
+                    media_id = str(body.get("media_id", "")).strip()
+                    if not autosub_key and not media_id:
+                        raise ValueError("Provide either autosub_key or media_id to auto-translate subtitles")
+                    raw_ov = body.get("cast_overrides")
+                    cast_overrides: dict[str, str] = {}
+                    if isinstance(raw_ov, dict):
+                        cast_overrides = {
+                            str(k): str(v)
+                            for k, v in raw_ov.items()
+                            if str(v) in VALID_ARCHETYPES
+                        }
                     job = store.enqueue(
                         title=str(body["title"]),
-                        autosub_key=str(body["autosub_key"]),
+                        autosub_key=autosub_key,
                         video_url=str(body["video_url"]),
-                        media_id=str(body.get("media_id", "")),
+                        media_id=media_id,
                         mode=str(body.get("mode", "llm-cast")),
                         steps=int(body.get("steps", 8)),
                         separate=bool(body.get("separate", True)),
@@ -297,6 +586,8 @@ def make_handler(
                             else None
                         ),
                         output_format=str(body.get("output_format", "mp4")),
+                        cast_map=cast_overrides,
+                        voice_profile=str(body.get("voice_profile", "auto")),
                     )
                     return self._send_json(201, job)
                 except (KeyError, TypeError, ValueError) as exc:
@@ -327,6 +618,8 @@ def create_server(
     autosub_client: AutosubClient | None = None,
     admin_token: str | None = None,
     addon_client: StremioAddonClient | None = None,
+    cdn: GameDriveCdnResolver | None = None,
+    voice_bank_dir: Path | None = None,
 ) -> tuple[ThreadingHTTPServer, JobStore, DubQueueWorker | None]:
     """Instantiate HTTP server, SQLite store, and optional background queue worker."""
     store = JobStore(db_path) if db_path else JobStore()
@@ -337,12 +630,20 @@ def create_server(
         if admin_token is not None
         else read_env_value("AUTODUB_ADMIN_TOKEN", DEFAULT_ENV_PATH)
     )
-    worker = DubQueueWorker(store) if start_worker else None
+    worker = DubQueueWorker(store, autosub=autosub) if start_worker else None
     if worker:
         worker.start()
     server = ThreadingHTTPServer(
         (host, port),
-        make_handler(store, autosub, worker, token, addons=addons),
+        make_handler(
+            store,
+            autosub,
+            worker,
+            token,
+            addons=addons,
+            cdn=cdn,
+            voice_bank_dir=voice_bank_dir,
+        ),
     )
     return server, store, worker
 

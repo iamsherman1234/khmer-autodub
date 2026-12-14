@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 from env_utils import read_env_value
 
@@ -111,3 +113,89 @@ class AutosubClient:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         dest_path.write_text(srt_text, encoding="utf-8")
         return matched, dest_path
+
+    def start_prewarm(
+        self,
+        media_id: str,
+        media_type: str = "movie",
+        srt_text: str | None = None,
+    ) -> dict:
+        """Enqueue an AutoSub Khmer translation job for media_id (or uploaded SRT text)."""
+        payload: dict[str, object] = {
+            "type": media_type if media_type in {"movie", "series"} else "movie",
+            "media": media_id.strip(),
+        }
+        if srt_text is not None:
+            payload["text"] = srt_text
+        return json.loads(self._post_json("/api/prewarm", payload).decode("utf-8"))
+
+    def get_translation_job(self, job_id: str) -> dict:
+        """Fetch AutoSub translation job status and progress by ID."""
+        safe_id = urllib.parse.quote(job_id, safe="")
+        return json.loads(self._get(f"/api/jobs/{safe_id}").decode("utf-8"))
+
+    def ensure_khmer_subtitle(
+        self,
+        media_id: str,
+        media_type: str = "movie",
+        poll_interval: float = 4.0,
+        timeout_sec: float = 1800.0,
+        progress_cb: Callable[[str], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> str:
+        """Resolve an existing cached Khmer sub for media_id, or prewarm and wait for it."""
+        clean_id = (media_id or "").strip()
+        if not clean_id:
+            raise ValueError("media_id is required to auto-translate subtitles")
+
+        for row in self.list_cache(clean_id):
+            if str(row.get("media_id") or "").strip().lower() == clean_id.lower():
+                key = str(row.get("cache_key") or "").strip()
+                if key:
+                    if progress_cb:
+                        progress_cb(f"[autosub] Matched existing Khmer sub cache: {key[:12]}...")
+                    return key
+
+        if progress_cb:
+            progress_cb(f"[autosub] Requesting Khmer translation for {clean_id} ({media_type})...")
+        try:
+            started = self.start_prewarm(clean_id, media_type=media_type)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"AutoSub prewarm failed (HTTP {exc.code}): {detail or exc.reason}"
+            ) from exc
+
+        prewarm_id = str(started.get("id") or "").strip()
+        if not prewarm_id:
+            raise RuntimeError(f"AutoSub prewarm did not return a job id: {started!r}")
+
+        if progress_cb:
+            progress_cb(f"[autosub] Queued AutoSub translation job #{prewarm_id}...")
+
+        deadline = time.monotonic() + timeout_sec
+        last_marker: tuple[str, object] | None = None
+        while True:
+            if is_cancelled and is_cancelled():
+                raise RuntimeError("Cancelled while waiting for AutoSub translation")
+            status = self.get_translation_job(prewarm_id)
+            state = str(status.get("state") or "").upper()
+            progress = status.get("progress")
+            marker = (state, progress)
+            if progress_cb and marker != last_marker:
+                last_marker = marker
+                pct = f" ({progress}%)" if progress not in (None, "") else ""
+                progress_cb(f"[autosub] Translation {prewarm_id}: {state}{pct}")
+
+            if state == "COMPLETED" and status.get("result"):
+                return str(status["result"]).strip()
+            if state in {"FAILED", "CANCELLED", "NEEDS_REVIEW"}:
+                failure = status.get("failure") or state
+                raise RuntimeError(f"AutoSub job {prewarm_id} {state}: {failure}")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for AutoSub translation {prewarm_id}")
+            time.sleep(poll_interval)

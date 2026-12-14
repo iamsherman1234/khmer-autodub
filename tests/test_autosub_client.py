@@ -66,6 +66,51 @@ class TestAutosubClient(unittest.TestCase):
         self.assertTrue(ok)
         mocked_post.assert_called_once()
 
+    def test_ensure_khmer_subtitle_prewarms_and_polls(self) -> None:
+        client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        statuses = iter(
+            [
+                {"id": "job42", "state": "TRANSLATING", "progress": 35},
+                {"id": "job42", "state": "COMPLETED", "progress": 100, "result": "k_new_sub"},
+            ]
+        )
+        logs: list[str] = []
+
+        def fake_get(path: str) -> bytes:
+            if path.startswith("/api/cache"):
+                return b"[]"
+            if path == "/api/jobs/job42":
+                return json.dumps(next(statuses)).encode("utf-8")
+            raise AssertionError(f"Unexpected GET {path}")
+
+        with patch.object(client, "_get", side_effect=fake_get), patch.object(
+            client, "_post_json", return_value=b'{"id":"job42","state":"QUEUED"}'
+        ) as mocked_post:
+            key = client.ensure_khmer_subtitle(
+                "tt1234567",
+                media_type="movie",
+                poll_interval=0.0,
+                progress_cb=logs.append,
+            )
+
+        self.assertEqual(key, "k_new_sub")
+        mocked_post.assert_called_once_with("/api/prewarm", {"type": "movie", "media": "tt1234567"})
+        self.assertTrue(any("TRANSLATING (35%)" in line for line in logs))
+
+    def test_ensure_khmer_subtitle_raises_on_failure(self) -> None:
+        client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        with patch.object(
+            client,
+            "_get",
+            side_effect=[
+                b"[]",
+                json.dumps({"id": "job99", "state": "FAILED", "failure": "source_missing"}).encode("utf-8"),
+            ],
+        ), patch.object(client, "_post_json", return_value=b'{"id":"job99","state":"QUEUED"}'):
+            with self.assertRaises(RuntimeError) as ctx:
+                client.ensure_khmer_subtitle("tt0000001", poll_interval=0.0)
+        self.assertIn("source_missing", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

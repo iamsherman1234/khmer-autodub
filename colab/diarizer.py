@@ -4,66 +4,69 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
+VOICE_BANK_DIR = Path(__file__).resolve().parent / "voice_bank"
+
 CAST_SPECS: dict[str, tuple[str, str]] = {
     "male_commander": (
-        "Booming, authoritative Cambodian military commander voice, firm clear projection",
+        "Adult man, booming low-pitched authoritative Cambodian military commander male voice, firm clear projection",
         "កងទ័ពទាំងអស់ត្រៀមខ្លួន! កុំដកថយជាដាច់ខាត យើងត្រូវតែការពារតំបន់នេះឱ្យបាន!",
     ),
     "male_gruff": (
-        "Gravelly, tough veteran Cambodian male voice, intense gritty movie tone",
+        "Adult man, gravelly low baritone tough veteran Cambodian male voice, intense gritty movie tone",
         "កុំគិតថាឯងអាចរត់រួចពីទីនេះឱ្យសោះ បើហ៊ានបោះជំហានមួយទៀត នឹងដឹងខ្លួនហើយ។",
     ),
     "male_deep": (
-        "Deep, warm, steady Cambodian father voice, natural expressive movie dubbing",
+        "Adult man, deep warm resonant baritone Cambodian father male voice, natural steady movie dubbing",
         "កូនស្តាប់ប៉ានិយាយណា ថ្ងៃនេះយើងត្រូវតែប្រុងប្រយ័ត្នឱ្យបានខ្ពស់បំផុត ហើយកុំចូលទៅជិតព្រៃនោះឱ្យសោះ។",
     ),
     "male_adult": (
-        "Clear natural Cambodian adult male hero voice, expressive conversational pace",
+        "Adult man, clear warm low baritone Cambodian adult male voice, steady chest resonance, natural conversational pace",
         "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
     ),
     "male_brisk": (
-        "Crisp, fast-paced Cambodian male field soldier or radio operator voice",
+        "Adult man, crisp low-pitched Cambodian male field soldier or radio operator voice",
         "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។",
     ),
     "male_young": (
-        "Bright youthful Cambodian teen boy voice, energetic conversational tone",
+        "Youthful Cambodian teenage male voice, bright energetic conversational tone",
         "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
     ),
     "male_elder": (
-        "Measured, wise elderly Cambodian grandfather or king voice, calm gravitas",
+        "Elderly man, deep measured wise Cambodian grandfather or king male voice, calm gravitas",
         "ចៅអើយ កុំប្រញាប់ប្រញាល់ពេក រឿងធំត្រូវការការអត់ធ្មត់ និងប្រាជ្ញាជាធំ។",
     ),
     "male_boy": (
-        "Light, innocent young Cambodian boy child voice, clear natural tone",
+        "Light bright Cambodian teen boy voice, clean natural relaxed speech, clear pronunciation",
         "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
     ),
     "female_warrior": (
-        "Sharp, confident, commanding Cambodian female leader or fighter voice",
+        "Adult woman, sharp confident commanding Cambodian female leader voice",
         "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
     ),
     "female_warm": (
-        "Warm expressive Cambodian mother or lead actress voice, clear conversational pace",
-        "ប្រ៊ូ កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+        "Adult woman, bright warm melodious Cambodian actress female voice, clear gentle feminine tone",
+        "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
     ),
     "female_soft": (
-        "Gentle, tender, emotional Cambodian female voice, sincere heartfelt tone",
+        "Adult woman, gentle tender emotional Cambodian female voice, sincere heartfelt tone",
         "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
     ),
     "female_young": (
-        "Bright expressive Cambodian teenage girl voice, natural lively conversation",
-        "ប៉ាហ្អា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+        "Bright expressive Cambodian teenage girl female voice, natural lively conversation",
+        "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
     ),
     "female_mature": (
-        "Calm mature Cambodian grandmother or queen voice, soft steady storytelling tone",
+        "Adult woman, calm mature Cambodian grandmother or queen female voice, soft steady storytelling tone",
         "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
     ),
     "female_child": (
-        "Sweet, high-pitched young Cambodian little girl voice, playful natural speech",
-        "ម៉ាក់ហ្អា! កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ!",
+        "Soft gentle young Cambodian girl voice, calm sweet natural everyday speech",
+        "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
     ),
 }
 
@@ -97,6 +100,267 @@ _FEMALE_POOL = (
     "female_mature",
     "female_child",
 )
+
+_VOICE_F0_BANDS: dict[str, tuple[float, float]] = {
+    "male_deep": (68.0, 150.0),
+    "male_commander": (68.0, 152.0),
+    "male_gruff": (68.0, 152.0),
+    "male_elder": (70.0, 155.0),
+    "male_adult": (78.0, 158.0),
+    "male_brisk": (80.0, 160.0),
+    "male_young": (95.0, 195.0),
+    "male_boy": (150.0, 235.0),
+    "female_warrior": (210.0, 345.0),
+    "female_warm": (210.0, 345.0),
+    "female_soft": (210.0, 345.0),
+    "female_mature": (205.0, 340.0),
+    "female_young": (210.0, 345.0),
+    "female_child": (220.0, 272.0),
+}
+
+
+def _read_wav_mono(wav_path: Path) -> tuple[list[float], int]:
+    try:
+        import soundfile as sf
+
+        data, sr = sf.read(wav_path, dtype="float32")
+        if getattr(data, "ndim", 1) > 1:
+            data = data.mean(axis=1)
+        return data.tolist(), int(sr)
+    except ImportError:
+        import array
+        import wave
+
+        with wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            pcm = array.array("h", wf.readframes(wf.getnframes()))
+        floats = [x / 32768.0 for x in pcm]
+        if ch > 1:
+            floats = [sum(floats[i : i + ch]) / ch for i in range(0, len(floats), ch)]
+        return floats, sr
+
+
+def _write_wav_mono(wav_path: Path, samples: Any, sr: int) -> None:
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        sf.write(wav_path, np.asarray(samples, dtype=np.float32), sr)
+    except ImportError:
+        import array
+        import wave
+
+        pcm = array.array(
+            "h",
+            (max(-32767, min(32767, int(round(float(x) * 32767.0)))) for x in samples),
+        )
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+
+
+def estimate_voice_f0(audio: Any, sr: int) -> float | None:
+    """Estimate median voiced fundamental frequency (Hz) via normalized autocorrelation."""
+    import math
+    import statistics
+
+    try:
+        import numpy as np
+
+        arr = np.asarray(audio, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        samples_len = arr.size
+        has_np = True
+    except ImportError:
+        arr = [float(x) for x in audio]
+        if sr > 16000:
+            step = max(1, sr // 12000)
+            arr = arr[::step]
+            sr = sr // step
+        samples_len = len(arr)
+        has_np = False
+
+    if sr <= 0 or samples_len < int(sr * 0.12):
+        return None
+
+    frame_len = max(256, int(sr * 0.04))
+    hop = max(128, int(sr * 0.015))
+    min_lag = max(2, int(sr / 390.0))
+    max_lag = min(frame_len - 2, int(sr / 60.0))
+    if max_lag <= min_lag:
+        return None
+
+    f0_vals: list[float] = []
+    if has_np:
+        import numpy as np
+
+        for start in range(0, samples_len - frame_len + 1, hop):
+            frame = arr[start : start + frame_len]
+            if float(np.sqrt(np.mean(frame * frame))) < 0.012:
+                continue
+            centered = frame - float(np.mean(frame))
+            energy = float(np.dot(centered, centered))
+            if energy <= 1e-9:
+                continue
+            ac = np.correlate(centered, centered, mode="full")[frame_len - 1 :]
+            window = ac[min_lag : max_lag + 1] / energy
+            best_rel = int(np.argmax(window))
+            if float(window[best_rel]) >= 0.42:
+                f0_vals.append(float(sr) / float(min_lag + best_rel))
+    else:
+        for start in range(0, samples_len - frame_len + 1, hop):
+            frame = arr[start : start + frame_len]
+            rms = math.sqrt(sum(x * x for x in frame) / frame_len)
+            if rms < 0.012:
+                continue
+            mean_v = sum(frame) / frame_len
+            c = [x - mean_v for x in frame]
+            energy = sum(x * x for x in c)
+            if energy <= 1e-9:
+                continue
+            best_corr = -1.0
+            best_lag = min_lag
+            for lag in range(min_lag, max_lag + 1):
+                corr = sum(c[i] * c[i + lag] for i in range(frame_len - lag)) / energy
+                if corr > best_corr:
+                    best_corr = corr
+                    best_lag = lag
+            if best_corr >= 0.42:
+                f0_vals.append(float(sr) / float(best_lag))
+
+    if not f0_vals:
+        return None
+    return float(statistics.median(f0_vals))
+
+
+def _f0_band_distance(arch: str, f0: float | None) -> float:
+    band = _VOICE_F0_BANDS.get(arch)
+    if band is None or f0 is None:
+        return 0.0 if f0 is not None else 999.0
+    lo, hi = band
+    if f0 < lo:
+        return lo - f0
+    if f0 > hi:
+        return f0 - hi
+    return 0.0
+
+
+def is_cue_f0_out_of_gender(arch: str, f0: float | None) -> bool:
+    """Return True when an adult voiced cue crosses gender F0 boundaries."""
+    if f0 is None or arch in {"male_boy", "female_child"}:
+        return False
+    if arch.startswith("male_"):
+        return f0 > 175.0
+    if arch.startswith("female_"):
+        return f0 < 145.0
+    return False
+
+
+def select_better_take(
+    arch: str,
+    wav_a: Any,
+    f0_a: float | None,
+    wav_b: Any,
+    f0_b: float | None,
+) -> tuple[Any, float | None]:
+    """Keep whichever synthesized take sits closer to the archetype's F0 band."""
+    if _f0_band_distance(arch, f0_b) < _f0_band_distance(arch, f0_a):
+        return wav_b, f0_b
+    return wav_a, f0_a
+
+
+def _generate_verified_voice(
+    model: Any,
+    sr: int,
+    arch: str,
+    deliv: str,
+    style_desc: str,
+    prompt_text: str,
+    out_wav: Path,
+    trim_fn: Any,
+    reference_wav_path: Path | None = None,
+    max_attempts: int = 6,
+) -> Path:
+    """Use verified studio voice_bank or synthesize + validate prompt wav gender F0."""
+    if out_wav.exists() and out_wav.stat().st_size > 0:
+        existing, existing_sr = _read_wav_mono(out_wav)
+        cached_f0 = estimate_voice_f0(existing, existing_sr)
+        if _f0_band_distance(arch, cached_f0) == 0.0:
+            return out_wav
+        print(
+            f"[cast] Cached '{arch}' ({deliv}) pitch {cached_f0} Hz out of range {_VOICE_F0_BANDS.get(arch)}; regenerating...",
+            flush=True,
+        )
+
+    master_wav = VOICE_BANK_DIR / out_wav.name
+    if master_wav.exists() and master_wav.stat().st_size > 0:
+        m_samples, m_sr = _read_wav_mono(master_wav)
+        m_f0 = estimate_voice_f0(m_samples, m_sr)
+        if _f0_band_distance(arch, m_f0) == 0.0:
+            shutil.copy2(master_wav, out_wav)
+            print(
+                f"[cast] Using studio voice_bank '{arch}' ({deliv}, F0={m_f0:.0f} Hz)",
+                flush=True,
+            )
+            return out_wav
+
+    is_adult_male = arch.startswith("male_") and arch != "male_boy"
+    retry_hint = (
+        "deep baritone adult man chest voice"
+        if is_adult_male
+        else ("young boy child voice" if arch == "male_boy" else "clear feminine female woman voice")
+    )
+
+    best_wav: Any = None
+    best_f0: float | None = None
+    best_dist = float("inf")
+    base_cfg = 2.2 if reference_wav_path is not None else 2.0
+
+    for attempt in range(1, max_attempts + 1):
+        desc = style_desc if attempt == 1 else f"{style_desc}, {retry_hint}"
+        gen_kwargs: dict[str, Any] = {
+            "text": f"({desc}) {prompt_text}",
+            "cfg_value": base_cfg + (0.2 if attempt > 2 else 0.0),
+            "inference_timesteps": 10,
+        }
+        if reference_wav_path is not None:
+            gen_kwargs["reference_wav_path"] = str(reference_wav_path)
+
+        raw = model.generate(**gen_kwargs)
+        try:
+            import numpy as np
+
+            wav: Any = np.asarray(raw, dtype=np.float32).squeeze()
+        except ImportError:
+            wav = [float(x) for x in raw]
+        wav = trim_fn(wav, sr)
+        f0 = estimate_voice_f0(wav, sr)
+        dist = _f0_band_distance(arch, f0)
+        f0_label = f"{f0:.0f} Hz" if f0 is not None else "unvoiced"
+        print(
+            f"[cast] '{arch}' ({deliv}) attempt {attempt}/{max_attempts}: F0={f0_label} (target {_VOICE_F0_BANDS.get(arch)})",
+            flush=True,
+        )
+
+        if dist < best_dist:
+            best_dist = dist
+            best_wav = wav
+            best_f0 = f0
+        if dist == 0.0:
+            break
+
+    assert best_wav is not None
+    _write_wav_mono(out_wav, best_wav, sr)
+    if best_dist > 0.0:
+        print(
+            f"[cast] Selected closest '{arch}' ({deliv}) voice after {max_attempts} tries (F0={best_f0})",
+            flush=True,
+        )
+    return out_wav
 
 
 def _estimate_pitch_hz(clip_16k, sr: int = 16000) -> float | None:
@@ -272,9 +536,6 @@ def build_khmer_cast_bank(
     trim_fn: Any,
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """Synthesize clean native Khmer prompt_wav + prompt_text per (archetype, delivery)."""
-    import numpy as np
-    import soundfile as sf
-
     cast_dir.mkdir(parents=True, exist_ok=True)
     bank: dict[tuple[str, str], tuple[str, str]] = {}
 
@@ -290,23 +551,20 @@ def build_khmer_cast_bank(
             deliv = "normal"
         normalized_pairs.add((arch, deliv))
 
-    # Ensure base normal prototype exists first so urgent/soft variants can preserve the exact voice timbre
+    # Ensure base normal prototype exists first so urgent/soft variants preserve verified voice gender/timbre
     needed_normals = {arch for arch, _ in normalized_pairs}
     for arch in sorted(needed_normals):
         style_desc, base_text = CAST_SPECS[arch]
-        norm_wav = cast_dir / f"cast_{arch}__normal.wav"
-        if not norm_wav.exists():
-            print(f"[cast] Generating Khmer cast voice '{arch}' (normal)...", flush=True)
-            wav = np.asarray(
-                model.generate(
-                    text=f"({style_desc}) {base_text}",
-                    cfg_value=2.0,
-                    inference_timesteps=10,
-                ),
-                dtype=np.float32,
-            ).squeeze()
-            wav = trim_fn(wav, sr)
-            sf.write(norm_wav, wav, sr)
+        norm_wav = _generate_verified_voice(
+            model=model,
+            sr=sr,
+            arch=arch,
+            deliv="normal",
+            style_desc=style_desc,
+            prompt_text=base_text,
+            out_wav=cast_dir / f"cast_{arch}__normal.wav",
+            trim_fn=trim_fn,
+        )
         if (arch, "normal") in normalized_pairs:
             bank[(arch, "normal")] = (str(norm_wav), base_text)
 
@@ -315,21 +573,18 @@ def build_khmer_cast_bank(
             continue
         style_desc, _ = CAST_SPECS[arch]
         deliv_desc, deliv_text = DELIVERY_STYLES[deliv]
-        var_wav = cast_dir / f"cast_{arch}__{deliv}.wav"
         norm_wav = cast_dir / f"cast_{arch}__normal.wav"
-        if not var_wav.exists():
-            print(f"[cast] Generating '{arch}' ({deliv}) delivery...", flush=True)
-            wav = np.asarray(
-                model.generate(
-                    text=f"({style_desc}, {deliv_desc}) {deliv_text}",
-                    reference_wav_path=str(norm_wav),
-                    cfg_value=2.2,
-                    inference_timesteps=10,
-                ),
-                dtype=np.float32,
-            ).squeeze()
-            wav = trim_fn(wav, sr)
-            sf.write(var_wav, wav, sr)
+        var_wav = _generate_verified_voice(
+            model=model,
+            sr=sr,
+            arch=arch,
+            deliv=deliv,
+            style_desc=f"{style_desc}, {deliv_desc}",
+            prompt_text=deliv_text,
+            out_wav=cast_dir / f"cast_{arch}__{deliv}.wav",
+            trim_fn=trim_fn,
+            reference_wav_path=norm_wav,
+        )
         bank[(arch, deliv)] = (str(var_wav), deliv_text)
 
     return bank
