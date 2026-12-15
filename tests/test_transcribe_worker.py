@@ -16,12 +16,14 @@ from llm_cast_tagger import tag_cues_with_llm
 from srt_utils import parse_subtitles
 from transcribe_worker import (
     clean_whisper_hallucination,
+    ensure_cuda12_shims,
     group_speech_spans_to_clips,
     load_whisper_audio_16k,
     parse_whisper_timestamp_tokens,
     split_whisper_segments_to_cues,
     write_srt,
 )
+from vps_run_colab import _build_metadata_hints
 
 
 class TestAudioFirstTranscribe(unittest.TestCase):
@@ -258,6 +260,45 @@ class TestAudioFirstTranscribe(unittest.TestCase):
         self.assertEqual(len(filtered), 1)
         self.assertEqual(filtered[0].text, "Hold your breath!")
         self.assertEqual(filtered[0].end_ms, 8800)
+
+    def test_word_timing_merges_fast_filler_sentences_and_clean_asr_prompt(self) -> None:
+        # Fast single-speaker phrase (<0.22s gap, <28 chars) stays one cue; 0.30s Q&A pause splits cleanly
+        cues = split_whisper_segments_to_cues(
+            [
+                {
+                    "start": 10.0,
+                    "end": 14.0,
+                    "text": "Yeah. Just crazy. You okay? I'm good.",
+                    "words": [
+                        {"start": 10.0, "end": 10.25, "word": "Yeah."},
+                        {"start": 10.32, "end": 10.60, "word": " Just"},
+                        {"start": 10.60, "end": 11.00, "word": " crazy."},
+                        {"start": 11.40, "end": 11.65, "word": " You"},
+                        {"start": 11.65, "end": 11.95, "word": " okay?"},
+                        {"start": 12.25, "end": 12.50, "word": " I'm"},
+                        {"start": 12.50, "end": 12.90, "word": " good."},
+                    ],
+                }
+            ]
+        )
+        self.assertEqual([c.text for c in cues], ["Yeah. Just crazy.", "You okay?", "I'm good."])
+
+        fake_meta = {
+            "title": "Whalefall",
+            "description": "Diver trapped inside a sperm whale.",
+            "cast": [
+                {"character": "Jay Gardiner (voice)", "actor": "Austin Abrams"},
+                {"character": "Mitt Gardiner", "actor": "Josh Brolin"},
+            ],
+        }
+        with patch("vps_run_colab.StremioAddonClient.get_media_metadata", return_value=fake_meta):
+            prompt, story = _build_metadata_hints("tt28535715", "Whalefall")
+        self.assertEqual(prompt, "Jay Gardiner, Mitt Gardiner.")
+        self.assertNotIn("Austin Abrams", prompt)
+        self.assertIn("Austin Abrams", story)
+
+        with patch("transcribe_worker.has_cuda12_cublas", return_value=True):
+            self.assertTrue(ensure_cuda12_shims(Path("/tmp/unused_cuda12")))
 
 
 if __name__ == "__main__":

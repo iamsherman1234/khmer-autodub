@@ -648,17 +648,20 @@ def _build_metadata_hints(media_id: str, title_hint: str) -> tuple[str, str]:
         title = str(meta.get("title") or title_hint or mid)
         cast = meta.get("cast") or []
         chars = []
+        char_names = []
         for c in cast[:12]:
             ch = re.sub(r"\([^)]*\)", "", str(c.get("character") or "")).strip()
             act = str(c.get("actor") or "").strip()
+            if ch:
+                char_names.append(ch)
             if ch and act:
                 chars.append(f"{ch} ({act})")
             elif ch or act:
                 chars.append(ch or act)
-        prompt = f"{title}. Characters: {', '.join(chars)}." if chars else title
+        prompt = ", ".join(dict.fromkeys(char_names[:8])) + "." if char_names else title
         desc = str(meta.get("description") or "").strip()
         story = f"Title: {title}\nCast: {', '.join(chars)}\nOverview: {desc}".strip()[:1900]
-        return prompt[:450], story
+        return prompt[:180], story
     except Exception:
         return title_hint, title_hint
 

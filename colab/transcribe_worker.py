@@ -175,11 +175,15 @@ def split_whisper_segments_to_cues(
             seg_text = clean_whisper_hallucination(seg_text)
             if not seg_text:
                 continue
-            if len(seg_text) > max_chars and re.search(r"[.?!…]\s+", seg_text):
+            span = max(0.25, seg_end - seg_start)
+            if (
+                len(seg_text) > max_chars
+                and span >= 1.2
+                and re.search(r"[.?!…]\s+", seg_text)
+            ):
                 parts = [p.strip() for p in re.split(r"(?<=[.?!…])\s+", seg_text) if p.strip()]
                 total_chars = max(1, sum(len(p) for p in parts))
                 cursor = seg_start
-                span = max(0.25, seg_end - seg_start)
                 for idx, part in enumerate(parts):
                     part_dur = span * (len(part) / total_chars)
                     end_t = seg_end if idx == len(parts) - 1 else min(seg_end, cursor + part_dur)
@@ -203,10 +207,11 @@ def split_whisper_segments_to_cues(
             if cur_start is None:
                 cur_start = w_start
             gap = (w_start - prev_end) if prev_end is not None else 0.0
-            joined_len = sum(len(x) for x in cur_words) + len(w_txt)
+            cur_len = sum(len(x) for x in cur_words)
+            joined_len = cur_len + len(w_txt)
             prev_ended_sentence = bool(cur_words and cur_words[-1].rstrip().endswith((".", "?", "!", "…")))
             if cur_words and (
-                prev_ended_sentence
+                (prev_ended_sentence and (gap >= 0.22 or cur_len >= 28))
                 or gap >= pause_split_s
                 or joined_len > max_chars
             ):
@@ -279,6 +284,56 @@ def has_cuda12_cublas() -> bool:
         ctypes.CDLL("libcublas.so.12")
         return True
     except OSError:
+        return False
+
+
+def ensure_cuda12_shims(shim_dir: Path = Path("/content/cuda12_libs")) -> bool:
+    """Load isolated CUDA 12 cublas/cudnn shared libs for faster-whisper without touching CUDA 13 PyTorch."""
+    if has_cuda12_cublas():
+        return True
+    import glob
+    import os
+
+    patterns = ("libcudnn*.so*", "libcublasLt.so.12*", "libcublas.so.12*")
+
+    def _preload() -> bool:
+        loaded_any = False
+        for pat in patterns:
+            for p in sorted(glob.glob(str(shim_dir / "nvidia" / "*" / "lib" / pat))):
+                try:
+                    ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL)
+                    loaded_any = True
+                except OSError:
+                    pass
+        return loaded_any and has_cuda12_cublas()
+
+    if _preload():
+        return True
+    try:
+        shim_dir.mkdir(parents=True, exist_ok=True)
+        log("[asr-setup] Installing isolated CUDA 12 runtime shims for faster-whisper (word timestamps + beam=5)...")
+        subprocess.check_call(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "-q",
+                "--target",
+                str(shim_dir),
+                "--no-deps",
+                "nvidia-cublas-cu12",
+                "nvidia-cudnn-cu12",
+            ]
+        )
+        # Help dlopen find sibling .so files in shim_dir subdirs as well
+        lib_dirs = sorted({os.path.dirname(p) for p in glob.glob(str(shim_dir / "nvidia" / "*" / "lib" / "*.so*"))})
+        if lib_dirs:
+            cur_ld = os.environ.get("LD_LIBRARY_PATH", "")
+            os.environ["LD_LIBRARY_PATH"] = os.pathsep.join([*lib_dirs, *([cur_ld] if cur_ld else [])])
+        return _preload()
+    except Exception as exc:
+        log(f"[asr-setup] CUDA 12 shim setup skipped ({exc}); using PyTorch Whisper fallback.")
         return False
 
 
@@ -547,10 +602,10 @@ def main() -> None:
     raw_segments = []
     chosen_model = args.model
 
-    use_faster_whisper = device != "cuda" or has_cuda12_cublas()
+    use_faster_whisper = device != "cuda" or ensure_cuda12_shims()
     ran_faster_whisper = False
     if not use_faster_whisper:
-        log("[asr] CUDA 12 libcublas.so.12 not present (Colab CUDA 13+); using PyTorch Whisper on GPU.")
+        log("[asr] CUDA 12 libcublas.so.12 unavailable; falling back to PyTorch Whisper on GPU.")
     else:
         from faster_whisper import WhisperModel
 
@@ -571,9 +626,17 @@ def main() -> None:
                     language=(args.language or None),
                     initial_prompt=(args.prompt or None),
                     vad_filter=True,
-                    vad_parameters={"min_silence_duration_ms": 300},
+                    vad_parameters={
+                        "threshold": 0.52,
+                        "min_speech_duration_ms": 250,
+                        "min_silence_duration_ms": 300,
+                    },
                     word_timestamps=True,
                     beam_size=5,
+                    repetition_penalty=1.1,
+                    compression_ratio_threshold=2.2,
+                    log_prob_threshold=-1.0,
+                    no_speech_threshold=0.6,
                     condition_on_previous_text=True,
                 )
                 dur_min = max(0.1, (getattr(info, "duration", 0.0) or (total_ms / 1000.0)) / 60.0)

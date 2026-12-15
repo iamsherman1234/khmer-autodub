@@ -455,7 +455,7 @@ def diarize_and_classify_cues(
     for pos, lbl in zip(valid_idx, labels_valid):
         cluster_indices.setdefault(lbl, []).append(pos)
 
-    min_cluster_size = max(2, int(0.05 * len(valid_idx)))
+    min_cluster_size = max(2, min(10, int(0.02 * len(valid_idx))))
     major_lbls = [lbl for lbl, idxs in cluster_indices.items() if len(idxs) >= min_cluster_size]
     if not major_lbls:
         major_lbls = [max(cluster_indices, key=lambda k: len(cluster_indices[k]))]
