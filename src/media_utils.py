@@ -226,6 +226,20 @@ def _prefer_local_mediaflow(url: str, local_port: int = 8888) -> str:
     return url
 
 
+def _pick_usable_download(candidates: list[Path], returncode: int) -> Path | None:
+    """Accept clean exit files, or ffprobe-verified merged files when 1 trailing fragment failed."""
+    ordered = sorted(
+        (p for p in candidates if p.is_file() and p.stat().st_size > 0 and not p.name.endswith(".part")),
+        key=lambda p: (0 if p.suffix.lower() in {".mp4", ".mkv", ".ts", ".webm"} else 1, -p.stat().st_size),
+    )
+    if not ordered:
+        return None
+    best = ordered[0]
+    if returncode == 0 or is_complete_media_file(best):
+        return best
+    return None
+
+
 def _download_manifest_stream(url: str, dest: Path) -> Path:
     """Download HLS (.m3u8) or DASH (.mpd) using N_m3u8DL-RE -> yt-dlp -> ffmpeg."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -236,7 +250,7 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp_dir = Path(tmp_str)
         if nm3u8:
-            print("[video] Downloading stream via N_m3u8DL-RE (32 threads, concurrent audio+video)...", flush=True)
+            print("[video] Downloading stream via N_m3u8DL-RE (32 threads)...", flush=True)
             res = subprocess.run(
                 [
                     nm3u8,
@@ -249,9 +263,8 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
                     "stream",
                     "--thread-count",
                     "32",
-                    "--concurrent-download",
                     "--download-retry-count",
-                    "5",
+                    "8",
                     "--http-request-timeout",
                     "30",
                     "--check-segments-count",
@@ -262,12 +275,9 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
                     "format=mp4",
                 ]
             )
-            candidates = sorted(
-                (p for p in tmp_dir.glob("stream*") if p.is_file() and p.stat().st_size > 0),
-                key=lambda p: -p.stat().st_size,
-            )
-            if res.returncode == 0 and candidates:
-                shutil.move(str(candidates[0]), str(dest))
+            chosen = _pick_usable_download(list(tmp_dir.glob("stream*")), res.returncode)
+            if chosen is not None:
+                shutil.move(str(chosen), str(dest))
                 return dest
             print(f"[video] N_m3u8DL-RE failed (exit {res.returncode}); falling back...", flush=True)
 
@@ -277,12 +287,11 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
             res = subprocess.run(
                 [ytdlp, "--concurrent-fragments", "24", "--retries", "5", "-o", str(yt_out), dl_url]
             )
-            candidates = sorted(
-                (p for p in tmp_dir.glob("yt_stream*") if p.is_file() and p.stat().st_size > 0),
-                key=lambda p: -p.stat().st_size,
-            )
-            if res.returncode == 0 and candidates:
-                shutil.move(str(candidates[0]), str(dest))
+            chosen = _pick_usable_download(list(tmp_dir.glob("yt_stream*")), res.returncode)
+            if chosen is not None:
+                if res.returncode != 0:
+                    print(f"[video] Keeping verified merged yt-dlp file despite exit {res.returncode}.", flush=True)
+                shutil.move(str(chosen), str(dest))
                 return dest
 
     print("[video] Falling back to FFmpeg stream copy...", flush=True)
@@ -313,31 +322,34 @@ def download_with_resume(url: str, dest: Path) -> Path:
 
     aria2 = _find_tool("aria2c", "/usr/bin/aria2c")
     if aria2 and supports_ranges:
-        print(f"[video] Downloading via aria2c (8 connections) -> {dest.name}", flush=True)
-        res = subprocess.run(
-            [
-                aria2,
-                "-x",
-                "8",
-                "-s",
-                "8",
-                "-k",
-                "1M",
-                "-c",
-                "--allow-overwrite=true",
-                "--file-allocation=none",
-                "--console-log-level=warn",
-                "-U",
-                DEFAULT_HTTP_UA,
-                "-d",
-                str(dest.parent),
-                "-o",
-                dest.name,
-                url,
-            ]
-        )
-        if res.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
-            return dest
+        for conns, retry_wait in ((8, "3"), (2, "5")):
+            print(f"[video] Downloading via aria2c ({conns} connections) -> {dest.name}", flush=True)
+            res = subprocess.run(
+                [
+                    aria2,
+                    "-x",
+                    str(conns),
+                    "-s",
+                    str(conns),
+                    "-k",
+                    "1M",
+                    "-c",
+                    "--allow-overwrite=true",
+                    "--file-allocation=none",
+                    "--max-tries=8",
+                    f"--retry-wait={retry_wait}",
+                    "--console-log-level=warn",
+                    "-U",
+                    DEFAULT_HTTP_UA,
+                    "-d",
+                    str(dest.parent),
+                    "-o",
+                    dest.name,
+                    url,
+                ]
+            )
+            if res.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                return dest
 
     base_cmd = [
         "curl",

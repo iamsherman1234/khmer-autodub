@@ -277,9 +277,33 @@ class TestMediaAndCache(unittest.TestCase):
                 self.assertEqual(dest.read_bytes(), b"mp4data")
         cmd = captured_cmds[0]
         self.assertEqual(cmd[cmd.index("--thread-count") + 1], "32")
-        self.assertIn("--concurrent-download", cmd)
+        self.assertNotIn("--concurrent-download", cmd)
         self.assertEqual(cmd[cmd.index("--check-segments-count") + 1], "false")
         self.assertEqual(cmd[1], "http://127.0.0.1:8888/proxy/mpd/manifest.m3u8")
+
+        # Simulate N_m3u8DL-RE failing and yt-dlp exiting non-zero on 1 tail fragment after merging valid MP4
+        with tempfile.TemporaryDirectory() as tmp_str:
+            dest2 = Path(tmp_str) / "yt_kept.mp4"
+
+            def _fake_fallback(cmd, **_kw):
+                class _R:
+                    returncode = 1
+
+                if "N_m3u8DL-RE" in cmd[0]:
+                    return _R()
+                out_pat = Path(cmd[cmd.index("-o") + 1])
+                (out_pat.parent / "yt_stream.mp4").write_bytes(b"validmerged")
+                return _R()
+
+            with (
+                patch("media_utils._find_tool", side_effect=lambda name, _fb: f"/bin/{name}"),
+                patch("media_utils.subprocess.run", side_effect=_fake_fallback),
+                patch("media_utils.is_complete_media_file", return_value=True),
+                patch("media_utils.run_cmd") as mocked_ffmpeg,
+            ):
+                _download_manifest_stream(url, dest2)
+                self.assertEqual(dest2.read_bytes(), b"validmerged")
+                mocked_ffmpeg.assert_not_called()
 
 
 if __name__ == "__main__":
