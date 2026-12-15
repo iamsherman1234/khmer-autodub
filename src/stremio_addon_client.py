@@ -20,6 +20,24 @@ MAX_DIRECT_UPLOAD_GB = 9.8
 
 DEFAULT_ADDONS: tuple[dict[str, str], ...] = (
     {
+        "id": "111477",
+        "name": "111477 FTP Addon",
+        "base_url": "https://st.111477.xyz/config/aHR0cHM6Ly9hLjExMTQ3Ny54eXovOjpzb3J0PWZpbGUtZGVzYzo6dG1kYj03YzAxN2Q1OGY1NDEwOTU3YWFlOTllNDk5NTIxZTk1Yjo6bmFtZT1GVFA6OnJhbmRvbT0xOjpjaGs9MQ",
+        "kind": "stream",
+    },
+    {
+        "id": "flystream",
+        "name": "FlyStream (Local 7220)",
+        "base_url": "http://127.0.0.1:7220",
+        "kind": "stream",
+    },
+    {
+        "id": "mkvbase",
+        "name": "MkvBase (Local 7099)",
+        "base_url": "http://127.0.0.1:7099",
+        "kind": "stream",
+    },
+    {
         "id": "arrowtv",
         "name": "ArrowTV Ultra (Local 7195)",
         "base_url": "http://127.0.0.1:7195",
