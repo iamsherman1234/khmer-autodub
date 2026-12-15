@@ -20,7 +20,7 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from colab_pool import ColabPool
+from colab_pool import ColabPool, safe_stop_colab_session
 from env_utils import read_env_value
 from media_utils import probe_media_duration_ms
 from stremio_addon_client import StremioAddonClient, normalize_addon_base
@@ -127,7 +127,7 @@ def _run_audio_slice_ffmpeg(url: str, out_m4a: Path, offset_sec: int, duration_s
         "160k",
         str(out_m4a),
     ]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if res.returncode != 0 or not out_m4a.is_file() or out_m4a.stat().st_size == 0:
         raise RuntimeError(f"Failed slicing KHDiamond audio ({url}): {res.stdout[-400:]}")
 
@@ -325,7 +325,7 @@ def run_khdiamond_clone(
             print(f"[khd] Published {len(added)} KHDiamond candidate(s) -> {candidates_dir}", flush=True)
             return added
         finally:
-            subprocess.run([colab_bin, "stop", "-s", session], env=colab_env, check=False)
+            safe_stop_colab_session(colab_bin, session, colab_env)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 

@@ -212,7 +212,12 @@ class DubQueueWorker:
                     updates["state"] = "TRANSCRIBING"
                 elif "[autosub]" in line:
                     updates["state"] = "TRANSLATING_SUB"
-                elif "[colab] Creating session" in line or "[tts] Loading" in line:
+                elif (
+                    "[colab] Creating session" in line
+                    or "[tts] Loading" in line
+                    or "[shard] Running shard" in line
+                    or "[pool] Colab accounts ready" in line
+                ):
                     updates["state"] = "DUBBING"
                 elif "[mux]" in line:
                     updates["state"] = "MUXING"
@@ -231,11 +236,17 @@ class DubQueueWorker:
                     try:
                         parsed = ast.literal_eval(m_cast.group(1))
                         if isinstance(parsed, dict):
-                            updates["cast_map"] = parsed
+                            cleaned = {
+                                str(k): str(v)
+                                for k, v in parsed.items()
+                                if k and v and not str(k).endswith(("_male", "_female"))
+                            }
+                            merged_cast = {**cleaned, **effective_cast}
+                            updates["cast_map"] = merged_cast
                             if is_series_ep:
                                 self.store.save_series_cast(
                                     media_id_str,
-                                    {str(k): str(v) for k, v in parsed.items()},
+                                    merged_cast,
                                     merge=True,
                                     prefer_existing=True,
                                 )

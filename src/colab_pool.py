@@ -57,6 +57,27 @@ class ColabProfile:
         return env
 
 
+def safe_stop_colab_session(
+    colab_bin: str,
+    session: str,
+    env: dict[str, str],
+    timeout_s: float = 25.0,
+) -> None:
+    """Best-effort headless `colab stop` that can never hang on stdin prompts or dead sockets."""
+    try:
+        subprocess.run(
+            [colab_bin, "stop", "-s", session],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
 class ColabPool:
     """Rotates Colab GPU session allocation across multiple authorized Google accounts."""
 
@@ -153,27 +174,39 @@ class ColabPool:
             for prof in candidates:
                 env = prof.build_env(fallback_proxy=fallback_proxy)
                 cmd = [colab_bin, "new", "-s", session, "--gpu", gpu]
-                res = subprocess.run(
-                    cmd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                )
-                out = (res.stdout or "").strip()
+                try:
+                    res = subprocess.run(
+                        cmd,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        timeout=150,
+                    )
+                    rc = res.returncode
+                    out = (res.stdout or "").strip()
+                except subprocess.TimeoutExpired as exc:
+                    rc = 124
+                    partial = exc.stdout or ""
+                    if isinstance(partial, bytes):
+                        partial = partial.decode("utf-8", errors="ignore")
+                    out = (partial + "\ncolab new timed out after 150s").strip()
                 if out:
                     print(out, flush=True)
-                if res.returncode == 0:
+                if rc == 0:
                     print(f"[pool] Allocated {gpu} runtime on account '{prof.name}'", flush=True)
                     return prof
 
                 lines = [l.strip() for l in out.splitlines() if l.strip()]
-                last_err = lines[-1] if lines else f"exit {res.returncode}"
+                last_err = lines[-1] if lines else f"exit {rc}"
                 print(
                     f"[pool] Account '{prof.name}' failed to allocate {gpu} ({last_err})",
                     flush=True,
                 )
-                subprocess.run([colab_bin, "stop", "-s", session], env=env, check=False)
+                low_out = out.lower()
+                if not any(tok in low_out for tok in ("invalid_grant", "expired or revoked", "aborted", "authorization")):
+                    safe_stop_colab_session(colab_bin, session, env)
 
             if cycle < cycles - 1 and cooldown_s > 0:
                 print(

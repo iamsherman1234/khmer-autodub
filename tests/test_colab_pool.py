@@ -78,6 +78,48 @@ class TestColabPool(unittest.TestCase):
             self.assertEqual(chosen.name, "acc2")
             self.assertEqual(seen_envs, [str(pool_dir / "acc2" / "data")])
 
+    def test_allocate_session_uses_devnull_stdin_and_rotates_past_oauth_abort_and_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_dir = Path(tmp) / "pool"
+            for name in ("acc2", "acc3"):
+                kr = pool_dir / name / "data" / "python_keyring" / "keyring_pass.cfg"
+                kr.parent.mkdir(parents=True)
+                kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            seen_calls: list[tuple[str, object, object]] = []
+            stop_envs: list[str] = []
+
+            def fake_run(cmd, env=None, **kwargs):
+                xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                if cmd[1] == "stop":
+                    stop_envs.append(xdg)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="")
+                seen_calls.append((xdg, kwargs.get("stdin"), kwargs.get("timeout")))
+                if xdg == "default":
+                    raise subprocess.TimeoutExpired(cmd, 150, output="still waiting")
+                if xdg.endswith("acc2/data"):
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        1,
+                        stdout="WARNING - Failed to refresh token: invalid_grant: Token has been expired or revoked.\nAborted.",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+
+            with (
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_run),
+            ):
+                chosen = pool.allocate_session("colab", "autodub_test", gpu="T4", wait_cycles=1)
+
+            self.assertEqual(chosen.name, "acc3")
+            self.assertEqual(len(seen_calls), 3)
+            for _, stdin_val, timeout_val in seen_calls:
+                self.assertEqual(stdin_val, subprocess.DEVNULL)
+                self.assertEqual(timeout_val, 150)
+            # Timed-out default session receives a stop cleanup; aborted expired OAuth acc2 skips stop.
+            self.assertEqual(stop_envs, ["default"])
+
 
 if __name__ == "__main__":
     unittest.main()

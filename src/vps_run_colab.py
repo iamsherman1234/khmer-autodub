@@ -26,7 +26,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from autosub_client import AutosubClient
-from colab_pool import ColabPool, ColabProfile
+from colab_pool import ColabPool, ColabProfile, safe_stop_colab_session
 from env_utils import read_env_value
 from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
 from media_utils import (
@@ -843,7 +843,7 @@ def _run_colab_asr(
             diarize_obj = None
         return asr_srt, diarize_obj
     finally:
-        subprocess.run([args.colab_bin, "stop", "-s", asr_session], env=colab_env, check=False)
+        safe_stop_colab_session(args.colab_bin, asr_session, colab_env)
 
 
 def main() -> None:
@@ -1278,7 +1278,7 @@ def main() -> None:
                             flush=True,
                         )
                     finally:
-                        subprocess.run([args.colab_bin, "stop", "-s", shard_session], env=colab_env, check=False)
+                        safe_stop_colab_session(args.colab_bin, shard_session, colab_env)
 
                 if last_shard_exc is not None:
                     raise last_shard_exc
@@ -1412,7 +1412,7 @@ def main() -> None:
                     env=colab_env,
                 )
             finally:
-                subprocess.run([args.colab_bin, "stop", "-s", args.session], env=colab_env, check=False)
+                safe_stop_colab_session(args.colab_bin, args.session, colab_env)
 
         print(f"Saved dubbed output: {out_local}", flush=True)
 
