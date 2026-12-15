@@ -12,6 +12,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from media_utils import (
+    _download_manifest_stream,
+    _prefer_local_mediaflow,
     cleanup_stale_files,
     download_with_resume,
     is_complete_media_file,
@@ -240,6 +242,44 @@ class TestMediaAndCache(unittest.TestCase):
             self.assertEqual(len(marker.read_text().splitlines()), 2)
             self.assertIn("Retrying transient failure", buf.getvalue())
             self.assertIn("ok", buf.getvalue())
+
+    def test_manifest_downloader_uses_32_threads_and_local_mediaflow(self) -> None:
+        url = "https://mediaflow.sudolocal.qzz.io/proxy/mpd/manifest.m3u8?d=http%3A%2F%2F127.0.0.1%3A7195%2Fmpd-proxy"
+        with patch("media_utils.socket.create_connection") as mocked_sock:
+            mocked_sock.return_value.__enter__.return_value = object()
+            self.assertEqual(
+                _prefer_local_mediaflow(url),
+                "http://127.0.0.1:8888/proxy/mpd/manifest.m3u8?d=http%3A%2F%2F127.0.0.1%3A7195%2Fmpd-proxy",
+            )
+        with patch("media_utils.socket.create_connection", side_effect=OSError("down")):
+            self.assertEqual(_prefer_local_mediaflow(url), url)
+
+        captured_cmds: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp_str:
+            dest = Path(tmp_str) / "out.mp4"
+
+            def _fake_run(cmd, **_kw):
+                captured_cmds.append(cmd)
+                save_dir = Path(cmd[cmd.index("--save-dir") + 1])
+                (save_dir / "stream.mp4").write_bytes(b"mp4data")
+
+                class _R:
+                    returncode = 0
+
+                return _R()
+
+            with (
+                patch("media_utils._find_tool", side_effect=lambda name, _fb: f"/bin/{name}"),
+                patch("media_utils._prefer_local_mediaflow", return_value="http://127.0.0.1:8888/proxy/mpd/manifest.m3u8"),
+                patch("media_utils.subprocess.run", side_effect=_fake_run),
+            ):
+                _download_manifest_stream(url, dest)
+                self.assertEqual(dest.read_bytes(), b"mp4data")
+        cmd = captured_cmds[0]
+        self.assertEqual(cmd[cmd.index("--thread-count") + 1], "32")
+        self.assertIn("--concurrent-download", cmd)
+        self.assertEqual(cmd[cmd.index("--check-segments-count") + 1], "false")
+        self.assertEqual(cmd[1], "http://127.0.0.1:8888/proxy/mpd/manifest.m3u8")
 
 
 if __name__ == "__main__":

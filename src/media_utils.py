@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 PIXELDRAIN_SAFE_MAX_BYTES = 9_800_000_000
@@ -211,20 +213,34 @@ def _find_tool(name: str, fallback_path: str) -> str | None:
     return shutil.which(name) or (fallback_path if Path(fallback_path).is_file() else None)
 
 
+def _prefer_local_mediaflow(url: str, local_port: int = 8888) -> str:
+    """Bypass remote Cloudflare tunnel when stream targets this VPS's local MediaFlow proxy."""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in {"mediaflow.sudolocal.qzz.io", "localhost"} and parsed.path.startswith("/proxy/"):
+        try:
+            with socket.create_connection(("127.0.0.1", local_port), timeout=0.4):
+                return urllib.parse.urlunparse(parsed._replace(scheme="http", netloc=f"127.0.0.1:{local_port}"))
+        except OSError:
+            pass
+    return url
+
+
 def _download_manifest_stream(url: str, dest: Path) -> Path:
     """Download HLS (.m3u8) or DASH (.mpd) using N_m3u8DL-RE -> yt-dlp -> ffmpeg."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    dl_url = _prefer_local_mediaflow(url)
     nm3u8 = _find_tool("N_m3u8DL-RE", "/usr/local/bin/N_m3u8DL-RE")
     ytdlp = _find_tool("yt-dlp", "/usr/local/bin/yt-dlp")
 
     with tempfile.TemporaryDirectory() as tmp_str:
         tmp_dir = Path(tmp_str)
         if nm3u8:
-            print(f"[video] Downloading stream via N_m3u8DL-RE (16 threads)...", flush=True)
+            print("[video] Downloading stream via N_m3u8DL-RE (32 threads, concurrent audio+video)...", flush=True)
             res = subprocess.run(
                 [
                     nm3u8,
-                    url,
+                    dl_url,
                     "--save-dir",
                     str(tmp_dir),
                     "--tmp-dir",
@@ -232,9 +248,14 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
                     "--save-name",
                     "stream",
                     "--thread-count",
-                    "16",
+                    "32",
+                    "--concurrent-download",
                     "--download-retry-count",
                     "5",
+                    "--http-request-timeout",
+                    "30",
+                    "--check-segments-count",
+                    "false",
                     "--auto-select",
                     "--no-log",
                     "-M",
@@ -251,10 +272,10 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
             print(f"[video] N_m3u8DL-RE failed (exit {res.returncode}); falling back...", flush=True)
 
         if ytdlp:
-            print("[video] Downloading stream via yt-dlp...", flush=True)
+            print("[video] Downloading stream via yt-dlp (24 fragments)...", flush=True)
             yt_out = tmp_dir / "yt_stream.%(ext)s"
             res = subprocess.run(
-                [ytdlp, "--concurrent-fragments", "8", "--retries", "5", "-o", str(yt_out), url]
+                [ytdlp, "--concurrent-fragments", "24", "--retries", "5", "-o", str(yt_out), dl_url]
             )
             candidates = sorted(
                 (p for p in tmp_dir.glob("yt_stream*") if p.is_file() and p.stat().st_size > 0),
@@ -265,7 +286,7 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
                 return dest
 
     print("[video] Falling back to FFmpeg stream copy...", flush=True)
-    run_cmd(["ffmpeg", "-y", "-i", url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(dest)])
+    run_cmd(["ffmpeg", "-y", "-i", dl_url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(dest)])
     return dest
 
 
