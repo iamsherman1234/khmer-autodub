@@ -71,11 +71,17 @@ def probe_video_codec(media_path: str) -> str:
         return ""
 
 
+DEFAULT_HTTP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+)
+
+
 def probe_remote_headers(url: str, timeout: int = 8) -> tuple[int | None, bool]:
     """Return (content_length_bytes, accepts_byte_ranges) from final HTTP headers."""
     try:
         out = subprocess.check_output(
-            ["curl", "-sSIL", "--max-time", str(timeout), url],
+            ["curl", "-sSIL", "-A", DEFAULT_HTTP_UA, "--max-time", str(timeout), url],
             text=True,
             stderr=subprocess.DEVNULL,
         )
@@ -93,6 +99,44 @@ def probe_remote_headers(url: str, timeout: int = 8) -> tuple[int | None, bool]:
         elif low.startswith("accept-ranges:"):
             accepts_ranges = "bytes" in low.split(":", 1)[1]
     return length, accepts_ranges
+
+
+def probe_redirect_manifest(url: str, timeout: int = 8) -> str | None:
+    """Return final redirected manifest URL when a /play/... endpoint redirects to HLS/DASH."""
+    try:
+        out = subprocess.check_output(
+            [
+                "curl",
+                "-sSIL",
+                "-A",
+                DEFAULT_HTTP_UA,
+                "--max-time",
+                str(timeout),
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{url_effective}\n%{content_type}",
+                url,
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        return None
+    parts = [p.strip() for p in out.splitlines() if p.strip()]
+    if not parts:
+        return None
+    eff_url = parts[0]
+    ctype = parts[1].lower() if len(parts) > 1 else ""
+    low_eff = eff_url.lower()
+    if (
+        re.search(r"\.(m3u8|mpd)(?:$|\?)", low_eff)
+        or "manifest.m3u8" in low_eff
+        or "mpegurl" in ctype
+        or "dash+xml" in ctype
+    ):
+        return eff_url
+    return None
 
 
 def is_complete_media_file(
@@ -195,11 +239,13 @@ def download_with_resume(url: str, dest: Path) -> Path:
     """Download media via cache check, N_m3u8DL-RE/yt-dlp (HLS/DASH), aria2c, or curl."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     low_url = url.lower()
-    if re.search(r"\.(m3u8|mpd)(?:$|\?)", low_url) or "manifest.m3u8" in low_url:
+    is_manifest = bool(re.search(r"\.(m3u8|mpd)(?:$|\?)", low_url) or "manifest.m3u8" in low_url)
+    manifest_url = url if is_manifest else probe_redirect_manifest(url)
+    if manifest_url:
         if is_complete_media_file(dest):
             print(f"[video] Reusing cached stream: {dest.name}", flush=True)
             return dest
-        return _download_manifest_stream(url, dest)
+        return _download_manifest_stream(manifest_url, dest)
 
     expected_bytes, supports_ranges = probe_remote_headers(url)
     ratio = 1.0 if supports_ranges else 0.95
@@ -226,6 +272,8 @@ def download_with_resume(url: str, dest: Path) -> Path:
                 "--allow-overwrite=true",
                 "--file-allocation=none",
                 "--console-log-level=warn",
+                "-U",
+                DEFAULT_HTTP_UA,
                 "-d",
                 str(dest.parent),
                 "-o",
@@ -239,6 +287,8 @@ def download_with_resume(url: str, dest: Path) -> Path:
     base_cmd = [
         "curl",
         "-fSL",
+        "-A",
+        DEFAULT_HTTP_UA,
         "--retry",
         "8",
         "--retry-delay",

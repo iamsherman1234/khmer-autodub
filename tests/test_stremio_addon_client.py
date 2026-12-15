@@ -1,6 +1,8 @@
 """Unit tests for Stremio addon URL normalization, size parsing, catalog, and stream sorting."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from stremio_addon_client import (
     StremioAddonClient,
+    load_configured_addons,
     normalize_addon_base,
     parse_resolution_p,
     parse_size_gb,
@@ -146,6 +149,50 @@ class TestStremioAddonClient(unittest.TestCase):
         self.assertEqual(meta["cast"][0]["suggested_archetype"], "male_adult")
         self.assertEqual(meta["cast"][1]["gender"], "female")
         self.assertEqual(meta["cast"][1]["suggested_archetype"], "female_warrior")
+
+    def test_load_configured_addons_and_behavior_hints_parsing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                'PENGU_ADDON_URL=https://pengu.uk/%7B%22auth_token%22%3A%22tok%22%7D/manifest.json\n'
+                'EXTRA_STREAM_ADDONS_JSON=[{"id":"extra1","name":"Extra One","url":"https://ex.local/manifest.json"}]\n',
+                encoding="utf-8",
+            )
+            with patch.dict("os.environ", {}, clear=True):
+                addons = load_configured_addons(env_file)
+                ids = [a["id"] for a in addons]
+                self.assertIn("pengu", ids)
+                self.assertIn("extra1", ids)
+                pengu = next(a for a in addons if a["id"] == "pengu")
+                self.assertEqual(
+                    pengu["base_url"],
+                    "https://pengu.uk/%7B%22auth_token%22%3A%22tok%22%7D",
+                )
+
+        client = StremioAddonClient(
+            addons=({"id": "pengu", "name": "PenguPlay", "base_url": "https://pengu.local", "kind": "stream"},)
+        )
+        fake_resp = {
+            "streams": [
+                {"name": "donate", "externalUrl": "https://pengu.uk/donate"},
+                {
+                    "name": "2Peckle 1080p",
+                    "description": "WEB-DL HEVC",
+                    "url": "https://pengu.uk/play/abc123",
+                    "behaviorHints": {
+                        "videoSize": 2336227328,
+                        "filename": "Movie.2026.2160p.WEB-DL.H.265.mkv|^|1080pHLSWEB-DLHEVC",
+                    },
+                },
+            ]
+        }
+        with patch("stremio_addon_client._fetch_json", return_value=fake_resp):
+            streams = client.list_streams("tt28535715", source="pengu")["streams"]
+        self.assertEqual(len(streams), 1)
+        self.assertEqual(streams[0]["size_gb"], 2.18)
+        self.assertEqual(streams[0]["resolution_p"], 1080)
+        self.assertTrue(streams[0]["is_hevc"])
+        self.assertTrue(streams[0]["is_hls"])
 
 
 if __name__ == "__main__":

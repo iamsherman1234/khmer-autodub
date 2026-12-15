@@ -15,6 +15,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
   - Local LLM Proxy (`127.0.0.1:4041/v1`). Subtitle translation uses `gemini-3.6-flash`; `khmer-autodub` cast tagging pins faster non-thinking `LLM_CAST_MODEL=gemini-3.1-flash-lite-preview` in local `.env` (`60` cues in ~`6.8s` vs `25–48s` per `25` cues).
   - Multi-Account Colab Pool (`~/.config/colab-pool/`): 10 authenticated Google accounts (`default`, `acc2`–`acc10`) rotated automatically across shards and `HTTP 503` capacity limits. `HF_TOKEN` is stored in `.env` and injected into the Colab `dub_worker.py` subprocess environment.
   - Metadata Enrichment: Reuses `TMDB_API_KEY` from `../khmer-autosub-addon/.env` (or local `.env`) alongside Cinemeta for live actor/character/gender/genre resolution (`/api/addon/meta`).
+  - Tokenized Stream Addons: Secret source URLs (`PENGU_ADDON_URL`, `EXTRA_STREAM_ADDONS_JSON`) live strictly in git-ignored `.env` and are loaded automatically by `load_configured_addons()` (`stremio_addon_client.py`). `media_utils.download_with_resume()` runs `probe_redirect_manifest()` to detect `/play/...` → `.m3u8`/`.mpd` HTTP redirects before downloading.
 
 ---
 
@@ -69,7 +70,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 ## 4. Operational Checklists
 
 - **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.
-- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`65` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`66` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
 
 ---
 

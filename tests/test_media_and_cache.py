@@ -118,6 +118,7 @@ class TestMediaAndCache(unittest.TestCase):
                 self.assertTrue(is_complete_media_file(f, expected_bytes=2100, min_ratio=0.95))
 
             with (
+                patch("media_utils.probe_redirect_manifest", return_value=None),
                 patch("media_utils.probe_remote_headers", return_value=(2048, False)),
                 patch("media_utils.is_complete_media_file", return_value=True),
                 patch("media_utils.subprocess.run") as mocked_run,
@@ -125,6 +126,15 @@ class TestMediaAndCache(unittest.TestCase):
                 got = download_with_resume("http://127.0.0.1:7220/dl/movie.mp4", f)
                 self.assertEqual(got, f)
                 mocked_run.assert_not_called()
+
+            with (
+                patch("media_utils.probe_redirect_manifest", return_value="https://hls.cdn.net/stream.m3u8?sign=1"),
+                patch("media_utils.is_complete_media_file", return_value=False),
+                patch("media_utils._download_manifest_stream", return_value=f) as mocked_hls,
+            ):
+                got = download_with_resume("https://pengu.uk/play/xyz", f)
+                self.assertEqual(got, f)
+                mocked_hls.assert_called_once_with("https://hls.cdn.net/stream.m3u8?sign=1", f)
 
     def test_upload_file_chunked_splits_and_assembles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:

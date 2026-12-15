@@ -150,17 +150,58 @@ def suggest_archetype_for_credit(
     return "male_adult" if order == 0 else "female_warm"
 
 
+def load_configured_addons(env_path: Path = DEFAULT_AUTODUB_ENV) -> tuple[dict[str, str], ...]:
+    """Return DEFAULT_ADDONS extended with env-configured tokenized stream addons."""
+    addons: list[dict[str, str]] = [dict(a) for a in DEFAULT_ADDONS]
+    seen_ids = {a["id"] for a in addons}
+
+    def _add(aid: str, name: str, raw_url: str, kind: str = "stream") -> None:
+        clean_id = aid.strip()
+        if not clean_id or clean_id in seen_ids or not raw_url.strip():
+            return
+        try:
+            base = normalize_addon_base(raw_url)
+        except ValueError:
+            return
+        addons.append({"id": clean_id, "name": name.strip() or clean_id, "base_url": base, "kind": kind})
+        seen_ids.add(clean_id)
+
+    pengu_url = read_env_value("PENGU_ADDON_URL", env_path).strip()
+    if pengu_url:
+        _add("pengu", "PenguPlay", pengu_url, kind="stream")
+
+    extra_raw = read_env_value("EXTRA_STREAM_ADDONS_JSON", env_path).strip()
+    if extra_raw:
+        try:
+            extra_items = json.loads(extra_raw)
+        except ValueError:
+            extra_items = []
+        if isinstance(extra_items, list):
+            for idx, item in enumerate(extra_items):
+                if not isinstance(item, dict):
+                    continue
+                _add(
+                    str(item.get("id") or f"custom_{idx + 1}"),
+                    str(item.get("name") or f"Addon {idx + 1}"),
+                    str(item.get("base_url") or item.get("url") or ""),
+                    str(item.get("kind") or "stream"),
+                )
+
+    return tuple(addons)
+
+
 class StremioAddonClient:
     """Resolves movies, series, and video streams from preset or custom Stremio addons."""
 
     def __init__(
         self,
-        addons: tuple[dict[str, str], ...] = DEFAULT_ADDONS,
+        addons: tuple[dict[str, str], ...] | None = None,
         cinemeta_base: str = DEFAULT_CINEMETA_BASE,
         tmdb_base: str = DEFAULT_TMDB_BASE,
         tmdb_api_key: str | None = None,
+        env_path: Path = DEFAULT_AUTODUB_ENV,
     ) -> None:
-        self.addons = list(addons)
+        self.addons = list(load_configured_addons(env_path) if addons is None else addons)
         self.addons_by_id = {a["id"]: a for a in self.addons}
         self.cinemeta_base = cinemeta_base.rstrip("/")
         self.tmdb_base = tmdb_base.rstrip("/")
@@ -307,13 +348,22 @@ class StremioAddonClient:
                         continue
                     s_name = str(s.get("name") or "").strip()
                     s_title = str(s.get("title") or s.get("description") or "").strip()
+                    bh = s.get("behaviorHints") if isinstance(s.get("behaviorHints"), dict) else {}
+                    bh_file = str(bh.get("filename") or "").strip()
                     decoded_url = urllib.parse.unquote(stream_url)
-                    combined = f"{s_name}\n{s_title}\n{decoded_url}"
+                    combined = f"{s_name}\n{s_title}\n{bh_file}\n{decoded_url}"
                     size_gb = parse_size_gb(f"{s_name}\n{s_title}")
-                    resolution_p = parse_resolution_p(combined)
+                    if size_gb is None and isinstance(bh.get("videoSize"), (int, float)) and bh["videoSize"] > 0:
+                        size_gb = round(float(bh["videoSize"]) / (1024.0 ** 3), 2)
+                    resolution_p = parse_resolution_p(f"{s_name}\n{s_title}\n{decoded_url}") or parse_resolution_p(bh_file)
                     low_comb = combined.lower()
-                    is_hls = ".m3u8" in stream_url.lower()
-                    is_mp4 = ".mp4" in f"{s_name}\n{s_title}".lower() or stream_url.lower().split("?", 1)[0].endswith(".mp4")
+                    is_hls = ".m3u8" in stream_url.lower() or bool(
+                        re.search(r"(?:^|[^a-z0-9])(?:4k|2160p|1080p|720p|480p)?hls(?:[^a-z0-9]|$)", bh_file.lower())
+                    )
+                    is_mp4 = (
+                        ".mp4" in f"{s_name}\n{s_title}\n{bh_file}".lower()
+                        or stream_url.lower().split("?", 1)[0].endswith(".mp4")
+                    )
                     is_h264 = any(tok in low_comb for tok in ("h264", "h.264", "x264", "avc"))
                     is_hevc = any(tok in low_comb for tok in ("h265", "h.265", "x265", "hevc"))
                     oversized = bool(size_gb is not None and size_gb > MAX_DIRECT_UPLOAD_GB)
