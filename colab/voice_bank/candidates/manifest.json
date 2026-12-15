@@ -135,6 +135,96 @@
       "source_kind": "human",
       "source_snr_db": 44.0,
       "clips_used": 1
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv4_animation1",
+      "local_file": "male_adult__khdv4_animation1.wav",
+      "f0_hz": 140.4,
+      "band_dist": 0.0,
+      "source_kind": "animation",
+      "source_snr_db": 24.0,
+      "clips_used": 5
+    },
+    {
+      "archetype": "female_young",
+      "candidate": "khdv4_animation2",
+      "local_file": "female_young__khdv4_animation2.wav",
+      "f0_hz": 226.4,
+      "band_dist": 0.0,
+      "source_kind": "animation",
+      "source_snr_db": 18.4,
+      "clips_used": 1
+    },
+    {
+      "archetype": "female_warm",
+      "candidate": "khdv4_human1",
+      "local_file": "female_warm__khdv4_human1.wav",
+      "f0_hz": 324.3,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 42.1,
+      "clips_used": 5
+    },
+    {
+      "archetype": "female_young",
+      "candidate": "khdv4_human2",
+      "local_file": "female_young__khdv4_human2.wav",
+      "f0_hz": 316.8,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 44.1,
+      "clips_used": 3
+    },
+    {
+      "archetype": "female_mature",
+      "candidate": "khdv4_human3",
+      "local_file": "female_mature__khdv4_human3.wav",
+      "f0_hz": 180.8,
+      "band_dist": 24.2,
+      "source_kind": "human",
+      "source_snr_db": 44.9,
+      "clips_used": 3
+    },
+    {
+      "archetype": "female_soft",
+      "candidate": "khdv4_human4",
+      "local_file": "female_soft__khdv4_human4.wav",
+      "f0_hz": 210.5,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 27.5,
+      "clips_used": 3
+    },
+    {
+      "archetype": "female_warrior",
+      "candidate": "khdv4_human5",
+      "local_file": "female_warrior__khdv4_human5.wav",
+      "f0_hz": 272.7,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 44.0,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv4_human6",
+      "local_file": "male_adult__khdv4_human6.wav",
+      "f0_hz": 126.3,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 41.1,
+      "clips_used": 5
+    },
+    {
+      "archetype": "female_child",
+      "candidate": "khdv4_human7",
+      "local_file": "female_child__khdv4_human7.wav",
+      "f0_hz": 285.7,
+      "band_dist": 13.7,
+      "source_kind": "human",
+      "source_snr_db": 37.7,
+      "clips_used": 1
     }
   ]
 }

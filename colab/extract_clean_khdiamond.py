@@ -317,7 +317,7 @@ def _cluster_group(segs: list[dict], device: str, extractor, sv_model) -> list[d
     else:
         labels = AgglomerativeClustering(
             n_clusters=None,
-            distance_threshold=0.28,
+            distance_threshold=0.18,
             metric="cosine",
             linkage="average",
         ).fit_predict(mat).tolist()
