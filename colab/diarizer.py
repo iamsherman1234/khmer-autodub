@@ -251,7 +251,7 @@ def _f0_band_distance(arch: str, f0: float | None) -> float:
 
 def is_cue_f0_out_of_gender(arch: str, f0: float | None) -> bool:
     """Return True when an adult voiced cue crosses gender F0 boundaries."""
-    if f0 is None or arch in {"male_boy", "female_child"}:
+    if f0 is None or arch.startswith("cand:") or arch in {"male_boy", "female_child"}:
         return False
     if arch.startswith("male_"):
         return f0 > 175.0
@@ -559,7 +559,7 @@ def build_khmer_cast_bank(
             arch, deliv = item
         else:
             arch, deliv = item, "normal"
-        if arch not in CAST_SPECS:
+        if arch not in CAST_SPECS and not arch.startswith("cand:"):
             arch = "female_warm"
         if deliv not in DELIVERY_STYLES:
             deliv = "normal"
@@ -568,6 +568,33 @@ def build_khmer_cast_bank(
     # Ensure base normal prototype exists first so urgent/soft variants preserve verified voice gender/timbre
     needed_normals = {arch for arch, _ in normalized_pairs}
     for arch in sorted(needed_normals):
+        if arch.startswith("cand:"):
+            cand_name = Path(arch[5:]).name
+            cand_src = VOICE_BANK_DIR / "candidates" / cand_name
+            base_arch = cand_name[:-4].partition("__")[0]
+            if base_arch not in CAST_SPECS:
+                base_arch = "female_warm"
+            _, base_text = CAST_SPECS[base_arch]
+            norm_wav = cast_dir / f"cast_cand_{cand_src.stem}__normal.wav"
+            if cand_src.is_file():
+                shutil.copy2(cand_src, norm_wav)
+                print(f"[cast] Using direct candidate '{cand_name}' for '{arch}'", flush=True)
+            else:
+                style_desc, base_text = CAST_SPECS[base_arch]
+                norm_wav = _generate_verified_voice(
+                    model=model,
+                    sr=sr,
+                    arch=base_arch,
+                    deliv="normal",
+                    style_desc=style_desc,
+                    prompt_text=base_text,
+                    out_wav=norm_wav,
+                    trim_fn=trim_fn,
+                )
+            if (arch, "normal") in normalized_pairs:
+                bank[(arch, "normal")] = (str(norm_wav), base_text)
+            continue
+
         style_desc, base_text = CAST_SPECS[arch]
         norm_wav = _generate_verified_voice(
             model=model,
@@ -584,6 +611,10 @@ def build_khmer_cast_bank(
 
     for arch, deliv in sorted(normalized_pairs):
         if deliv == "normal":
+            continue
+        if arch.startswith("cand:"):
+            norm_wav, norm_text = bank[(arch, "normal")]
+            bank[(arch, deliv)] = (norm_wav, norm_text)
             continue
         style_desc, _ = CAST_SPECS[arch]
         deliv_desc, deliv_text = DELIVERY_STYLES[deliv]

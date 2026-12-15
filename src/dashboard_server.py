@@ -73,6 +73,24 @@ def make_handler(
     preview_lock = threading.Lock()
     preview_tasks: dict[str, dict[str, Any]] = {}
 
+    def _is_valid_cast_choice(raw_val: str) -> bool:
+        val = str(raw_val or "").strip()
+        if val in VALID_ARCHETYPES:
+            return True
+        if not val.startswith("cand:"):
+            return False
+        raw_name = val[5:]
+        safe_name = Path(raw_name).name
+        if (
+            not raw_name
+            or safe_name != raw_name
+            or "/" in raw_name
+            or "\\" in raw_name
+            or not safe_name.endswith(".wav")
+        ):
+            return False
+        return (bank_dir / "candidates" / safe_name).is_file()
+
     def _load_active_selections() -> dict[str, str]:
         sel_path = bank_dir / "active_selections.json"
         if not sel_path.is_file():
@@ -427,6 +445,7 @@ def make_handler(
                 try:
                     payload = addon_client.get_media_metadata(media_id=mid, media_type=mtype)
                     payload["archetypes"] = list(VALID_ARCHETYPES)
+                    payload["candidates"] = _build_voice_bank_payload()["all_candidates"]
                     return self._send_json(200, payload)
                 except ValueError as exc:
                     return self._send_json(400, {"error": str(exc)})
@@ -571,6 +590,7 @@ def make_handler(
                                         "counts": dict(counts),
                                         "total_cues": len(plan.get("cues") or []),
                                         "archetypes": list(VALID_ARCHETYPES),
+                                        "candidates": _build_voice_bank_payload()["all_candidates"],
                                     }
                                     with preview_lock:
                                         task["status"] = "ready"
@@ -626,9 +646,9 @@ def make_handler(
                     cast_overrides: dict[str, str] = {}
                     if isinstance(raw_ov, dict):
                         cast_overrides = {
-                            str(k): str(v)
+                            str(k): str(v).strip()
                             for k, v in raw_ov.items()
-                            if str(v) in VALID_ARCHETYPES
+                            if _is_valid_cast_choice(str(v))
                         }
                     job = store.enqueue(
                         title=str(body["title"]),

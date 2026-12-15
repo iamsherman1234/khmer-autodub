@@ -384,6 +384,26 @@ class TestDashboardServer(unittest.TestCase):
                         self.assertEqual(mdata["cast"][0]["actor"], "Ryan Gosling")
                         self.assertEqual(mdata["suggested_voice_profile"], "human")
                         self.assertIn("male_adult", mdata["archetypes"])
+                        self.assertEqual(mdata["candidates"][0]["name"], "male_boy__cand2.wav")
+
+                cand_job_req = urllib.request.Request(
+                    f"{base}/api/jobs",
+                    data=json.dumps({
+                        "title": "Muppet Test",
+                        "media_id": "tt0074028",
+                        "video_url": "https://cdn.example/muppet.mp4",
+                        "cast_overrides": {
+                            "Rowlf": "cand:male_boy__cand2.wav",
+                            "Bad": "cand:../evil.wav",
+                        },
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(cand_job_req) as jr:
+                    self.assertEqual(jr.status, 201)
+                    jdata = json.loads(jr.read().decode())
+                    self.assertEqual(jdata["cast_map"], {"Rowlf": "cand:male_boy__cand2.wav"})
             finally:
                 server.shutdown()
                 server.server_close()

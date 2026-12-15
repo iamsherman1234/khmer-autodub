@@ -270,6 +270,22 @@ async function loadCatalog(browseTrending = false) {
 }
 
 let metaRolePicks = {};
+let vbAllCandidates = [];
+
+function _buildCastOptions(archs, selectedVal) {
+  const roleOpts = (archs || []).map(
+    a => `<option value="${esc(a)}" ${a === selectedVal ? 'selected' : ''}>${esc(a)}</option>`
+  ).join('');
+  const cands = vbAllCandidates || [];
+  if (!cands.length) return roleOpts;
+  const candOpts = cands.map(c => {
+    const val = 'cand:' + c.name;
+    const f0 = c.f0_hz != null ? ` (${c.f0_hz} Hz)` : '';
+    const tag = c.guessed_archetype ? ` · ${c.guessed_archetype}` : '';
+    return `<option value="${esc(val)}" ${val === selectedVal ? 'selected' : ''}>${esc((c.label || c.name) + f0 + tag)}</option>`;
+  }).join('');
+  return `<optgroup label="14 Actor Roles">${roleOpts}</optgroup><optgroup label="Harvested Candidates (${cands.length})">${candOpts}</optgroup>`;
+}
 
 function _normRole(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -314,6 +330,7 @@ async function loadMediaMeta(mediaId, mediaType = 'movie') {
     if (vpSel && vpSel.value === 'auto') {
       document.getElementById('formMsg').textContent = 'Metadata loaded · Auto Voice Bank detected: ' + suggested.toUpperCase() + (genres ? ' (' + genres + ')' : '');
     }
+    if (Array.isArray(data.candidates)) vbAllCandidates = data.candidates;
     const archs = data.archetypes || [];
     const cast = data.cast || [];
     const header = `
@@ -336,17 +353,17 @@ async function loadMediaMeta(mediaId, mediaType = 'movie') {
       const curArch = metaRolePicks[roleKey] || c.suggested_archetype || 'female_warm';
       if (roleKey) castOverrides[roleKey] = curArch;
       return `
-        <div class="item">
-          <div style="display:flex; gap:8px; align-items:center; min-width:0;">
+        <div class="item" style="flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; gap:8px; align-items:center; min-width:180px; flex:1;">
             ${c.profile_url ? `<img src="${esc(c.profile_url)}" loading="lazy" alt="" style="width:28px; height:28px; border-radius:50%; object-fit:cover;" />` : ''}
             <div style="min-width:0;">
               <div><strong>${esc(charName || c.actor)}</strong>${c.actor && charName && c.actor !== charName ? ` <span class="meta">· ${esc(c.actor)}</span>` : ''}</div>
               <div class="meta">${esc(c.gender || 'unknown')} · auto: ${esc(c.suggested_archetype || '')}</div>
             </div>
           </div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <select data-role="${esc(roleKey)}" style="width:auto; min-width:155px;" onchange="onMetaRoleSelect(this)">
-              ${archs.map(a => `<option value="${esc(a)}" ${a === curArch ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+          <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+            <select data-role="${esc(roleKey)}" style="width:auto; min-width:190px; max-width:260px;" onchange="onMetaRoleSelect(this)">
+              ${_buildCastOptions(archs, curArch)}
             </select>
             <button type="button" class="sec" data-role="${esc(roleKey)}" style="padding:7px 10px; min-width:36px;" title="Play selected voice" onclick="toggleCastVoice(this)">▶</button>
           </div>
@@ -518,7 +535,10 @@ function toggleCastVoice(btn) {
   const spk = btn.dataset.speaker || '';
   const roleKey = btn.dataset.role || '';
   const arch = (sel && sel.value) || castOverrides[spk] || metaRolePicks[roleKey] || 'female_warm';
-  const audio = new Audio('/api/voice-bank/file/cast_' + encodeURIComponent(arch) + '__normal.wav?v=' + Date.now());
+  const voiceUrl = arch.startsWith('cand:')
+    ? '/api/voice-bank/file/' + encodeURIComponent(arch.slice(5)) + '?v=' + Date.now()
+    : '/api/voice-bank/file/cast_' + encodeURIComponent(arch) + '__normal.wav?v=' + Date.now();
+  const audio = new Audio(voiceUrl);
   castPreviewAudio = audio;
   castPreviewBtn = btn;
   btn.textContent = '⏹';
@@ -577,6 +597,7 @@ async function previewCast() {
         await new Promise(r => setTimeout(r, 2500));
         continue;
       }
+      if (Array.isArray(data.candidates)) vbAllCandidates = data.candidates;
       const castMap = Object.assign({}, data.cast_map || {});
       const counts = data.counts || {};
       const archs = data.archetypes || [];
@@ -595,11 +616,11 @@ async function previewCast() {
       stopCastAudio();
       box.style.display = 'flex';
       box.innerHTML = entries.map(([spk, arch]) => `
-        <div class="item">
-          <div><strong>${esc(spk)}</strong> <span class="meta">(${counts[spk] || 0} cues)</span></div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <select data-speaker="${esc(spk)}" style="width:auto; min-width:170px;" onchange="onCastSelect(this)">
-              ${archs.map(a => `<option value="${esc(a)}" ${a === arch ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+        <div class="item" style="flex-wrap:wrap; gap:8px;">
+          <div style="flex:1; min-width:150px;"><strong>${esc(spk)}</strong> <span class="meta">(${counts[spk] || 0} cues)</span></div>
+          <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+            <select data-speaker="${esc(spk)}" style="width:auto; min-width:190px; max-width:260px;" onchange="onCastSelect(this)">
+              ${_buildCastOptions(archs, arch)}
             </select>
             <button type="button" class="sec" data-speaker="${esc(spk)}" style="padding:7px 10px; min-width:36px;" title="Play selected voice" onclick="toggleCastVoice(this)">▶</button>
           </div>
@@ -726,6 +747,7 @@ async function loadVoiceBank() {
   const box = document.getElementById('voiceBankList');
   const voices = data.voices || [];
   const allCandidates = data.all_candidates || [];
+  vbAllCandidates = allCandidates;
   const archetypes = (data.archetypes && data.archetypes.length)
     ? data.archetypes
     : voices.map(v => v.archetype);

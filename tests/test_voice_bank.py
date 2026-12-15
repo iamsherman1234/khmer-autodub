@@ -139,6 +139,34 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
             self.assertEqual(len(model.calls), 0)
             self.assertTrue((cast_dir / "cast_male_adult__normal.wav").exists())
 
+        # Direct per-character candidate ("cand:<file>.wav") bypasses TTS synthesis & gender rejection
+        with tempfile.TemporaryDirectory() as tmp:
+            bank_dir = Path(tmp) / "voice_bank"
+            (bank_dir / "candidates").mkdir(parents=True)
+            cast_dir = Path(tmp) / "work_cast"
+            _write_wav_mono(bank_dir / "candidates" / "male_boy__cand2.wav", _synth_tone(215.0), 24000)
+            model = _StubModel([])
+            cand_arch = "cand:male_boy__cand2.wav"
+            with patch.object(diarizer, "VOICE_BANK_DIR", bank_dir):
+                bank = build_khmer_cast_bank(
+                    model=model,
+                    sr=24000,
+                    cast_requests={(cand_arch, "normal"), (cand_arch, "urgent")},
+                    cast_dir=cast_dir,
+                    trim_fn=lambda wav, _sr: wav,
+                )
+            self.assertEqual(len(model.calls), 0)
+            self.assertEqual(bank[(cand_arch, "normal")][0], bank[(cand_arch, "urgent")][0])
+            self.assertFalse(is_cue_f0_out_of_gender(cand_arch, 215.0))
+
+        sys.path.insert(0, str(ROOT_DIR / "src"))
+        from vps_run_colab import _apply_cast_overrides
+        merged_plan = _apply_cast_overrides(
+            {"speaker_to_archetype": {"Rowlf": "male_commander"}, "cues": []},
+            {"Rowlf_the_Dog_/_Dr._Teeth": "cand:male_boy__cand2.wav"},
+        )
+        self.assertEqual(merged_plan["speaker_to_archetype"]["Rowlf"], "cand:male_boy__cand2.wav")
+
         self.assertTrue(is_cue_f0_out_of_gender("male_adult", 215.0))
         self.assertFalse(is_cue_f0_out_of_gender("male_adult", 125.0))
         self.assertTrue(is_cue_f0_out_of_gender("female_warm", 115.0))

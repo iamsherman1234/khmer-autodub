@@ -485,13 +485,23 @@ def resolve_voice_profile(
     return "animation" if any(h in lower_title for h in anim_hints) else "human"
 
 
+def _is_valid_cast_target(val: str) -> bool:
+    if val in VALID_ARCHETYPES:
+        return True
+    if not val.startswith("cand:"):
+        return False
+    raw = val[5:]
+    safe = Path(raw).name
+    return bool(raw) and safe == raw and "/" not in raw and "\\" not in raw and safe.endswith(".wav")
+
+
 def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None) -> dict:
     if not cast_overrides:
         return plan_obj
     spk_map = dict(plan_obj.get("speaker_to_archetype") or {})
     norm_overrides: dict[str, str] = {}
     for k, v in cast_overrides.items():
-        if v not in VALID_ARCHETYPES:
+        if not _is_valid_cast_target(v):
             continue
         nk = re.sub(r"[^a-z0-9]+", " ", str(k).lower()).strip()
         if nk:
@@ -499,7 +509,7 @@ def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None)
     changed: dict[str, str] = {}
     for spk in list(spk_map.keys()):
         arch = cast_overrides.get(spk)
-        if arch not in VALID_ARCHETYPES:
+        if not _is_valid_cast_target(str(arch or "")):
             norm_spk = re.sub(r"[^a-z0-9]+", " ", spk.lower()).strip()
             arch = norm_overrides.get(norm_spk)
             if not arch and norm_spk:
@@ -508,7 +518,7 @@ def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None)
                     if norm_spk in nk.split() or any(t in nk.split() for t in spk_toks):
                         arch = nv
                         break
-        if arch in VALID_ARCHETYPES and spk_map[spk] != arch:
+        if arch and _is_valid_cast_target(arch) and spk_map[spk] != arch:
             spk_map[spk] = arch
             changed[spk] = arch
     if not changed:
@@ -954,6 +964,24 @@ def main() -> None:
             print(f"[cast] Selecting '{resolved_profile}' voice bank ({len(bank_wavs)} anchors)", flush=True)
             for wav_p in bank_wavs:
                 uploads.append((wav_p, f"{remote_dir}/voice_bank/{wav_p.name}"))
+            sel_json = voice_bank_dir / "active_selections.json"
+            if sel_json.is_file():
+                uploads.append((sel_json, f"{remote_dir}/voice_bank/active_selections.json"))
+
+        if cast_plan_local is not None and cast_plan_local.is_file():
+            try:
+                plan_data = json.loads(cast_plan_local.read_text(encoding="utf-8"))
+                cand_names = {
+                    Path(str(v)[5:]).name
+                    for v in (plan_data.get("speaker_to_archetype") or {}).values()
+                    if str(v).startswith("cand:")
+                }
+                for cand_name in sorted(cand_names):
+                    cand_p = bank_root / "candidates" / cand_name
+                    if cand_p.is_file():
+                        uploads.append((cand_p, f"{remote_dir}/voice_bank/candidates/{cand_name}"))
+            except ValueError:
+                pass
 
         if use_vps_audio_flow:
             assert local_audio_m4a is not None
