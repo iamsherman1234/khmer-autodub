@@ -26,6 +26,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
   - **Approved `female_child`:** Candidate `#2` (`female_child__cand2.wav`, `230.8 Hz`, Pixeldrain `yns9FUZj`). Rejected `#3` and earlier synthetic child takes.
   - **Approved `male_boy`:** Candidate `#1` active (`male_boy__cand1.wav`, `211.9 Hz`, `89oQJEyM`); Candidate `#2` also kept (`171.4 Hz`, `1NtzeDbz`). Candidate `#3` rejected.
   - **Approved KHDiamond Clones (`colab/voice_bank/candidates/`):** `khd_human1` (`152.4 Hz`, `qvDVU565`), `khd_human2` (`328.8 Hz`, `aa86NbDg`), `khd_anim1` (`162.4 Hz`, `zGtc8VWY`), `khd_anim3` (`151.9 Hz`, `6TQ26Qyj`) extracted from verified KHDiamond human/animation streams.
+  - **Voicebox-Style KHDiamond Cloner (`src/khdiamond_cloner.py` + `colab/extract_clean_khdiamond.py`):** Cherry-picked Voicebox's (`jamiepine/voicebox`) multi-clip SNR composite builder (`build_composite_reference`, `10–16s` stitched solo speech with `150ms` gaps), `-20 dB` RMS loudness normalization (`normalize_audio_rms`, `0.85` peak clamp), Ward/Average cosine silhouette clustering, and distinct F0-slot assignment + up to 4 pitch-verified VoxCPM2 takes per actor, publishing directly into `candidates/manifest.json`. Note: Voicebox itself does not ship Khmer in its 8 commercial TTS engines (`OmniVoice` requires custom enum changes and is `CC-BY-NC`), so using Voicebox's audio/clustering workflow into `VoxCPM2` gives native Khmer cloning.
 - **Multi-Layer Pitch & Gender Verification:**
   - `colab/diarizer.py` calibrates 14 archetypes via `_VOICE_F0_BANDS`, runs up to 6 pitch-checked generations (`estimate_voice_f0`), and prefers pre-vetted `VOICE_BANK_DIR` anchors.
   - `colab/dub_worker.py` runs per-cue F0 gender validation on segments `>= 0.4s` and retries with `cfg + 0.4` if voice gender drifts.
@@ -70,7 +71,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 ## 4. Operational Checklists
 
 - **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.
-- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`67` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`70` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
 
 ---
 

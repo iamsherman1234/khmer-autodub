@@ -85,6 +85,26 @@
       "local_file": "male_brisk__khd_anim1.wav",
       "f0_hz": 162.4,
       "pixeldrain_url": "https://pixeldrain.com/u/zGtc8VWY"
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv2_human1",
+      "local_file": "male_adult__khdv2_human1.wav",
+      "f0_hz": 89.2,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 25.8,
+      "clips_used": 4
+    },
+    {
+      "archetype": "female_warm",
+      "candidate": "khdv2_human2",
+      "local_file": "female_warm__khdv2_human2.wav",
+      "f0_hz": 263.7,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 32.6,
+      "clips_used": 3
     }
   ]
 }

@@ -1,4 +1,4 @@
-"""Extract high-SNR solo actor voices from KhDiamond HLS slices (Demucs + SNR gate + WavLM + VoxCPM2)."""
+"""Extract high-SNR solo actor voices from KhDiamond streams using Voicebox-style SNR gating, clustering, and VoxCPM2 cloning."""
 
 from __future__ import annotations
 
@@ -14,6 +14,50 @@ if str(WORK_DIR) not in sys.path:
     sys.path.insert(0, str(WORK_DIR))
 
 from diarizer import CAST_SPECS, _VOICE_F0_BANDS, _f0_band_distance, estimate_voice_f0
+
+
+def ensure_clone_deps() -> None:
+    """Install Demucs / VoxCPM / sklearn runtime deps when running on a fresh Colab T4."""
+    pkgs = []
+    for mod, pkg in (
+        ("soundfile", "soundfile"),
+        ("sklearn", "scikit-learn"),
+        ("librosa", "librosa"),
+        ("transformers", "transformers"),
+        ("demucs", "demucs"),
+        ("voxcpm", "voxcpm"),
+    ):
+        try:
+            __import__(mod)
+        except ImportError:
+            pkgs.append(pkg)
+    if pkgs:
+        print(f"[khd-setup] Installing: {', '.join(pkgs)}", flush=True)
+        subprocess.check_call([sys.executable, "-m", "pip", "install", *pkgs])
+
+
+def normalize_audio_rms(audio, target_db: float = -20.0, peak_limit: float = 0.85):
+    """Voicebox-style RMS loudness normalization with soft peak clamping."""
+    import numpy as np
+
+    arr = np.asarray(audio, dtype=np.float32)
+    if arr.size == 0:
+        return arr
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    if rms > 1e-6:
+        gain = (10.0 ** (target_db / 20.0)) / rms
+        arr = arr * gain
+    return np.clip(arr, -peak_limit, peak_limit).astype(np.float32)
+
+
+def _resample_linear(audio, src_sr: int, target_sr: int):
+    import numpy as np
+
+    if src_sr == target_sr or len(audio) == 0:
+        return np.asarray(audio, dtype=np.float32)
+    ratio = target_sr / float(src_sr)
+    idx = (np.arange(int(round(len(audio) * ratio))) / ratio).astype(np.int64)
+    return np.asarray(audio[np.clip(idx, 0, len(audio) - 1)], dtype=np.float32)
 
 
 def _trim_silence(audio, sr: int, threshold: float = 0.008, pad_ms: int = 45):
@@ -91,8 +135,8 @@ def _extract_clean_snr_segments(
                 in_seg = False
                 gaps = 0
 
-    min_len = int(sr * 2.3)
-    max_len = int(sr * 5.0)
+    min_len = int(sr * 1.4)
+    max_len = int(sr * 8.0)
     seg_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict] = []
     for idx, (s, e) in enumerate(spans):
@@ -105,7 +149,7 @@ def _extract_clean_snr_segments(
         b_clip = bg[s:e_cap]
         v_rms = float(np.sqrt(np.mean(v_clip**2)))
         b_rms = float(np.sqrt(np.mean(b_clip**2))) if len(b_clip) else 0.0
-        if v_rms < 0.028:
+        if v_rms < 0.025:
             continue
         snr_db = float(20.0 * np.log10(v_rms / (b_rms + 1e-6)))
         if snr_db < min_snr_db:
@@ -114,29 +158,113 @@ def _extract_clean_snr_segments(
         if f0 is None or f0 < 70.0 or f0 > 350.0:
             continue
 
-        # Lightly attenuate low rumble (<85 Hz) and normalize to -2 dBFS for clean reference
-        peak = float(np.max(np.abs(v_clip)))
-        if peak > 1e-4:
-            v_clip = v_clip * (0.79 / peak)
+        v_norm = normalize_audio_rms(v_clip, target_db=-20.0, peak_limit=0.85)
         out_p = seg_dir / f"{prefix}_{idx:04d}.wav"
-        sf.write(out_p, v_clip, sr)
+        sf.write(out_p, v_norm, sr)
         results.append(
             {
                 "path": str(out_p),
+                "start_s": round(s / sr, 2),
+                "end_s": round(e_cap / sr, 2),
                 "f0": float(f0),
                 "rms": v_rms,
                 "snr_db": round(snr_db, 1),
-                "dur_s": round(len(v_clip) / sr, 2),
+                "dur_s": round(len(v_norm) / sr, 2),
             }
         )
     return results
+
+
+def build_composite_reference(
+    items: list[dict],
+    out_path: Path,
+    target_sr: int = 24000,
+    target_s: float = 10.0,
+    max_s: float = 16.0,
+    gap_s: float = 0.15,
+) -> dict:
+    """Voicebox-style builder: stitch top-SNR solo lines chronologically with 150ms silence gaps."""
+    import numpy as np
+    import soundfile as sf
+
+    ranked = sorted(items, key=lambda x: (x.get("snr_db", 0.0), x.get("dur_s", 0.0)), reverse=True)
+    chosen: list[dict] = []
+    total = 0.0
+    for item in ranked:
+        dur = float(item.get("dur_s") or 0.0)
+        if dur < 1.2:
+            continue
+        if chosen and total + dur > max_s:
+            continue
+        chosen.append(item)
+        total += dur
+        if total >= target_s:
+            break
+
+    if not chosen:
+        chosen = ranked[:1]
+    chosen.sort(key=lambda x: (str(x.get("path", "")), float(x.get("start_s", 0.0))))
+
+    gap = np.zeros(int(round(gap_s * target_sr)), dtype=np.float32)
+    parts: list = []
+    for item in chosen:
+        wav, sr = sf.read(item["path"], dtype="float32")
+        if wav.ndim > 1:
+            wav = wav.mean(axis=1)
+        wav = normalize_audio_rms(_resample_linear(wav, sr, target_sr), target_db=-20.0, peak_limit=0.85)
+        if parts:
+            parts.append(gap)
+        parts.append(wav)
+
+    composite = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(out_path, composite, target_sr)
+    return {
+        "clips_used": len(chosen),
+        "total_dur_s": round(len(composite) / float(target_sr), 2),
+        "mean_snr_db": round(float(np.mean([float(x.get("snr_db", 0.0)) for x in chosen])), 1) if chosen else 0.0,
+    }
+
+
+def assign_cluster_archetypes(clusters: list[dict], kind: str) -> list[str]:
+    """Assign distinct F0-matched archetypes across discovered speaker clusters."""
+    female_slots = ("female_warm", "female_young", "female_soft", "female_warrior", "female_mature", "female_child")
+    male_slots = (
+        "male_adult",
+        "male_deep",
+        "male_brisk",
+        "male_commander",
+        "male_young",
+        "male_gruff",
+        "male_elder",
+        "male_boy",
+    )
+    used: set[str] = set()
+    assigned: list[str] = []
+    for c in clusters:
+        f0 = float(c.get("median_f0") or 150.0)
+        if f0 >= 235.0 and kind == "animation":
+            pool = ("female_child", "female_young", "female_warm", "male_boy")
+        elif f0 >= 195.0 and kind == "animation" and f0 < 235.0:
+            pool = ("male_boy", "female_young", "female_warm", "female_soft")
+        elif f0 >= 182.0:
+            pool = female_slots
+        else:
+            pool = male_slots
+        cands = sorted(pool, key=lambda arch: (arch in used, _f0_band_distance(arch, f0)))
+        pick = cands[0]
+        used.add(pick)
+        assigned.append(pick)
+    return assigned
 
 
 def _cluster_group(segs: list[dict], device: str, extractor, sv_model) -> list[dict]:
     import numpy as np
     import soundfile as sf
     import torch
+    from scipy.cluster.hierarchy import fcluster, linkage
     from sklearn.cluster import AgglomerativeClustering
+    from sklearn.metrics import silhouette_score
 
     if not segs:
         return []
@@ -146,12 +274,7 @@ def _cluster_group(segs: list[dict], device: str, extractor, sv_model) -> list[d
         clip, sr = sf.read(item["path"], dtype="float32")
         if clip.ndim > 1:
             clip = clip.mean(axis=1)
-        if sr != 16000:
-            ratio = 16000 / sr
-            idx = (np.arange(int(len(clip) * ratio)) / ratio).astype(np.int64)
-            clip_16 = clip[np.clip(idx, 0, len(clip) - 1)]
-        else:
-            clip_16 = clip
+        clip_16 = _resample_linear(clip, sr, 16000)
         with torch.no_grad():
             inputs = extractor(clip_16, sampling_rate=16000, return_tensors="pt", padding=True)
             inputs = {k: v.to(device) for k, v in inputs.items()}
@@ -159,15 +282,37 @@ def _cluster_group(segs: list[dict], device: str, extractor, sv_model) -> list[d
             emb = emb / (np.linalg.norm(emb) + 1e-9)
         embs.append(emb)
 
+    mat = np.stack(embs)
     if len(segs) == 1:
         labels = [0]
+    elif len(segs) >= 5:
+        tree = linkage(mat, method="average", metric="cosine")
+        best_labels = None
+        best_score = 0.14
+        for k in range(2, min(10, len(segs) - 1) + 1):
+            cand = fcluster(tree, k, criterion="maxclust").tolist()
+            if len(set(cand)) < 2:
+                continue
+            sc = float(silhouette_score(mat, cand, metric="cosine"))
+            if sc > best_score:
+                best_score = sc
+                best_labels = cand
+        if best_labels is not None:
+            labels = best_labels
+        else:
+            labels = AgglomerativeClustering(
+                n_clusters=None,
+                distance_threshold=0.34,
+                metric="cosine",
+                linkage="average",
+            ).fit_predict(mat).tolist()
     else:
         labels = AgglomerativeClustering(
             n_clusters=None,
-            distance_threshold=0.36,
+            distance_threshold=0.34,
             metric="cosine",
             linkage="average",
-        ).fit_predict(np.stack(embs)).tolist()
+        ).fit_predict(mat).tolist()
 
     grouped: dict[int, list[dict]] = {}
     for s, lbl in zip(segs, labels):
@@ -186,9 +331,10 @@ def _cluster_group(segs: list[dict], device: str, extractor, sv_model) -> list[d
                 "best_path": best["path"],
                 "best_snr_db": best["snr_db"],
                 "best_dur_s": best["dur_s"],
+                "items": items,
             }
         )
-    clusters.sort(key=lambda c: (c["best_snr_db"], c["count"]), reverse=True)
+    clusters.sort(key=lambda c: (c["count"] >= 2, c["best_snr_db"], c["count"]), reverse=True)
     return clusters
 
 
@@ -207,9 +353,9 @@ def stage_extract() -> None:
     for kind, pattern in (("animation", "anim*.m4a"), ("human", "human*.m4a")):
         for p in sorted(work.glob(pattern)):
             voc, bg = _separate_stems(p, demucs_dir)
-            segs = _extract_clean_snr_segments(voc, bg, seg_dir / kind, p.stem, min_snr_db=9.0)
+            segs = _extract_clean_snr_segments(voc, bg, seg_dir / kind, p.stem, min_snr_db=10.0)
             groups[kind].extend(segs)
-            print(f"[snr] {p.name} -> {len(segs)} clean SNR>=9dB segments", flush=True)
+            print(f"[snr] {p.name} -> {len(segs)} clean SNR>=10dB segments", flush=True)
         shutil.rmtree(demucs_dir, ignore_errors=True)
 
     sv_model_id = "microsoft/wavlm-base-plus-sv"
@@ -222,15 +368,20 @@ def stage_extract() -> None:
         print(f"[clusters] {kind}: {len(clusters)} distinct actors from {len(groups[kind])} clean clips", flush=True)
         out_sub = refs_root / kind
         out_sub.mkdir(parents=True, exist_ok=True)
+        top_clusters = clusters[:8]
+        archetypes = assign_cluster_archetypes(top_clusters, kind)
         kept = []
-        for idx, c in enumerate(clusters[:8], start=1):
+        for idx, (c, arch) in enumerate(zip(top_clusters, archetypes), start=1):
             dest = out_sub / f"{kind}_actor_{idx}.wav"
-            shutil.copy2(c["best_path"], dest)
+            comp_stats = build_composite_reference(c.pop("items", []), dest, target_sr=24000)
             c["raw_file"] = dest.name
             c["best_path"] = str(dest)
+            c["archetype"] = arch
+            c.update(comp_stats)
             kept.append(c)
             print(
-                f"  [{kind}] #{idx}: F0={c['median_f0']}Hz | SNR={c['best_snr_db']}dB | n={c['count']} clips | {dest.name}",
+                f"  [{kind}] #{idx} -> {arch}: F0={c['median_f0']}Hz | SNR={c['mean_snr_db']}dB | "
+                f"{c['clips_used']} clips stitched ({c['total_dur_s']}s) | {dest.name}",
                 flush=True,
             )
         meta[kind] = kept
@@ -272,28 +423,44 @@ def stage_clone() -> None:
     for kind in ("animation", "human"):
         for item in meta.get(kind, []):
             ref_wav = item["best_path"]
-            guess_arch = _guess_archetype(item["median_f0"], kind)
-            _, anchor_text = CAST_SPECS[guess_arch]
-            wav = np.asarray(
-                model.generate(
-                    text=anchor_text,
-                    reference_wav_path=ref_wav,
-                    cfg_value=2.0,
-                    inference_timesteps=12,
-                ),
-                dtype=np.float32,
-            ).squeeze()
-            wav = _trim_silence(wav, sr)
-            cf0 = estimate_voice_f0(wav, sr)
+            guess_arch = str(item.get("archetype") or _guess_archetype(item["median_f0"], kind))
+            _, anchor_text = CAST_SPECS.get(guess_arch, CAST_SPECS["female_warm"])
+            best_wav = None
+            best_f0 = None
+            best_dist = float("inf")
+            for attempt in range(4):
+                cand_wav = np.asarray(
+                    model.generate(
+                        text=anchor_text,
+                        reference_wav_path=ref_wav,
+                        cfg_value=2.0 + (0.15 * attempt),
+                        inference_timesteps=12,
+                    ),
+                    dtype=np.float32,
+                ).squeeze()
+                cand_wav = _trim_silence(cand_wav, sr)
+                cf0 = estimate_voice_f0(cand_wav, sr)
+                dist = _f0_band_distance(guess_arch, cf0)
+                if dist < best_dist:
+                    best_dist = dist
+                    best_wav = cand_wav
+                    best_f0 = cf0
+                if dist == 0.0:
+                    break
+
+            assert best_wav is not None
+            final_wav = normalize_audio_rms(best_wav, target_db=-20.0, peak_limit=0.85)
             out_name = item["raw_file"].replace(".wav", "_clone.wav")
-            sf.write(out_dir / out_name, wav, sr)
+            sf.write(out_dir / out_name, final_wav, sr)
             row = dict(item)
             row["guessed_archetype"] = guess_arch
             row["clone_file"] = out_name
-            row["cloned_f0_hz"] = round(cf0, 1) if cf0 else None
+            row["cloned_f0_hz"] = round(best_f0, 1) if best_f0 else None
+            row["band_dist"] = round(float(best_dist), 1)
             cloned_meta[kind].append(row)
             print(
-                f"[clone] {item['raw_file']} ({item['median_f0']}Hz) -> {out_name} ({row['cloned_f0_hz']}Hz, {guess_arch})",
+                f"[clone] {item['raw_file']} ({item['median_f0']}Hz) -> {out_name} "
+                f"(F0={row['cloned_f0_hz']}Hz, dist={row['band_dist']}, {guess_arch})",
                 flush=True,
             )
 
@@ -304,6 +471,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", choices=["extract", "clone"], required=True)
     args = parser.parse_args()
+    ensure_clone_deps()
     if args.stage == "extract":
         stage_extract()
     else:
