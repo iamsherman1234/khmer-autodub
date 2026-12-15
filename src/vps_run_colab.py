@@ -70,11 +70,16 @@ def _write_srt_from_cues(cues: list[dict], out_path: Path) -> Path:
 def plan_dub_shards(
     cues: list[dict],
     total_duration_ms: int,
-    max_cues_per_shard: int = 500,
-    min_cues_to_shard: int = 600,
+    max_cues_per_shard: int = 400,
+    min_cues_to_shard: int = 450,
+    min_duration_ms_to_shard: int = 2_400_000,
 ) -> list[dict]:
-    """Split large cue lists at silent inter-cue midpoints so each Colab T4 session finishes well under disconnect limits."""
-    if not cues or total_duration_ms <= 0 or max_cues_per_shard <= 0 or len(cues) <= min_cues_to_shard:
+    """Split medium/long cue lists at silent inter-cue midpoints so each Colab T4 session finishes safely under limits."""
+    should_shard = (
+        len(cues) > min_cues_to_shard
+        or (total_duration_ms > min_duration_ms_to_shard and len(cues) >= 200)
+    )
+    if not cues or total_duration_ms <= 0 or max_cues_per_shard <= 0 or not should_shard:
         return [
             {
                 "shard_index": 0,
@@ -85,7 +90,12 @@ def plan_dub_shards(
             }
         ]
 
-    num_shards = max(2, math.ceil(len(cues) / max_cues_per_shard))
+    dur_shards = (
+        math.ceil(total_duration_ms / min_duration_ms_to_shard)
+        if total_duration_ms > min_duration_ms_to_shard
+        else 2
+    )
+    num_shards = max(2, math.ceil(len(cues) / max_cues_per_shard), dur_shards)
     total = len(cues)
     shards: list[dict] = []
     prev_ms = 0
@@ -805,7 +815,7 @@ def main() -> None:
     parser.add_argument("--session", default="autodub", help="Colab session name")
     parser.add_argument("--gpu", default="T4", help="Colab GPU type (default: T4)")
     parser.add_argument("--steps", type=int, default=8)
-    parser.add_argument("--shard-cues", type=int, default=500, help="Auto-split jobs >600 cues into shards of N cues across Colab pool (0 disables)")
+    parser.add_argument("--shard-cues", type=int, default=400, help="Auto-split jobs >450 cues or >40m into shards of N cues across Colab pool (0 disables)")
     parser.add_argument("--max-seconds", type=float, default=None, help="Only dub cues within first N seconds")
     parser.add_argument("--bed-volume", type=float, default=None, help="Override M&E background volume (default: 1.30 with --separate)")
     parser.add_argument("--audio-lang", default="eng", help="Preferred source audio language tag (default: eng)")
@@ -1194,7 +1204,7 @@ def main() -> None:
                             )
                         run_colab_stream(
                             args.colab_bin,
-                            ["exec", "-s", shard_session, "--timeout", "1800"],
+                            ["exec", "-s", shard_session, "--timeout", "3600"],
                             stdin_text=runner_code,
                             env=colab_env,
                             cue_offset=int(sh["cue_start"]),

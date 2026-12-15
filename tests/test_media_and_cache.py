@@ -185,6 +185,15 @@ class TestMediaAndCache(unittest.TestCase):
             self.assertEqual(a["cue_end"], b["cue_start"])
             self.assertEqual(a["end_ms"], b["start_ms"])
 
+        ep_cues = [
+            {"index": i + 1, "start_ms": i * 6000, "end_ms": i * 6000 + 2500, "text": f"ep {i}"}
+            for i in range(572)
+        ]
+        ep_shards = plan_dub_shards(ep_cues, total_duration_ms=3_600_000)
+        self.assertEqual(len(ep_shards), 2)
+        self.assertEqual(ep_shards[0]["cue_start"], 0)
+        self.assertEqual(ep_shards[-1]["cue_end"], 572)
+
         class _FakeProc:
             def __init__(self) -> None:
                 import io
