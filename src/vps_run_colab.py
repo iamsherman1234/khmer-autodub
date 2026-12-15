@@ -1105,7 +1105,7 @@ def main() -> None:
                         setup_py = (
                             "import os\n"
                             "os.makedirs('/content/autodub/src', exist_ok=True)\n"
-                            "os.makedirs('/content/autodub/voice_bank', exist_ok=True)\n"
+                            "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
                         )
                         run_colab(args.colab_bin, ["exec", "-s", shard_session], stdin_text=setup_py, env=colab_env)
                         for local_p, remote_p in shard_uploads:
@@ -1260,7 +1260,7 @@ def main() -> None:
                 setup_py = (
                     "import os\n"
                     "os.makedirs('/content/autodub/src', exist_ok=True)\n"
-                    "os.makedirs('/content/autodub/voice_bank', exist_ok=True)\n"
+                    "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
                 )
                 run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py, env=colab_env)
                 for local_p, remote_p in full_uploads:
