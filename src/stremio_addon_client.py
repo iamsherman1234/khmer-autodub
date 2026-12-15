@@ -20,33 +20,9 @@ MAX_DIRECT_UPLOAD_GB = 9.8
 
 DEFAULT_ADDONS: tuple[dict[str, str], ...] = (
     {
-        "id": "111477",
-        "name": "111477 FTP Addon",
-        "base_url": "https://st.111477.xyz/config/aHR0cHM6Ly9hLjExMTQ3Ny54eXovOjpzb3J0PWZpbGUtZGVzYzo6dG1kYj03YzAxN2Q1OGY1NDEwOTU3YWFlOTllNDk5NTIxZTk1Yjo6bmFtZT1GVFA6OnJhbmRvbT0xOjpjaGs9MQ",
-        "kind": "stream",
-    },
-    {
-        "id": "flystream",
-        "name": "FlyStream (Local 7220)",
-        "base_url": "http://127.0.0.1:7220",
-        "kind": "stream",
-    },
-    {
-        "id": "mkvbase",
-        "name": "MkvBase (Local 7099)",
-        "base_url": "http://127.0.0.1:7099",
-        "kind": "stream",
-    },
-    {
         "id": "arrowtv",
         "name": "ArrowTV Ultra (Local 7195)",
         "base_url": "http://127.0.0.1:7195",
-        "kind": "catalog+stream",
-    },
-    {
-        "id": "telegram",
-        "name": "Telegram Cinema (Local 7065)",
-        "base_url": "http://127.0.0.1:7065",
         "kind": "catalog+stream",
     },
 )
@@ -357,6 +333,7 @@ class StremioAddonClient:
                         size_gb = round(float(bh["videoSize"]) / (1024.0 ** 3), 2)
                     resolution_p = parse_resolution_p(f"{s_name}\n{s_title}\n{decoded_url}") or parse_resolution_p(bh_file)
                     low_comb = combined.lower()
+                    is_mpd = ".mpd" in stream_url.lower().split("?", 1)[0]
                     is_hls = ".m3u8" in stream_url.lower() or "hls" in f"{s_name}\n{s_title}\n{bh_file}".lower()
                     is_mp4 = (
                         ".mp4" in f"{s_name}\n{s_title}\n{bh_file}".lower()
@@ -374,6 +351,7 @@ class StremioAddonClient:
                             "size_gb": size_gb,
                             "resolution_p": resolution_p,
                             "is_hls": is_hls,
+                            "is_mpd": is_mpd,
                             "is_mp4": is_mp4,
                             "is_h264": is_h264,
                             "is_hevc": is_hevc,
@@ -387,7 +365,8 @@ class StremioAddonClient:
                 item["size_gb"] is None,
                 item["size_gb"] if item["size_gb"] is not None else 9999.0,
                 item["resolution_p"] if item["resolution_p"] is not None else 9999,
-                item["is_hls"],
+                item["is_hls"] or item["is_mpd"],
+                item["is_mpd"],
                 not item["is_h264"],
                 not item["is_mp4"],
             )

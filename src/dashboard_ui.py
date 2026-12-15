@@ -64,7 +64,7 @@ DASHBOARD_HTML = """<!doctype html>
         <div>
           <label>Addon Source</label>
           <select id="addonSource" onchange="onSourceChange()">
-            <option value="all">All Addons (111477 + FlyStream + MkvBase + ArrowTV)</option>
+            <option value="arrowtv" selected>ArrowTV Ultra (Local 7195)</option>
           </select>
         </div>
         <div class="row">
@@ -244,7 +244,10 @@ async function loadAddons() {
   const res = await fetch('/api/addons');
   const presets = await res.json();
   const sel = document.getElementById('addonSource');
-  sel.innerHTML = '<option value="all">All Addons (111477 + FlyStream + MkvBase + ArrowTV + Telegram)</option>' +
+  const allOpt = presets.length > 1
+    ? `<option value="all">All Addons (${presets.map(p => esc(p.name)).join(' + ')})</option>`
+    : '';
+  sel.innerHTML = allOpt +
     presets.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') +
     '<option value="custom">Custom Stremio URL (stremio:// or manifest.json)</option>';
 }

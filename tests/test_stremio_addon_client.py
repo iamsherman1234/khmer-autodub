@@ -152,6 +152,11 @@ class TestStremioAddonClient(unittest.TestCase):
 
     def test_load_configured_addons_and_behavior_hints_parsing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
+            empty_env = Path(tmp) / "empty.env"
+            empty_env.write_text("", encoding="utf-8")
+            with patch.dict("os.environ", {}, clear=True):
+                only_default = load_configured_addons(empty_env)
+                self.assertEqual([a["id"] for a in only_default], ["arrowtv"])
             env_file = Path(tmp) / ".env"
             env_file.write_text(
                 'PENGU_ADDON_URL=https://pengu.uk/%7B%22auth_token%22%3A%22tok%22%7D/manifest.json\n'
