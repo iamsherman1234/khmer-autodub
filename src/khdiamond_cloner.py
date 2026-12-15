@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import shutil
@@ -68,7 +69,12 @@ def discover_khdiamond_streams(
             sdata = _fetch_json(f"{base}/stream/{mtype}/{urllib.parse.quote(mid, safe=':')}.json")
         except Exception:
             continue
-        streams = [s for s in (sdata.get("streams") or []) if str(s.get("url") or "").startswith(("http://", "https://"))]
+        streams = [
+            s
+            for s in (sdata.get("streams") or [])
+            if str(s.get("url") or "").startswith(("http://", "https://"))
+            and "n=trailer" not in str(s.get("url") or "").lower()
+        ]
         if not streams:
             continue
         genres = " ".join(str(g) for g in (meta.get("genres") or [])).lower()
@@ -82,6 +88,22 @@ def discover_khdiamond_streams(
             }
         )
     return picked
+
+
+def resolve_khdiamond_item_stream(manifest_url: str, item_id: str, kind: str) -> dict[str, str]:
+    """Resolve a full-length (non-trailer) KHDiamond stream URL for an explicit catalog item ID."""
+    clean_id = item_id.strip()
+    base = normalize_addon_base(manifest_url)
+    sdata = _fetch_json(f"{base}/stream/movie/{urllib.parse.quote(clean_id, safe=':')}.json")
+    streams = [
+        s
+        for s in (sdata.get("streams") or [])
+        if str(s.get("url") or "").startswith(("http://", "https://"))
+        and "n=trailer" not in str(s.get("url") or "").lower()
+    ]
+    if not streams:
+        raise RuntimeError(f"No playable full stream found for KHDiamond item '{clean_id}'")
+    return {"id": clean_id, "title": clean_id, "kind": kind, "url": str(streams[0]["url"])}
 
 
 def _run_audio_slice_ffmpeg(url: str, out_m4a: Path, offset_sec: int, duration_sec: int) -> None:
@@ -207,9 +229,27 @@ def run_khdiamond_clone(
                 stdin_text="import os\nos.makedirs('/content/autodub/khd_slices', exist_ok=True)\n",
                 env=colab_env,
             )
+            existing_counts: dict[str, int] = {}
+            manifest_path = candidates_dir / "manifest.json"
+            if manifest_path.is_file():
+                try:
+                    existing_raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    existing_counts = dict(
+                        Counter(
+                            str(v.get("archetype") or "")
+                            for v in (existing_raw.get("voices") or [])
+                            if v.get("archetype")
+                        )
+                    )
+                except ValueError:
+                    existing_counts = {}
+            counts_json = tmp_dir / "existing_counts.json"
+            counts_json.write_text(json.dumps(existing_counts, ensure_ascii=False), encoding="utf-8")
+
             uploads: list[tuple[Path, str]] = [
                 (ROOT_DIR / "colab" / "diarizer.py", f"{remote_dir}/diarizer.py"),
                 (ROOT_DIR / "colab" / "extract_clean_khdiamond.py", f"{remote_dir}/extract_clean_khdiamond.py"),
+                (counts_json, f"{remote_dir}/khd_slices/existing_counts.json"),
             ]
             for sf_p in slice_files:
                 uploads.append((sf_p, f"{remote_dir}/khd_slices/{sf_p.name}"))
@@ -295,7 +335,10 @@ def main() -> None:
     parser.add_argument("--manifest", default=DEFAULT_KHDIAMOND_MANIFEST, help="KHDiamond Stremio manifest URL")
     parser.add_argument("--human-url", action="append", default=[], help="Explicit human movie stream URL")
     parser.add_argument("--anim-url", action="append", default=[], help="Explicit animation movie stream URL")
+    parser.add_argument("--human-id", action="append", default=[], help="KHDiamond movie ID to resolve as human")
+    parser.add_argument("--anim-id", action="append", default=[], help="KHDiamond movie ID to resolve as animation")
     parser.add_argument("--max-auto", type=int, default=2, help="Unlocked KHDiamond movies to auto-pick when no explicit URLs are given")
+    parser.add_argument("--session", default="autodub_khd_clone", help="Colab CLI session name")
     parser.add_argument("--offset-sec", type=int, default=300, help="Start offset into each movie (seconds)")
     parser.add_argument("--duration-sec", type=int, default=300, help="Slice length per movie (seconds)")
     parser.add_argument("--no-pixeldrain", action="store_true", help="Skip Pixeldrain upload for candidates")
@@ -308,11 +351,16 @@ def main() -> None:
         sources.append({"title": "KHDiamond Human", "kind": "human", "url": u})
     for u in args.anim_url:
         sources.append({"title": "KHDiamond Animation", "kind": "animation", "url": u})
+    for item_id in args.human_id:
+        sources.append(resolve_khdiamond_item_stream(args.manifest, item_id, "human"))
+    for item_id in args.anim_id:
+        sources.append(resolve_khdiamond_item_stream(args.manifest, item_id, "animation"))
     if not sources:
         sources = discover_khdiamond_streams(args.manifest, max_items=args.max_auto)
 
     results = run_khdiamond_clone(
         sources,
+        session=args.session,
         offset_sec=args.offset_sec,
         duration_sec=args.duration_sec,
         upload_pd=not args.no_pixeldrain,

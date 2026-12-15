@@ -255,7 +255,11 @@ def build_composite_reference(
     }
 
 
-def assign_cluster_archetypes(clusters: list[dict], kind: str) -> list[str]:
+def assign_cluster_archetypes(
+    clusters: list[dict],
+    kind: str,
+    existing_counts: dict[str, int] | None = None,
+) -> list[str]:
     """Assign distinct F0-matched archetypes across discovered speaker clusters."""
     female_slots = ("female_warm", "female_young", "female_soft", "female_warrior", "female_mature", "female_child")
     male_slots = (
@@ -268,21 +272,23 @@ def assign_cluster_archetypes(clusters: list[dict], kind: str) -> list[str]:
         "male_elder",
         "male_boy",
     )
+    counts = {str(k): int(v) for k, v in (existing_counts or {}).items()}
     used: set[str] = set()
     assigned: list[str] = []
     for c in clusters:
         f0 = float(c.get("median_f0") or 150.0)
         if f0 >= 235.0 and kind == "animation":
-            pool = ("female_child", "female_young", "female_warm", "male_boy")
+            pool = ("female_child", "female_young", "female_warm", "female_mature", "female_soft", "male_boy")
         elif f0 >= 195.0 and kind == "animation" and f0 < 235.0:
-            pool = ("male_boy", "female_young", "female_warm", "female_soft")
+            pool = ("male_boy", "female_young", "female_warm", "female_soft", "female_mature")
         elif f0 >= 202.0:
             pool = female_slots
         else:
             pool = male_slots
-        cands = sorted(pool, key=lambda arch: (arch in used, _f0_band_distance(arch, f0)))
+        cands = sorted(pool, key=lambda arch: (arch in used, round(_f0_band_distance(arch, f0), 1), counts.get(arch, 0)))
         pick = cands[0]
         used.add(pick)
+        counts[pick] = counts.get(pick, 0) + 1
         assigned.append(pick)
     return assigned
 
@@ -376,6 +382,9 @@ def stage_extract() -> None:
     extractor = AutoFeatureExtractor.from_pretrained(sv_model_id)
     sv_model = AutoModelForAudioXVector.from_pretrained(sv_model_id).to(device).eval()
 
+    counts_path = work / "existing_counts.json"
+    existing_counts = json.loads(counts_path.read_text(encoding="utf-8")) if counts_path.is_file() else {}
+
     meta: dict[str, list[dict]] = {}
     for kind in ("animation", "human"):
         clusters = _cluster_group(groups[kind], device, extractor, sv_model)
@@ -383,7 +392,7 @@ def stage_extract() -> None:
         out_sub = refs_root / kind
         out_sub.mkdir(parents=True, exist_ok=True)
         top_clusters = clusters[:10]
-        archetypes = assign_cluster_archetypes(top_clusters, kind)
+        archetypes = assign_cluster_archetypes(top_clusters, kind, existing_counts=existing_counts)
         kept = []
         for idx, (c, arch) in enumerate(zip(top_clusters, archetypes), start=1):
             dest = out_sub / f"{kind}_actor_{idx}.wav"

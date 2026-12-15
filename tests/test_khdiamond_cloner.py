@@ -11,7 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "colab"))
 
 from extract_clean_khdiamond import _separate_stems, assign_cluster_archetypes
-from khdiamond_cloner import discover_khdiamond_streams, merge_candidate_manifest, slice_remote_audio
+from khdiamond_cloner import (
+    discover_khdiamond_streams,
+    merge_candidate_manifest,
+    resolve_khdiamond_item_stream,
+    slice_remote_audio,
+)
 
 
 class TestKhdiamondCloner(unittest.TestCase):
@@ -36,6 +41,13 @@ class TestKhdiamondCloner(unittest.TestCase):
         self.assertEqual(anim_child[0], "female_child")
         self.assertEqual(anim_child[1], "male_boy")
 
+        balanced_male = assign_cluster_archetypes(
+            [{"median_f0": 130.0, "count": 4}, {"median_f0": 125.0, "count": 3}],
+            kind="human",
+            existing_counts={"male_adult": 11, "male_deep": 2, "male_brisk": 3, "male_young": 3, "male_commander": 1},
+        )
+        self.assertEqual(set(balanced_male), {"male_gruff", "male_elder"})
+
     def test_discover_khdiamond_streams_selects_playable_entries(self) -> None:
         def _fake_fetch(url: str, timeout: float = 12.0):
             if "khd_unlocked.json" in url:
@@ -47,17 +59,26 @@ class TestKhdiamondCloner(unittest.TestCase):
                     ]
                 }
             if "khd:anim1" in url:
-                return {"streams": [{"url": "https://khd.local/anim1.m3u8"}]}
+                return {
+                    "streams": [
+                        {"url": "https://khd.local/proxy/hls/master.m3u8?p=1&n=trailer&ty=mov"},
+                        {"url": "https://khd.local/anim1.m3u8?n=1"},
+                    ]
+                }
             if "khd:hum1" in url:
                 return {"streams": [{"url": "https://khd.local/hum1.m3u8"}]}
             return {"streams": []}
 
         with patch("khdiamond_cloner._fetch_json", side_effect=_fake_fetch):
             picked = discover_khdiamond_streams("https://khd.local/u/1/manifest.json", max_items=2)
+            resolved = resolve_khdiamond_item_stream("https://khd.local/u/1/manifest.json", "khd:anim1", "animation")
 
         self.assertEqual(len(picked), 2)
         self.assertEqual(picked[0]["kind"], "animation")
+        self.assertEqual(picked[0]["url"], "https://khd.local/anim1.m3u8?n=1")
         self.assertEqual(picked[1]["kind"], "human")
+        self.assertEqual(resolved["url"], "https://khd.local/anim1.m3u8?n=1")
+        self.assertEqual(resolved["kind"], "animation")
 
     def test_merge_candidate_manifest_preserves_existing_and_adds_new(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
