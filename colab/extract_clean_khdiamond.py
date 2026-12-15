@@ -276,7 +276,7 @@ def assign_cluster_archetypes(clusters: list[dict], kind: str) -> list[str]:
             pool = ("female_child", "female_young", "female_warm", "male_boy")
         elif f0 >= 195.0 and kind == "animation" and f0 < 235.0:
             pool = ("male_boy", "female_young", "female_warm", "female_soft")
-        elif f0 >= 182.0:
+        elif f0 >= 202.0:
             pool = female_slots
         else:
             pool = male_slots

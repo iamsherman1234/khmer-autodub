@@ -18,7 +18,7 @@ class TestKhdiamondCloner(unittest.TestCase):
     def test_assign_cluster_archetypes_distributes_distinct_speakers(self) -> None:
         human_clusters = [
             {"median_f0": 132.0, "count": 8},
-            {"median_f0": 135.0, "count": 6},
+            {"median_f0": 186.0, "count": 6},
             {"median_f0": 102.0, "count": 5},
             {"median_f0": 218.0, "count": 7},
             {"median_f0": 212.0, "count": 4},

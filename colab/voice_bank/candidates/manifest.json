@@ -177,9 +177,9 @@
       "clips_used": 3
     },
     {
-      "archetype": "female_mature",
+      "archetype": "male_adult",
       "candidate": "khdv4_human3",
-      "local_file": "female_mature__khdv4_human3.wav",
+      "local_file": "male_adult__khdv4_human3.wav",
       "f0_hz": 180.8,
       "band_dist": 24.2,
       "source_kind": "human",
@@ -187,9 +187,9 @@
       "clips_used": 3
     },
     {
-      "archetype": "female_soft",
+      "archetype": "male_adult",
       "candidate": "khdv4_human4",
-      "local_file": "female_soft__khdv4_human4.wav",
+      "local_file": "male_adult__khdv4_human4.wav",
       "f0_hz": 210.5,
       "band_dist": 0.0,
       "source_kind": "human",
