@@ -429,6 +429,28 @@ class TestDashboardServer(unittest.TestCase):
                 self.assertEqual(resolve_source_language_codes("hin"), ("hin", "hi", "hin"))
                 self.assertEqual(resolve_source_language_codes("auto"), ("", "", "und"))
                 self.assertEqual(resolve_source_language_codes("eng"), ("eng", "en", "eng"))
+
+                sc_req = urllib.request.Request(
+                    f"{base}/api/series-cast",
+                    data=json.dumps({
+                        "media_id": "tt13016388:1:1",
+                        "cast_map": {"Ye_Wenjie": "cand:male_boy__cand2.wav"},
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(sc_req) as sr:
+                    self.assertEqual(sr.status, 200)
+                    sdata = json.loads(sr.read().decode())
+                    self.assertEqual(sdata["series_id"], "tt13016388")
+                    self.assertEqual(sdata["saved_cast"]["Ye_Wenjie"], "cand:male_boy__cand2.wav")
+
+                with patch("stremio_addon_client.StremioAddonClient.get_media_metadata", return_value={
+                    "id": "tt13016388", "type": "series", "title": "3 Body Problem", "genres": ["Sci-Fi"], "cast": []
+                }):
+                    with urllib.request.urlopen(f"{base}/api/addon/meta?type=series&id=tt13016388") as mr2:
+                        m2 = json.loads(mr2.read().decode())
+                        self.assertEqual(m2["saved_cast"]["Ye_Wenjie"], "cand:male_boy__cand2.wav")
             finally:
                 server.shutdown()
                 server.server_close()

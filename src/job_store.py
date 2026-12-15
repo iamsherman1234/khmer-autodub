@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS dub_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_dub_jobs_state_created ON dub_jobs(state, created_at);
 CREATE INDEX IF NOT EXISTS idx_dub_jobs_media ON dub_jobs(media_id, state);
+CREATE TABLE IF NOT EXISTS series_cast (
+    series_id TEXT PRIMARY KEY,
+    cast_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 
@@ -114,6 +119,7 @@ class JobStore:
 
         now = int(time.time())
         job_id = uuid.uuid4().hex[:12]
+        clean_media = media_id.strip()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -126,7 +132,7 @@ class JobStore:
                 (
                     job_id,
                     title.strip() or "Untitled",
-                    media_id.strip(),
+                    clean_media,
                     autosub_key.strip(),
                     video_url.strip(),
                     mode,
@@ -143,9 +149,92 @@ class JobStore:
                     now,
                 ),
             )
+        if ":" in clean_media and cast_map:
+            self.save_series_cast(clean_media, cast_map, merge=True)
         job = self.get(job_id)
         assert job is not None
         return job
+
+    @staticmethod
+    def base_series_id(media_id: str) -> str:
+        return (media_id or "").split(":", 1)[0].strip()
+
+    def get_series_cast(self, media_id: str) -> dict[str, str]:
+        """Return saved character-to-voice map for a series ID (falling back to latest episode job)."""
+        sid = self.base_series_id(media_id)
+        if not sid:
+            return {}
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT cast_json FROM series_cast WHERE series_id = ?",
+                (sid,),
+            ).fetchone()
+            if row:
+                try:
+                    data = json.loads(row["cast_json"] or "{}")
+                    if isinstance(data, dict):
+                        return {str(k): str(v) for k, v in data.items() if k and v}
+                except ValueError:
+                    pass
+            ep_row = conn.execute(
+                "SELECT cast_json FROM dub_jobs WHERE media_id LIKE ? AND state != 'CANCELLED' ORDER BY created_at DESC LIMIT 1",
+                (f"{sid}:%",),
+            ).fetchone()
+            if ep_row:
+                try:
+                    data = json.loads(ep_row["cast_json"] or "{}")
+                    if isinstance(data, dict):
+                        return {str(k): str(v) for k, v in data.items() if k and v}
+                except ValueError:
+                    pass
+        return {}
+
+    def save_series_cast(
+        self,
+        media_id: str,
+        cast_map: dict[str, str],
+        merge: bool = True,
+        prefer_existing: bool = False,
+    ) -> dict[str, str]:
+        """Persist series-wide character voices across episodes by base series ID."""
+        sid = self.base_series_id(media_id)
+        if not sid:
+            return {}
+        clean_new = {str(k): str(v) for k, v in (cast_map or {}).items() if str(k).strip() and str(v).strip()}
+        if merge:
+            existing = self.get_series_cast(sid)
+            merged = {**clean_new, **existing} if prefer_existing else {**existing, **clean_new}
+        else:
+            merged = clean_new
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO series_cast (series_id, cast_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(series_id) DO UPDATE SET
+                    cast_json = excluded.cast_json,
+                    updated_at = excluded.updated_at
+                """,
+                (sid, json.dumps(merged, ensure_ascii=False), now),
+            )
+        return merged
+
+    def clear_series_cast(self, media_id: str) -> None:
+        sid = self.base_series_id(media_id)
+        if not sid:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO series_cast (series_id, cast_json, updated_at)
+                VALUES (?, '{}', ?)
+                ON CONFLICT(series_id) DO UPDATE SET
+                    cast_json = '{}',
+                    updated_at = excluded.updated_at
+                """,
+                (sid, int(time.time())),
+            )
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:

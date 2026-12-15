@@ -89,6 +89,32 @@ class TestJobStore(unittest.TestCase):
             self.assertEqual(resolve_voice_profile("auto", media_id="tt1111111"), "human")
         self.assertEqual(resolve_voice_profile("animation", media_id="tt1111111"), "animation")
 
+    def test_series_cast_persists_across_episodes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JobStore(Path(tmp) / "series.db")
+            store.enqueue(
+                title="3 Body Problem",
+                media_id="tt13016388:1:1",
+                autosub_key="k_ep1",
+                video_url="https://x/ep1.mp4",
+                cast_map={"Ye_Wenjie": "cand:female_soft__khdv5_human7.wav", "Saul_Durand": "male_deep"},
+            )
+            ep2_cast = store.get_series_cast("tt13016388:1:2")
+            self.assertEqual(
+                ep2_cast,
+                {"Ye_Wenjie": "cand:female_soft__khdv5_human7.wav", "Saul_Durand": "male_deep"},
+            )
+            merged = store.save_series_cast(
+                "tt13016388:1:2",
+                {"Ye_Wenjie": "female_warm", "Wade": "male_commander"},
+                merge=True,
+                prefer_existing=True,
+            )
+            self.assertEqual(merged["Ye_Wenjie"], "cand:female_soft__khdv5_human7.wav")
+            self.assertEqual(merged["Wade"], "male_commander")
+            store.clear_series_cast("tt13016388")
+            self.assertEqual(store.get_series_cast("tt13016388:1:1"), {})
+
 
 if __name__ == "__main__":
     unittest.main()

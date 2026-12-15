@@ -316,8 +316,47 @@ function onMetaRoleSelect(sel) {
         castOverrides[spk] = arch;
       }
     }
+    const mType = document.getElementById('mediaType').value;
+    const mid = (document.getElementById('media_id').value || '').trim();
+    if (mType === 'series' && mid) {
+      saveSeriesCast({[roleKey]: arch}, true);
+    }
   }
   if (castPreviewBtn && castPreviewBtn.dataset.role === roleKey) stopCastAudio();
+}
+
+async function saveSeriesCast(mapToSave = null, quiet = false) {
+  const mid = (document.getElementById('media_id').value || '').trim();
+  if (!mid) return;
+  const payload = {media_id: mid, cast_map: mapToSave || Object.assign({}, metaRolePicks, castOverrides), merge: true};
+  const res = await fetch('/api/series-cast', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  });
+  if (!quiet && res.ok) {
+    const data = await res.json();
+    const n = Object.keys(data.saved_cast || {}).length;
+    document.getElementById('formMsg').textContent = `Saved series cast lock (${n} characters) across all episodes.`;
+    const pill = document.getElementById('seriesCastPill');
+    if (pill) pill.textContent = `SERIES CAST (${n})`;
+  }
+}
+
+async function resetSeriesCast() {
+  const mid = (document.getElementById('media_id').value || '').trim();
+  if (!mid) return;
+  const res = await fetch('/api/series-cast', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({media_id: mid, reset: true})
+  });
+  if (res.ok) {
+    metaRolePicks = {};
+    castOverrides = {};
+    document.getElementById('formMsg').textContent = 'Reset saved series cast for ' + mid.split(':')[0];
+    loadMediaMeta(mid, document.getElementById('mediaType').value);
+  }
 }
 
 async function loadMediaMeta(mediaId, mediaType = 'movie') {
@@ -343,15 +382,27 @@ async function loadMediaMeta(mediaId, mediaType = 'movie') {
       document.getElementById('formMsg').textContent = 'Metadata loaded · Auto Voice Bank detected: ' + suggested.toUpperCase() + (genres ? ' (' + genres + ')' : '');
     }
     if (Array.isArray(data.candidates)) vbAllCandidates = data.candidates;
+    const savedCast = data.saved_cast || {};
+    const savedNorm = {};
+    for (const [sk, sv] of Object.entries(savedCast)) {
+      const nk = _normRole(sk);
+      if (nk) savedNorm[nk] = sv;
+    }
+    const savedCount = Object.keys(savedCast).length;
     const archs = data.archetypes || [];
     const cast = data.cast || [];
+    const seriesControls = (mediaType === 'series') ? `
+      <span class="pill ok" id="seriesCastPill" title="Voices stay locked across all episodes">${savedCount ? `SERIES LOCKED (${savedCount})` : 'SERIES AUTO-SAVE'}</span>
+      ${savedCount ? `<button type="button" class="sec" style="padding:4px 8px; font-size:11px;" onclick="resetSeriesCast()">Reset</button>` : ''}
+    ` : '';
     const header = `
-      <div style="display:flex; gap:10px; align-items:center; width:100%; padding-bottom:6px; border-bottom:1px solid var(--border);">
+      <div style="display:flex; gap:10px; align-items:center; width:100%; padding-bottom:6px; border-bottom:1px solid var(--border); flex-wrap:wrap;">
         ${data.poster ? `<img class="poster" src="${esc(data.poster)}" loading="lazy" alt="" style="width:42px; height:60px;" />` : ''}
         <div style="min-width:0; flex:1;">
           <div><strong>${esc(data.title || baseId)}</strong> ${data.year ? `<span class="meta">(${esc(data.year)})</span>` : ''}</div>
           <div class="meta">${[data.runtime, genres, 'Suggested Bank: ' + suggested].filter(Boolean).join(' · ')}</div>
         </div>
+        ${seriesControls}
         <span class="pill ok">${esc(suggested.toUpperCase())}</span>
       </div>
     `;
@@ -362,7 +413,9 @@ async function loadMediaMeta(mediaId, mediaType = 'movie') {
     box.innerHTML = header + cast.map(c => {
       const charName = (c.character || '').replace(/\\([^)]*\\)/g, '').trim() || c.actor || '';
       const roleKey = charName.replace(/\\s+/g, '_');
-      const curArch = metaRolePicks[roleKey] || c.suggested_archetype || 'female_warm';
+      const savedHit = savedCast[roleKey] || savedCast[charName] || savedNorm[_normRole(charName)];
+      const curArch = metaRolePicks[roleKey] || savedHit || c.suggested_archetype || 'female_warm';
+      if (savedHit && !metaRolePicks[roleKey]) metaRolePicks[roleKey] = savedHit;
       if (roleKey) castOverrides[roleKey] = curArch;
       return `
         <div class="item" style="flex-wrap:wrap; gap:8px;">

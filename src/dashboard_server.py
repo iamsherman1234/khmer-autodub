@@ -446,6 +446,7 @@ def make_handler(
                     payload = addon_client.get_media_metadata(media_id=mid, media_type=mtype)
                     payload["archetypes"] = list(VALID_ARCHETYPES)
                     payload["candidates"] = _build_voice_bank_payload()["all_candidates"]
+                    payload["saved_cast"] = store.get_series_cast(mid)
                     return self._send_json(200, payload)
                 except ValueError as exc:
                     return self._send_json(400, {"error": str(exc)})
@@ -483,6 +484,28 @@ def make_handler(
             path = urllib.parse.urlparse(self.path).path
             if not self._require_admin():
                 return
+
+            if path == "/api/series-cast":
+                try:
+                    body = self._read_json()
+                    mid = str(body.get("media_id", "")).strip()
+                    if not mid:
+                        raise ValueError("media_id is required")
+                    if body.get("reset"):
+                        store.clear_series_cast(mid)
+                        return self._send_json(200, {"series_id": store.base_series_id(mid), "saved_cast": {}})
+                    raw_cast = body.get("cast_map")
+                    if not isinstance(raw_cast, dict):
+                        raise ValueError("cast_map must be an object")
+                    clean_cast = {
+                        str(k).strip(): str(v).strip()
+                        for k, v in raw_cast.items()
+                        if str(k).strip() and _is_valid_cast_choice(str(v))
+                    }
+                    saved = store.save_series_cast(mid, clean_cast, merge=bool(body.get("merge", True)))
+                    return self._send_json(200, {"series_id": store.base_series_id(mid), "saved_cast": saved})
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
 
             if path == "/api/voice-bank/select":
                 try:

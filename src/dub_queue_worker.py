@@ -161,10 +161,14 @@ class DubQueueWorker:
                 cmd.extend(["--media-id", str(job["media_id"])])
             if job["separate"]:
                 cmd.append("--separate")
+            media_id_str = str(job.get("media_id") or "").strip()
+            effective_cast = dict(job.get("cast_map") or {})
+            if ":" in media_id_str:
+                effective_cast = {**self.store.get_series_cast(media_id_str), **effective_cast}
             if job["mode"] == "llm-cast":
                 cmd.append("--llm-cast")
-                if job.get("cast_map"):
-                    cmd.extend(["--cast-overrides", json.dumps(job["cast_map"], ensure_ascii=False)])
+                if effective_cast:
+                    cmd.extend(["--cast-overrides", json.dumps(effective_cast, ensure_ascii=False)])
             elif job["mode"] == "cast-diarize":
                 cmd.append("--cast-diarize")
             else:
@@ -215,6 +219,13 @@ class DubQueueWorker:
                         parsed = ast.literal_eval(m_cast.group(1))
                         if isinstance(parsed, dict):
                             updates["cast_map"] = parsed
+                            if ":" in media_id_str:
+                                self.store.save_series_cast(
+                                    media_id_str,
+                                    {str(k): str(v) for k, v in parsed.items()},
+                                    merge=True,
+                                    prefer_existing=True,
+                                )
                     except (ValueError, SyntaxError):
                         pass
 
