@@ -95,7 +95,27 @@ class TestAutosubClient(unittest.TestCase):
 
         self.assertEqual(key, "k_new_sub")
         mocked_post.assert_called_once_with("/api/prewarm", {"type": "movie", "media": "tt1234567"})
-        self.assertTrue(any("TRANSLATING (35%)" in line for line in logs))
+        self.assertTrue(any("TRANSLATING (35 cues)" in line for line in logs))
+        self.assertTrue(any("COMPLETED (100 cues)" in line for line in logs))
+
+    def test_ensure_khmer_subtitle_formats_percent_when_total_known(self) -> None:
+        client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        logs: list[str] = []
+        statuses = iter(
+            [
+                {"id": "j1", "state": "TRANSLATING", "progress": 1},
+                {"id": "j1", "state": "COMPLETED", "progress": 2, "result": "k_sub"},
+            ]
+        )
+        srt_sample = "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n2\n00:00:03,000 --> 00:00:04,000\nTwo\n"
+        with (
+            patch.object(client, "_post_json", return_value=b'{"id":"j1","state":"QUEUED"}'),
+            patch.object(client, "_get", side_effect=lambda _p: json.dumps(next(statuses)).encode("utf-8")),
+        ):
+            key = client.ensure_khmer_subtitle("tt99", poll_interval=0.0, progress_cb=logs.append, srt_text=srt_sample)
+        self.assertEqual(key, "k_sub")
+        self.assertTrue(any("TRANSLATING (1/2 cues, 50%)" in line for line in logs))
+        self.assertTrue(any("COMPLETED (2/2 cues, 100%)" in line for line in logs))
 
     def test_ensure_khmer_subtitle_raises_on_failure(self) -> None:
         client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")

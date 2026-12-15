@@ -70,7 +70,7 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 ## 4. Operational Checklists
 
 - **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.
-- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`66` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`67` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
 
 ---
 

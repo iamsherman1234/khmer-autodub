@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -207,6 +208,10 @@ class AutosubClient:
         if progress_cb:
             progress_cb(f"[autosub] Queued AutoSub translation job #{prewarm_id}...")
 
+        known_total = 0
+        if srt_text:
+            known_total = len(re.findall(r"(?m)^\d+\s*$", srt_text))
+
         deadline = time.monotonic() + timeout_sec
         last_marker: tuple[str, object] | None = None
         while True:
@@ -215,11 +220,21 @@ class AutosubClient:
             status = self.get_translation_job(prewarm_id)
             state = str(status.get("state") or "").upper()
             progress = status.get("progress")
+            api_total = status.get("total") or status.get("total_cues") or status.get("cue_count")
+            total_cues = int(api_total) if isinstance(api_total, (int, float)) and api_total > 0 else known_total
             marker = (state, progress)
             if progress_cb and marker != last_marker:
                 last_marker = marker
-                pct = f" ({progress}%)" if progress not in (None, "") else ""
-                progress_cb(f"[autosub] Translation {prewarm_id}: {state}{pct}")
+                if progress not in (None, ""):
+                    done_n = int(progress)
+                    if total_cues > 0:
+                        pct_val = min(100, int(round(done_n * 100 / total_cues)))
+                        prog_label = f" ({done_n}/{total_cues} cues, {pct_val}%)"
+                    else:
+                        prog_label = f" ({done_n} cues)"
+                else:
+                    prog_label = ""
+                progress_cb(f"[autosub] Translation {prewarm_id}: {state}{prog_label}")
 
             if state == "COMPLETED" and status.get("result"):
                 return str(status["result"]).strip()
