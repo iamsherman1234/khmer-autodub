@@ -214,6 +214,7 @@ class AutosubClient:
 
         deadline = time.monotonic() + timeout_sec
         last_marker: tuple[str, object] | None = None
+        limit_retries_left = 3
         while True:
             if is_cancelled and is_cancelled():
                 raise RuntimeError("Cancelled while waiting for AutoSub translation")
@@ -239,7 +240,28 @@ class AutosubClient:
             if state == "COMPLETED" and status.get("result"):
                 return str(status["result"]).strip()
             if state in {"FAILED", "CANCELLED", "NEEDS_REVIEW"}:
-                failure = status.get("failure") or state
+                failure = str(status.get("failure") or state)
+                is_transient_limit = state == "FAILED" and any(
+                    tok in failure.lower() for tok in ("provider_limit", "rate", "429", "quota")
+                )
+                if is_transient_limit and limit_retries_left > 0:
+                    limit_retries_left -= 1
+                    wait_s = min(35.0, max(0.0, poll_interval * 8.0))
+                    if progress_cb:
+                        progress_cb(
+                            f"[autosub] Hit {failure}; cooling down {int(wait_s)}s and resuming #{prewarm_id}..."
+                        )
+                    if wait_s > 0:
+                        for _ in range(int(wait_s)):
+                            if is_cancelled and is_cancelled():
+                                raise RuntimeError("Cancelled while waiting for AutoSub translation")
+                            time.sleep(1.0)
+                    try:
+                        self.retry_translation_job(prewarm_id)
+                        last_marker = None
+                        continue
+                    except (urllib.error.HTTPError, urllib.error.URLError, ValueError):
+                        pass
                 raise RuntimeError(f"AutoSub job {prewarm_id} {state}: {failure}")
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Timed out waiting for AutoSub translation {prewarm_id}")

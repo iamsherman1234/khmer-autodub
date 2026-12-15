@@ -158,6 +158,34 @@ class TestAutosubClient(unittest.TestCase):
         self.assertEqual(key, "k_revived")
         self.assertEqual([c[0] for c in post_calls], ["/api/prewarm", "/api/jobs/job_old/retry"])
 
+    def test_ensure_khmer_subtitle_auto_retries_provider_limit(self) -> None:
+        client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        statuses = iter(
+            [
+                {"id": "job_lim", "state": "TRANSLATING", "progress": 1677},
+                {"id": "job_lim", "state": "FAILED", "progress": 1677, "failure": "provider_limit"},
+                {"id": "job_lim", "state": "COMPLETED", "progress": 1900, "result": "k_done"},
+            ]
+        )
+        post_calls: list[str] = []
+
+        def fake_post(path: str, payload: dict) -> bytes:
+            post_calls.append(path)
+            if path == "/api/prewarm":
+                return b'{"id":"job_lim","state":"QUEUED"}'
+            if path == "/api/jobs/job_lim/retry":
+                return b'{"changed":true}'
+            raise AssertionError(f"Unexpected POST {path}")
+
+        with (
+            patch.object(client, "_get", side_effect=[b"[]", *(json.dumps(next(statuses)).encode("utf-8") for _ in range(3))]),
+            patch.object(client, "_post_json", side_effect=fake_post),
+        ):
+            key = client.ensure_khmer_subtitle("tt1187043", poll_interval=0.0)
+
+        self.assertEqual(key, "k_done")
+        self.assertEqual(post_calls, ["/api/prewarm", "/api/jobs/job_lim/retry"])
+
 
 if __name__ == "__main__":
     unittest.main()

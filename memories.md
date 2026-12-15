@@ -71,7 +71,8 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 ## 4. Operational Checklists
 
 - **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.
-- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`72` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`73` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **AutoSub Transient Limit Recovery (`src/autosub_client.py`):** `ensure_khmer_subtitle()` auto-retries up to `3` times on `provider_limit` / rate-limit `FAILED` states (waiting up to `35s` cooldown cleanly while respecting `is_cancelled`) instead of aborting partially completed long-movie translations.
 - **Universal Voice Bank Candidate Assignment (`dashboard_server.py`, `dashboard_ui.py`, `diarizer.py`):**
   - `/api/voice-bank` returns `archetypes` (`VALID_ARCHETYPES`), `all_candidates` (all `.wav` files in `candidates/` with `assigned_to`), and `active_selections` (`active_selections.json`).
   - `POST /api/voice-bank/select` allows assigning any harvested candidate `.wav` to any of the 14 actual actor roles (cross-archetype supported cleanly), persists `active_selections.json`, and `diarizer._generate_verified_voice()` honors explicitly selected Studio UI voices even if an actor's F0 sits on a borderline band.
