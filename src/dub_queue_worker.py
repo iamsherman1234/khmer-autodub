@@ -151,7 +151,7 @@ class DubQueueWorker:
                 str(job.get("voice_profile") or "auto"),
                 "--upload-pixeldrain",
             ]
-            if autosub_key:
+            if autosub_key and subtitle_source != "transcribe":
                 cmd.extend(["--autosub-key", autosub_key])
             if subtitle_source == "transcribe":
                 cmd.append("--transcribe-first")

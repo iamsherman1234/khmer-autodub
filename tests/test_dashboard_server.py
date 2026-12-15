@@ -404,6 +404,24 @@ class TestDashboardServer(unittest.TestCase):
                     self.assertEqual(jr.status, 201)
                     jdata = json.loads(jr.read().decode())
                     self.assertEqual(jdata["cast_map"], {"Rowlf": "cand:male_boy__cand2.wav"})
+
+                tr_req = urllib.request.Request(
+                    f"{base}/api/jobs",
+                    data=json.dumps({
+                        "title": "Invite Transcribe Test",
+                        "media_id": "tt14173636",
+                        "autosub_key": "should_be_cleared",
+                        "subtitle_source": "transcribe",
+                        "video_url": "https://cdn.example/invite.mp4",
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(tr_req) as tr:
+                    self.assertEqual(tr.status, 201)
+                    tdata = json.loads(tr.read().decode())
+                    self.assertEqual(tdata["subtitle_source"], "transcribe")
+                    self.assertEqual(tdata["autosub_key"], "")
             finally:
                 server.shutdown()
                 server.server_close()

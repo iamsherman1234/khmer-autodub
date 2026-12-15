@@ -640,6 +640,8 @@ def make_handler(
                     autosub_key = str(body.get("autosub_key", "")).strip()
                     media_id = str(body.get("media_id", "")).strip()
                     subtitle_source = str(body.get("subtitle_source", "autosub")).strip().lower() or "autosub"
+                    if subtitle_source == "transcribe":
+                        autosub_key = ""
                     if not autosub_key and not media_id and subtitle_source != "transcribe":
                         raise ValueError("Provide either autosub_key or media_id, or choose Transcribe Audio First")
                     raw_ov = body.get("cast_overrides")
