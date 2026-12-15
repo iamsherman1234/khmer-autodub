@@ -158,6 +158,7 @@ def run_khdiamond_clone(
     duration_sec: int = 300,
     upload_pd: bool = True,
     candidate_prefix: str = "khdv2",
+    pool_offset: int = 0,
 ) -> list[dict[str, Any]]:
     """Slice KHDiamond audio, run Voicebox-style extraction + VoxCPM2 cloning on Colab, and publish candidates."""
     if not sources:
@@ -189,7 +190,13 @@ def run_khdiamond_clone(
 
         pool = ColabPool()
         colab_proxy = read_env_value("COLAB_PROXY", DEFAULT_ENV_PATH) or os.environ.get("COLAB_PROXY", "")
-        prof = pool.allocate_session(colab_bin=colab_bin, session=session, gpu=gpu, fallback_proxy=colab_proxy)
+        prof = pool.allocate_session(
+            colab_bin=colab_bin,
+            session=session,
+            gpu=gpu,
+            fallback_proxy=colab_proxy,
+            start_offset=pool_offset,
+        )
         colab_env = prof.build_env(fallback_proxy=colab_proxy)
         remote_dir = "/content/autodub"
 
@@ -293,6 +300,7 @@ def main() -> None:
     parser.add_argument("--duration-sec", type=int, default=300, help="Slice length per movie (seconds)")
     parser.add_argument("--no-pixeldrain", action="store_true", help="Skip Pixeldrain upload for candidates")
     parser.add_argument("--prefix", default="khdv2", help="Candidate tag prefix")
+    parser.add_argument("--pool-offset", type=int, default=0, help="ColabPool starting account offset to avoid colliding with active dub jobs")
     args = parser.parse_args()
 
     sources: list[dict[str, str]] = []
@@ -309,6 +317,7 @@ def main() -> None:
         duration_sec=args.duration_sec,
         upload_pd=not args.no_pixeldrain,
         candidate_prefix=args.prefix,
+        pool_offset=args.pool_offset,
     )
     print(json.dumps(results, indent=2, ensure_ascii=False))
 
