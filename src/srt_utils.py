@@ -70,7 +70,15 @@ def parse_subtitles(content: str) -> list[SubtitleCue]:
         if end_ms <= start_ms:
             continue
 
-        text = clean_subtitle_text(" ".join(lines[ts_idx + 1 :]))
+        clean_lines = [clean_subtitle_text(ln) for ln in lines[ts_idx + 1 :]]
+        clean_lines = [ln for ln in clean_lines if ln]
+        if (
+            len(clean_lines) >= 2
+            and any(re.match(r"^[-–—]\s*\S", ln) for ln in clean_lines[1:])
+            and not re.match(r"^[-–—]", clean_lines[0])
+        ):
+            clean_lines[0] = f"- {clean_lines[0]}"
+        text = clean_subtitle_text(" ".join(clean_lines))
         if not text:
             continue
 
@@ -120,16 +128,23 @@ def split_dual_speaker_cues_with_pairs(
         text = cue.text.strip()
         parts = _split_dual_turn_parts(text)
 
-        if len(parts) >= 2 and cue.duration_ms >= 600:
+        if len(parts) >= 2 and cue.duration_ms >= 450:
             total_len = sum(max(1, len(p)) for p in parts)
+            min_turn_ms = max(140, min(220, cue.duration_ms // (len(parts) + 1)))
+            tail_reserve_ms = min(120, cue.duration_ms // (len(parts) + 1))
             cursor = cue.start_ms
             for idx, part in enumerate(parts):
+                remaining = len(parts) - 1 - idx
                 share = (
                     cue.end_ms - cursor
-                    if idx == len(parts) - 1
-                    else max(250, int(round(cue.duration_ms * (max(1, len(part)) / total_len))))
+                    if remaining == 0
+                    else max(min_turn_ms, int(round(cue.duration_ms * (max(1, len(part)) / total_len))))
                 )
-                end = min(cue.end_ms, cursor + share)
+                end = (
+                    cue.end_ms
+                    if remaining == 0
+                    else min(cue.end_ms - remaining * tail_reserve_ms, cursor + share)
+                )
                 if end > cursor:
                     if idx > 0:
                         reply_indices.add(len(out))

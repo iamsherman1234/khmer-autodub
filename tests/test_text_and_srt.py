@@ -82,6 +82,20 @@ class TestSrtUtils(unittest.TestCase):
         self.assertEqual([p.text for p in parts], ["តើអ្នកទៅទេ?", "ចាស ទៅ។"])
         self.assertEqual(reply_idxs, {1})
 
+        asymmetric_turn = parse_subtitles(
+            "1\n00:00:04,000 --> 00:00:06,200\n<i>ប៉ា មើលនោះ</i>\n- កុំទៅជិត!\n"
+        )
+        asym_parts, asym_replies = split_dual_speaker_cues_with_pairs(asymmetric_turn)
+        self.assertEqual([p.text for p in asym_parts], ["ប៉ា មើលនោះ", "កុំទៅជិត!"])
+        self.assertEqual(asym_replies, {1})
+
+        trio_turn = parse_subtitles(
+            "1\n00:00:07,000 --> 00:00:07,540\n- តោះទៅ!\n- ចាំខ្ញុំផង!\n- ប្រញាប់ឡើង!\n"
+        )
+        trio_parts, trio_replies = split_dual_speaker_cues_with_pairs(trio_turn)
+        self.assertEqual([p.text for p in trio_parts], ["តោះទៅ!", "ចាំខ្ញុំផង!", "ប្រញាប់ឡើង!"])
+        self.assertEqual(trio_replies, {1, 2})
+
     def test_split_dual_speaker_and_merge_same_speaker(self) -> None:
         cues = parse_subtitles(
             "1\n00:00:01,000 --> 00:00:03,000\n-អត់ទេ -ម៉េចអញ្ចឹង?\n\n"
