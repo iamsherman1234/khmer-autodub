@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -59,6 +60,10 @@ class JobStore:
                 conn.execute(
                     "ALTER TABLE dub_jobs ADD COLUMN subtitle_source TEXT NOT NULL DEFAULT 'autosub'"
                 )
+            if "audio_lang" not in cols:
+                conn.execute(
+                    "ALTER TABLE dub_jobs ADD COLUMN audio_lang TEXT NOT NULL DEFAULT 'eng'"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
@@ -93,6 +98,7 @@ class JobStore:
         cast_map: dict[str, str] | None = None,
         voice_profile: str = "auto",
         subtitle_source: str = "autosub",
+        audio_lang: str = "eng",
     ) -> dict[str, Any]:
         if mode not in {"llm-cast", "cast-diarize", "auto-clone"}:
             raise ValueError(f"Unsupported dubbing mode: {mode}")
@@ -102,6 +108,9 @@ class JobStore:
             raise ValueError(f"Unsupported voice_profile: {voice_profile}")
         if subtitle_source not in {"autosub", "transcribe"}:
             raise ValueError(f"Unsupported subtitle_source: {subtitle_source}")
+        clean_lang = (audio_lang or "eng").strip().lower() or "eng"
+        if not re.match(r"^[a-z]{2,4}$", clean_lang):
+            raise ValueError(f"Unsupported audio_lang: {audio_lang}")
 
         now = int(time.time())
         job_id = uuid.uuid4().hex[:12]
@@ -110,9 +119,9 @@ class JobStore:
                 """
                 INSERT INTO dub_jobs (
                     id, title, media_id, autosub_key, video_url, mode, steps,
-                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, subtitle_source, state,
+                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, subtitle_source, audio_lang, state,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
                 """,
                 (
                     job_id,
@@ -129,6 +138,7 @@ class JobStore:
                     json.dumps(cast_map or {}, ensure_ascii=False),
                     voice_profile,
                     subtitle_source,
+                    clean_lang,
                     now,
                     now,
                 ),

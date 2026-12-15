@@ -13,6 +13,40 @@ from pathlib import Path
 PIXELDRAIN_SAFE_MAX_BYTES = 9_800_000_000
 AUDIO_ONLY_SUFFIXES = {".mka", ".aac", ".mp3", ".wav", ".flac"}
 
+_LANG_CODE_TABLE: dict[str, tuple[str, str, str]] = {
+    "auto": ("", "", "und"),
+    "und": ("", "", "und"),
+    "eng": ("eng", "en", "eng"),
+    "en": ("eng", "en", "eng"),
+    "hin": ("hin", "hi", "hin"),
+    "hi": ("hin", "hi", "hin"),
+    "zho": ("zho", "zh", "zho"),
+    "chi": ("zho", "zh", "zho"),
+    "zh": ("zho", "zh", "zho"),
+    "kor": ("kor", "ko", "kor"),
+    "ko": ("kor", "ko", "kor"),
+    "jpn": ("jpn", "ja", "jpn"),
+    "ja": ("jpn", "ja", "jpn"),
+    "tha": ("tha", "th", "tha"),
+    "th": ("tha", "th", "tha"),
+    "fra": ("fra", "fr", "fra"),
+    "fr": ("fra", "fr", "fra"),
+    "spa": ("spa", "es", "spa"),
+    "es": ("spa", "es", "spa"),
+}
+SUPPORTED_AUDIO_LANGS = ("eng", "auto", "hin", "zho", "kor", "jpn", "tha", "fra", "spa")
+
+
+def resolve_source_language_codes(raw_lang: str | None) -> tuple[str, str, str]:
+    """Return (ffmpeg_stream_lang, whisper_lang, autosub_iso3_lang) for a source language setting."""
+    clean = str(raw_lang or "eng").strip().lower()
+    if clean in _LANG_CODE_TABLE:
+        return _LANG_CODE_TABLE[clean]
+    if clean and re.match(r"^[a-z]{2,4}$", clean):
+        iso2 = clean[:2]
+        return clean, iso2, clean[:3]
+    return _LANG_CODE_TABLE["eng"]
+
 
 def run_cmd(cmd: list[str]) -> None:
     """Execute a subprocess command and raise a detailed error on failure."""

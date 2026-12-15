@@ -157,6 +157,7 @@ class AutosubClient:
         srt_text: str | None = None,
         story: str = "",
         skip_cache: bool = False,
+        lang: str = "eng",
     ) -> str:
         """Resolve an existing cached Khmer sub for media_id, or prewarm and wait for it."""
         clean_id = (media_id or "").strip()
@@ -181,6 +182,7 @@ class AutosubClient:
                 media_type=media_type,
                 srt_text=srt_text,
                 story=story,
+                lang=lang,
             )
         except urllib.error.HTTPError as exc:
             detail = ""

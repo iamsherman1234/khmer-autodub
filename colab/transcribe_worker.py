@@ -789,6 +789,9 @@ def main() -> None:
     dur_min = max(0.1, (len(audio_16k) / 16000.0) / 60.0)
     raw_segments = []
     chosen_model = args.model
+    raw_lang = (args.language or "").strip().lower()
+    req_lang = "" if raw_lang in {"", "auto", "und"} else raw_lang
+    detected_lang = req_lang
 
     use_faster_whisper = device != "cuda" or ensure_cuda12_shims()
     ran_faster_whisper = False
@@ -798,10 +801,14 @@ def main() -> None:
         log("[asr] CUDA 12 libcublas.so.12 unavailable; falling back to PyTorch Whisper on GPU.")
     else:
         SafeWhisperModel = _build_safe_whisper_cls()
-
-        for cand in dict.fromkeys([args.model, "large-v3-turbo", "distil-large-v3", "medium"]):
+        fallback_models = (
+            [args.model, "large-v3-turbo", "distil-large-v3", "medium"]
+            if req_lang == "en"
+            else [args.model, "large-v3-turbo", "large-v3", "medium"]
+        )
+        for cand in dict.fromkeys(fallback_models):
             try:
-                log(f"[asr] Loading Whisper '{cand}' on {device} ({compute_type})...")
+                log(f"[asr] Loading Whisper '{cand}' on {device} ({compute_type}, lang={req_lang or 'auto'})...")
                 fw_model = SafeWhisperModel(cand, device=device, compute_type=compute_type)
                 chosen_model = cand
                 break
@@ -812,7 +819,7 @@ def main() -> None:
                 last_log_min = -1
                 seg_iter, info = fw_model.transcribe(
                     audio_16k,
-                    language=(args.language or None),
+                    language=(req_lang or None),
                     initial_prompt=(args.prompt or None),
                     vad_filter=True,
                     vad_parameters={
@@ -828,6 +835,7 @@ def main() -> None:
                     no_speech_threshold=0.6,
                     condition_on_previous_text=False,
                 )
+                detected_lang = str(getattr(info, "language", "") or req_lang).strip().lower()
                 dur_min = max(0.1, (getattr(info, "duration", 0.0) or (total_ms / 1000.0)) / 60.0)
                 for seg in seg_iter:
                     raw_segments.append(seg)
@@ -844,7 +852,7 @@ def main() -> None:
         raw_segments, chosen_model = _transcribe_with_transformers(
             audio_16k,
             model_name=args.model,
-            language=(args.language or None),
+            language=(req_lang or None),
             prompt=(args.prompt or None),
             device=device,
             dur_min=dur_min,
@@ -866,7 +874,7 @@ def main() -> None:
                 try:
                     rec_iter, _ = fw_model.transcribe(
                         audio_16k[pad_a:pad_b],
-                        language=(args.language or None),
+                        language=(req_lang or detected_lang or None),
                         initial_prompt=(args.prompt or None),
                         vad_filter=False,
                         word_timestamps=True,
@@ -921,6 +929,7 @@ def main() -> None:
                 "cues": [asdict(c) for c in cues],
                 "speakers": cue_speakers,
                 "speaker_to_archetype": spk_to_arch,
+                "detected_language": detected_lang,
             },
             ensure_ascii=False,
         ),

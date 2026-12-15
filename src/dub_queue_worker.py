@@ -149,6 +149,8 @@ class DubQueueWorker:
                 str(job["bed_volume"]),
                 "--voice-profile",
                 str(job.get("voice_profile") or "auto"),
+                "--audio-lang",
+                str(job.get("audio_lang") or "eng"),
                 "--upload-pixeldrain",
             ]
             if autosub_key and subtitle_source != "transcribe":

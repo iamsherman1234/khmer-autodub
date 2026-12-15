@@ -38,6 +38,7 @@ from media_utils import (
     is_complete_media_file,
     mux_dubbed_media,
     probe_media_duration_ms,
+    resolve_source_language_codes,
     slice_audio_segment,
 )
 from srt_utils import load_subtitles
@@ -685,10 +686,13 @@ def _run_colab_asr(
     tmp_dir: Path,
     cache_dir: Path,
     whisper_prompt: str,
+    whisper_lang: str = "en",
 ) -> tuple[Path, dict | None]:
     """Run Whisper + WavLM diarization on Colab T4 (cached on VPS for crash-safe retries)."""
-    asr_srt = cache_dir / f"asr_{vid_digest}.srt"
-    asr_diarize_p = cache_dir / f"asr_diarize_{vid_digest}.json"
+    lang_tag = whisper_lang or "auto"
+    cache_id = vid_digest if lang_tag == "en" else f"{vid_digest}_{lang_tag}"
+    asr_srt = cache_dir / f"asr_{cache_id}.srt"
+    asr_diarize_p = cache_dir / f"asr_diarize_{cache_id}.json"
     if asr_srt.is_file() and asr_srt.stat().st_size > 20 and asr_diarize_p.is_file():
         print(f"[asr] Reusing cached Colab transcription: {asr_srt.name}", flush=True)
         try:
@@ -728,6 +732,8 @@ def _run_colab_asr(
             f"{remote_dir}/transcribed.srt",
             "--out-diarize",
             f"{remote_dir}/transcribe_diarize.json",
+            "--language",
+            whisper_lang,
             "--separate",
         ]
         if whisper_prompt:
@@ -849,6 +855,7 @@ def main() -> None:
 
         local_source_vid: Path | None = None
         downloaded_source_temp = False
+        stream_audio_lang, whisper_lang, autosub_src_lang = resolve_source_language_codes(args.audio_lang)
         local_audio_m4a: Path | None = None
         vid_digest = ""
         if use_vps_audio_flow:
@@ -863,7 +870,7 @@ def main() -> None:
                 download_with_resume(args.video, local_source_vid)
                 downloaded_source_temp = True
             vid_digest = hashlib.sha256(
-                f"{local_source_vid.name}|{args.audio_lang}|{args.max_seconds}".encode("utf-8")
+                f"{local_source_vid.name}|{stream_audio_lang}|{args.max_seconds}".encode("utf-8")
             ).hexdigest()[:16]
             cached_audio_m4a = DEFAULT_CACHE_DIR / f"audio_{vid_digest}.m4a"
             if is_complete_media_file(cached_audio_m4a):
@@ -878,7 +885,7 @@ def main() -> None:
                 audio_map = extract_audio_flac(
                     local_source_vid,
                     local_audio_m4a,
-                    audio_lang=args.audio_lang,
+                    audio_lang=stream_audio_lang,
                     max_seconds=args.max_seconds,
                 )
                 audio_mb = local_audio_m4a.stat().st_size / (1024 * 1024)
@@ -904,8 +911,12 @@ def main() -> None:
                 tmp_dir=tmp_dir,
                 cache_dir=DEFAULT_CACHE_DIR,
                 whisper_prompt=whisper_prompt,
+                whisper_lang=whisper_lang,
             )
             asr_text = asr_srt_path.read_text(encoding="utf-8")
+            detected_iso = str((acoustic_diarize or {}).get("detected_language") or "").strip().lower()
+            if autosub_src_lang == "und" and detected_iso:
+                _, _, autosub_src_lang = resolve_source_language_codes(detected_iso)
             media_target = (args.media_id or "").strip() or f"manual:{vid_digest}"
             m_type = "series" if re.match(r"^[^:]+:\d+:\d+$", media_target) else "movie"
             client = AutosubClient()
@@ -916,6 +927,7 @@ def main() -> None:
                 srt_text=asr_text,
                 story=story_ctx,
                 skip_cache=True,
+                lang=autosub_src_lang,
             )
             srt_local = tmp_dir / "autosub_transcribed.km.srt"
             srt_local.write_text(client.export_subtitle(resolved_autosub_key, ext="srt"), encoding="utf-8")
@@ -1127,7 +1139,7 @@ def main() -> None:
                             "--steps",
                             str(args.steps),
                             "--audio-lang",
-                            args.audio_lang,
+                            stream_audio_lang,
                         ]
                         if len(shards) == 1 and args.max_seconds is not None:
                             worker_args.extend(["--max-seconds", str(args.max_seconds)])
@@ -1282,7 +1294,7 @@ def main() -> None:
                     "--steps",
                     str(args.steps),
                     "--audio-lang",
-                    args.audio_lang,
+                    stream_audio_lang,
                 ]
                 if args.max_seconds is not None:
                     worker_args.extend(["--max-seconds", str(args.max_seconds)])

@@ -670,6 +670,7 @@ def make_handler(
                         cast_map=cast_overrides,
                         voice_profile=str(body.get("voice_profile", "auto")),
                         subtitle_source=subtitle_source,
+                        audio_lang=str(body.get("audio_lang", "eng")),
                     )
                     return self._send_json(201, job)
                 except (KeyError, TypeError, ValueError) as exc:

@@ -153,13 +153,25 @@ DASHBOARD_HTML = """<!doctype html>
             </select>
           </div>
           <div>
-            <label>Voice Bank Profile (Animation vs Human)</label>
-            <select id="voice_profile">
-              <option value="auto" selected>Auto (Detect Animation vs Live-Action)</option>
-              <option value="animation">Animation Voices</option>
-              <option value="human">Human Movie Voices</option>
+            <label>Source Audio Language</label>
+            <select id="audio_lang">
+              <option value="eng" selected>English (eng)</option>
+              <option value="auto">Auto-detect (Multilingual)</option>
+              <option value="hin">Hindi (hin)</option>
+              <option value="zho">Chinese (zho)</option>
+              <option value="kor">Korean (kor)</option>
+              <option value="jpn">Japanese (jpn)</option>
+              <option value="tha">Thai (tha)</option>
             </select>
           </div>
+        </div>
+        <div>
+          <label>Voice Bank Profile (Animation vs Human)</label>
+          <select id="voice_profile">
+            <option value="auto" selected>Auto (Detect Animation vs Live-Action)</option>
+            <option value="animation">Animation Voices</option>
+            <option value="human">Human Movie Voices</option>
+          </select>
         </div>
         <div class="row">
           <div>
@@ -655,6 +667,7 @@ async function submitJob(ev) {
     output_format: document.getElementById('output_format').value,
     voice_profile: document.getElementById('voice_profile').value,
     subtitle_source: document.getElementById('subtitle_source').value,
+    audio_lang: document.getElementById('audio_lang').value,
     steps: Number(document.getElementById('steps').value || 8),
     bed_volume: Number(document.getElementById('bed_volume').value || 1.3),
     separate: true,

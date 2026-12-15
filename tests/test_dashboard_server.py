@@ -408,11 +408,12 @@ class TestDashboardServer(unittest.TestCase):
                 tr_req = urllib.request.Request(
                     f"{base}/api/jobs",
                     data=json.dumps({
-                        "title": "Invite Transcribe Test",
-                        "media_id": "tt14173636",
+                        "title": "3 Idiots Hindi Transcribe Test",
+                        "media_id": "tt1187043",
                         "autosub_key": "should_be_cleared",
                         "subtitle_source": "transcribe",
-                        "video_url": "https://cdn.example/invite.mp4",
+                        "audio_lang": "hin",
+                        "video_url": "https://cdn.example/3idiots.mp4",
                     }).encode(),
                     headers={"Content-Type": "application/json"},
                     method="POST",
@@ -422,6 +423,12 @@ class TestDashboardServer(unittest.TestCase):
                     tdata = json.loads(tr.read().decode())
                     self.assertEqual(tdata["subtitle_source"], "transcribe")
                     self.assertEqual(tdata["autosub_key"], "")
+                    self.assertEqual(tdata["audio_lang"], "hin")
+
+                from media_utils import resolve_source_language_codes
+                self.assertEqual(resolve_source_language_codes("hin"), ("hin", "hi", "hin"))
+                self.assertEqual(resolve_source_language_codes("auto"), ("", "", "und"))
+                self.assertEqual(resolve_source_language_codes("eng"), ("eng", "en", "eng"))
             finally:
                 server.shutdown()
                 server.server_close()
