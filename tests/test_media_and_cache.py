@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,6 +18,7 @@ from media_utils import (
     cleanup_stale_files,
     download_with_resume,
     is_complete_media_file,
+    probe_remote_headers,
     select_audio_map,
 )
 from srt_utils import SubtitleCue
@@ -313,6 +315,45 @@ class TestMediaAndCache(unittest.TestCase):
                 _download_manifest_stream(url, dest2)
                 self.assertEqual(dest2.read_bytes(), b"validmerged")
                 mocked_ffmpeg.assert_not_called()
+
+    def test_probe_remote_headers_fails_on_429_and_download_preserves_cached_media(self) -> None:
+        captured_cmds: list[list[str]] = []
+
+        def _fail_429(cmd, **_kwargs):
+            captured_cmds.append(list(cmd))
+            raise subprocess.CalledProcessError(22, cmd)
+
+        with patch("media_utils.subprocess.check_output", side_effect=_fail_429):
+            self.assertEqual(probe_remote_headers("https://worker.example/d/1"), (None, False))
+        self.assertIn("-fsSIL", captured_cmds[0])
+
+        with patch(
+            "media_utils.subprocess.check_output",
+            return_value="HTTP/2 429\r\ncontent-length: 17\r\n\r\n",
+        ):
+            self.assertEqual(probe_remote_headers("https://worker.example/d/1"), (None, False))
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            cached = Path(tmp_str) / "src_cached.media"
+            cached.write_bytes(b"x" * (1024 * 1024 + 64))
+            aria2_sidecar = cached.with_name(cached.name + ".aria2")
+            aria2_sidecar.write_bytes(b"partial")
+
+            with patch("media_utils.subprocess.check_output", return_value="7533.6\n"):
+                self.assertFalse(is_complete_media_file(cached))
+                aria2_sidecar.unlink()
+                self.assertTrue(is_complete_media_file(cached))
+
+            with (
+                patch("media_utils.probe_redirect_manifest", return_value=None),
+                patch("media_utils.probe_remote_headers", return_value=(None, False)),
+                patch("media_utils.subprocess.check_output", return_value="7533.6\n"),
+                patch("media_utils.subprocess.run") as mocked_run,
+            ):
+                got = download_with_resume("https://worker.example/d/1", cached)
+                self.assertEqual(got, cached)
+                self.assertTrue(cached.is_file())
+                mocked_run.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ def probe_remote_headers(url: str, timeout: int = 8) -> tuple[int | None, bool]:
     """Return (content_length_bytes, accepts_byte_ranges) from final HTTP headers."""
     try:
         out = subprocess.check_output(
-            ["curl", "-sSIL", "-A", DEFAULT_HTTP_UA, "--max-time", str(timeout), url],
+            ["curl", "-fsSIL", "-A", DEFAULT_HTTP_UA, "--max-time", str(timeout), url],
             text=True,
             stderr=subprocess.DEVNULL,
         )
@@ -134,6 +134,8 @@ def probe_remote_headers(url: str, timeout: int = 8) -> tuple[int | None, bool]:
                 length = int(val)
         elif low.startswith("accept-ranges:"):
             accepts_ranges = "bytes" in low.split(":", 1)[1]
+    if length is not None and length < 65536:
+        length = None
     return length, accepts_ranges
 
 
@@ -182,6 +184,8 @@ def is_complete_media_file(
 ) -> bool:
     """Verify local media file matches expected size (within min_ratio) and probes cleanly."""
     if not path.is_file() or path.stat().st_size == 0:
+        return False
+    if path.with_name(path.name + ".aria2").exists():
         return False
     size = path.stat().st_size
     if expected_bytes is not None:
@@ -365,10 +369,12 @@ def download_with_resume(url: str, dest: Path) -> Path:
     if supports_ranges:
         res = subprocess.run([*base_cmd, "-C", "-", "-o", str(dest), url])
         if res.returncode != 0 and dest.exists():
-            dest.unlink(missing_ok=True)
+            if not is_complete_media_file(dest):
+                dest.unlink(missing_ok=True)
             res = subprocess.run([*base_cmd, "-o", str(dest), url])
     else:
-        dest.unlink(missing_ok=True)
+        if not is_complete_media_file(dest):
+            dest.unlink(missing_ok=True)
         res = subprocess.run([*base_cmd, "-o", str(dest), url])
 
     if res.returncode == 0:
