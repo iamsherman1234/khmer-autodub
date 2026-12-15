@@ -6,7 +6,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from khmer_text import integer_to_khmer, is_music_lyric_cue, normalize_khmer_for_tts
+from khmer_text import (
+    integer_to_khmer,
+    is_music_lyric_cue,
+    is_nonverbal_vocal_cue,
+    is_passthrough_vocal_cue,
+    normalize_khmer_for_tts,
+)
 from srt_utils import (
     compute_cue_windows,
     merge_speaker_cues,
@@ -123,6 +129,24 @@ class TestKhmerText(unittest.TestCase):
         )
         self.assertTrue(is_music_lyric_cue("♪ គឺការចេះលះបង់ ♪"))
         self.assertFalse(is_music_lyric_cue("អាឡិចសី?"))
+
+    def test_nonverbal_laugh_reaction_passthrough_and_stripping(self) -> None:
+        self.assertTrue(is_nonverbal_vocal_cue("[laughs]"))
+        self.assertTrue(is_nonverbal_vocal_cue("(chuckles)"))
+        self.assertTrue(is_nonverbal_vocal_cue("(សើច)"))
+        self.assertTrue(is_nonverbal_vocal_cue("*sighs*"))
+        self.assertTrue(is_nonverbal_vocal_cue("ហាហា!"))
+        self.assertTrue(is_passthrough_vocal_cue("[gasps]"))
+        self.assertFalse(is_nonverbal_vocal_cue("[laughs] ពិតមែនឬ?"))
+        self.assertEqual(normalize_khmer_for_tts("[laughs] អរគុណច្រើន! (sighs)"), "អរគុណច្រើន!")
+
+        cues = parse_subtitles(
+            "1\n00:00:01,000 --> 00:00:02,000\n[laughs]\n\n"
+            "2\n00:00:02,100 --> 00:00:03,500\nពិតមែនឬ!\n"
+        )
+        merged, spks, _ = merge_speaker_cues(cues, ["SPK_A", "SPK_A"])
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(spks, ["SPK_A", "SPK_A"])
 
 
 if __name__ == "__main__":

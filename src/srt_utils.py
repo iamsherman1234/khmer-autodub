@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from khmer_text import is_passthrough_vocal_cue
+
 _TIMESTAMP_RE = re.compile(
     r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})"
 )
@@ -170,6 +172,8 @@ def merge_speaker_cues(
             spk == prev_spk
             and deliv == prev_deliv
             and not prev_finished
+            and not is_passthrough_vocal_cue(prev.text)
+            and not is_passthrough_vocal_cue(cue.text)
             and 0 <= gap <= max_gap_ms
             and len(candidate) <= max_chars
         ):

@@ -24,7 +24,7 @@ from diarizer import (
     is_cue_f0_out_of_gender,
     select_better_take,
 )
-from khmer_text import is_music_lyric_cue, normalize_khmer_for_tts
+from khmer_text import is_passthrough_vocal_cue, normalize_khmer_for_tts
 from media_utils import probe_video_codec, run_cmd, select_audio_map
 from srt_utils import (
     SubtitleCue,
@@ -245,9 +245,9 @@ def separate_stems(orig_wav: Path, work_dir: Path, chunk_sec: int = 600) -> tupl
 def compute_dialogue_mute_spans(
     dubbed_spans_ms: list[tuple[int, int]],
     music_lyric_spans_ms: list[tuple[int, int]] | None = None,
-    pre_pad_ms: int = 300,
-    post_pad_ms: int = 250,
-    merge_gap_ms: int = 1600,
+    pre_pad_ms: int = 180,
+    post_pad_ms: int = 180,
+    merge_gap_ms: int = 600,
 ) -> list[tuple[int, int]]:
     """Compute merged [start_ms, end_ms] intervals where original vocals must stay muted."""
     raw_mute = [
@@ -497,7 +497,7 @@ def build_cue_references(
         v_sr = fh.samplerate
         total_frames = len(fh)
         for cue in cues:
-            if is_music_lyric_cue(cue.text) or cue.duration_ms < min_ms:
+            if is_passthrough_vocal_cue(cue.text) or cue.duration_ms < min_ms:
                 continue
             start_idx = max(0, int(v_sr * (cue.start_ms / 1000.0)))
             end_idx = min(total_frames, int(v_sr * (min(cue.end_ms, cue.start_ms + max_ms) / 1000.0)))
@@ -521,7 +521,7 @@ def build_cue_references(
 
     if best_fallback is not None:
         for cue in cues:
-            if cue.index not in per_cue and not is_music_lyric_cue(cue.text):
+            if cue.index not in per_cue and not is_passthrough_vocal_cue(cue.text):
                 per_cue[cue.index] = best_fallback[1]
     log(f"[clone] Prepared {len(set(per_cue.values()))} vocal reference slice(s) covering {len(per_cue)}/{len(cues)} cues")
     return per_cue
@@ -741,7 +741,7 @@ def main() -> None:
 
     t_synth_start = time.perf_counter()
     for idx, (cue, window_ms) in enumerate(zip(cues, windows)):
-        if is_music_lyric_cue(cue.text):
+        if is_passthrough_vocal_cue(cue.text):
             music_lyric_spans_ms.append((cue.start_ms, cue.end_ms))
             continue
         raw_path = cues_dir / f"cue_{cue.index:04d}_raw.wav"

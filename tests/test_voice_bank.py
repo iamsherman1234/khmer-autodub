@@ -207,6 +207,25 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
             self.assertLess(speech_rms, 0.08)
             self.assertGreater(song_rms, 0.35)
 
+    def test_smart_bed_preserves_mid_pause_laughter_and_carved_reactions(self) -> None:
+        # 1.5s pause between 2000 and 3500 exceeds 600ms bridge gap -> two separate mute spans,
+        # leaving 2180..3320 open for natural actor laughs/sighs between dialogue lines!
+        spans = dub_worker.compute_dialogue_mute_spans(
+            dubbed_spans_ms=[(1000, 2000), (3500, 4500)],
+        )
+        self.assertEqual(len(spans), 2)
+        self.assertLess(spans[0][1], 2300)
+        self.assertGreater(spans[1][0], 3200)
+
+        # Explicit reaction cue inside a closer pause carves out an unmuted window cleanly
+        carved = dub_worker.compute_dialogue_mute_spans(
+            dubbed_spans_ms=[(1000, 2000), (2500, 3500)],
+            music_lyric_spans_ms=[(2050, 2450)],
+        )
+        self.assertEqual(len(carved), 2)
+        self.assertLessEqual(carved[0][1], 2050)
+        self.assertGreaterEqual(carved[1][0], 2450)
+
 
 if __name__ == "__main__":
     unittest.main()
