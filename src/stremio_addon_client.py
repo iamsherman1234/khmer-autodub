@@ -357,9 +357,7 @@ class StremioAddonClient:
                         size_gb = round(float(bh["videoSize"]) / (1024.0 ** 3), 2)
                     resolution_p = parse_resolution_p(f"{s_name}\n{s_title}\n{decoded_url}") or parse_resolution_p(bh_file)
                     low_comb = combined.lower()
-                    is_hls = ".m3u8" in stream_url.lower() or bool(
-                        re.search(r"(?:^|[^a-z0-9])(?:4k|2160p|1080p|720p|480p)?hls(?:[^a-z0-9]|$)", bh_file.lower())
-                    )
+                    is_hls = ".m3u8" in stream_url.lower() or "hls" in f"{s_name}\n{s_title}\n{bh_file}".lower()
                     is_mp4 = (
                         ".mp4" in f"{s_name}\n{s_title}\n{bh_file}".lower()
                         or stream_url.lower().split("?", 1)[0].endswith(".mp4")
