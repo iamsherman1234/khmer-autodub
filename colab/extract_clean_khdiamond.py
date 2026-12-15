@@ -74,19 +74,48 @@ def _trim_silence(audio, sr: int, threshold: float = 0.008, pad_ms: int = 45):
 
 
 def _separate_stems(audio_path: Path, demucs_dir: Path) -> tuple[Path, Path]:
-    subprocess.check_call(
-        [
-            sys.executable,
-            "-m",
-            "demucs",
-            "--two-stems=vocals",
-            "-n",
-            "htdemucs",
-            "-o",
-            str(demucs_dir),
-            str(audio_path),
-        ]
-    )
+    """Separate vocals/accompaniment via Demucs, decoding non-WAV slices cleanly first."""
+    src_input = audio_path
+    tmp_wav: Path | None = None
+    if audio_path.suffix.lower() != ".wav":
+        wav_dir = demucs_dir / "_src"
+        wav_dir.mkdir(parents=True, exist_ok=True)
+        tmp_wav = wav_dir / f"{audio_path.stem}.wav"
+        subprocess.check_call(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(audio_path),
+                "-vn",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                str(tmp_wav),
+            ]
+        )
+        src_input = tmp_wav
+
+    try:
+        subprocess.check_call(
+            [
+                sys.executable,
+                "-m",
+                "demucs",
+                "--two-stems=vocals",
+                "-n",
+                "htdemucs",
+                "-o",
+                str(demucs_dir),
+                str(src_input),
+            ]
+        )
+    finally:
+        if tmp_wav is not None:
+            tmp_wav.unlink(missing_ok=True)
     stem_dir = demucs_dir / "htdemucs" / audio_path.stem
     return stem_dir / "vocals.wav", stem_dir / "no_vocals.wav"
 
@@ -285,31 +314,10 @@ def _cluster_group(segs: list[dict], device: str, extractor, sv_model) -> list[d
     mat = np.stack(embs)
     if len(segs) == 1:
         labels = [0]
-    elif len(segs) >= 5:
-        tree = linkage(mat, method="average", metric="cosine")
-        best_labels = None
-        best_score = 0.14
-        for k in range(2, min(10, len(segs) - 1) + 1):
-            cand = fcluster(tree, k, criterion="maxclust").tolist()
-            if len(set(cand)) < 2:
-                continue
-            sc = float(silhouette_score(mat, cand, metric="cosine"))
-            if sc > best_score:
-                best_score = sc
-                best_labels = cand
-        if best_labels is not None:
-            labels = best_labels
-        else:
-            labels = AgglomerativeClustering(
-                n_clusters=None,
-                distance_threshold=0.34,
-                metric="cosine",
-                linkage="average",
-            ).fit_predict(mat).tolist()
     else:
         labels = AgglomerativeClustering(
             n_clusters=None,
-            distance_threshold=0.34,
+            distance_threshold=0.28,
             metric="cosine",
             linkage="average",
         ).fit_predict(mat).tolist()
@@ -352,10 +360,16 @@ def stage_extract() -> None:
     groups: dict[str, list[dict]] = {"animation": [], "human": []}
     for kind, pattern in (("animation", "anim*.m4a"), ("human", "human*.m4a")):
         for p in sorted(work.glob(pattern)):
-            voc, bg = _separate_stems(p, demucs_dir)
-            segs = _extract_clean_snr_segments(voc, bg, seg_dir / kind, p.stem, min_snr_db=10.0)
-            groups[kind].extend(segs)
-            print(f"[snr] {p.name} -> {len(segs)} clean SNR>=10dB segments", flush=True)
+            if p.stat().st_size < 10_000:
+                print(f"[snr] Skipped tiny/empty slice {p.name} ({p.stat().st_size} bytes)", flush=True)
+                continue
+            try:
+                voc, bg = _separate_stems(p, demucs_dir)
+                segs = _extract_clean_snr_segments(voc, bg, seg_dir / kind, p.stem, min_snr_db=8.5)
+                groups[kind].extend(segs)
+                print(f"[snr] {p.name} -> {len(segs)} clean SNR>=8.5dB segments", flush=True)
+            except Exception as exc:
+                print(f"[snr] Skipped {p.name}: {exc}", flush=True)
         shutil.rmtree(demucs_dir, ignore_errors=True)
 
     sv_model_id = "microsoft/wavlm-base-plus-sv"
@@ -368,7 +382,7 @@ def stage_extract() -> None:
         print(f"[clusters] {kind}: {len(clusters)} distinct actors from {len(groups[kind])} clean clips", flush=True)
         out_sub = refs_root / kind
         out_sub.mkdir(parents=True, exist_ok=True)
-        top_clusters = clusters[:8]
+        top_clusters = clusters[:10]
         archetypes = assign_cluster_archetypes(top_clusters, kind)
         kept = []
         for idx, (c, arch) in enumerate(zip(top_clusters, archetypes), start=1):

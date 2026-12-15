@@ -21,6 +21,7 @@ if str(SRC_DIR) not in sys.path:
 
 from colab_pool import ColabPool
 from env_utils import read_env_value
+from media_utils import probe_media_duration_ms
 from stremio_addon_client import StremioAddonClient, normalize_addon_base
 from vps_run_colab import (
     DEFAULT_COLAB_BIN,
@@ -83,9 +84,7 @@ def discover_khdiamond_streams(
     return picked
 
 
-def slice_remote_audio(url: str, out_m4a: Path, offset_sec: int = 300, duration_sec: int = 300) -> Path:
-    """Download a compact mid-movie audio slice via ffmpeg without fetching the full video."""
-    out_m4a.parent.mkdir(parents=True, exist_ok=True)
+def _run_audio_slice_ffmpeg(url: str, out_m4a: Path, offset_sec: int, duration_sec: int) -> None:
     cmd = [
         "ffmpeg",
         "-y",
@@ -97,7 +96,7 @@ def slice_remote_audio(url: str, out_m4a: Path, offset_sec: int = 300, duration_
         url,
         "-vn",
         "-ac",
-        "1",
+        "2",
         "-ar",
         "48000",
         "-c:a",
@@ -109,6 +108,19 @@ def slice_remote_audio(url: str, out_m4a: Path, offset_sec: int = 300, duration_
     res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if res.returncode != 0 or not out_m4a.is_file() or out_m4a.stat().st_size == 0:
         raise RuntimeError(f"Failed slicing KHDiamond audio ({url}): {res.stdout[-400:]}")
+
+
+def slice_remote_audio(url: str, out_m4a: Path, offset_sec: int = 300, duration_sec: int = 300) -> Path:
+    """Download a verified mid-movie audio slice via ffmpeg without fetching the full video."""
+    out_m4a.parent.mkdir(parents=True, exist_ok=True)
+    _run_audio_slice_ffmpeg(url, out_m4a, offset_sec=offset_sec, duration_sec=duration_sec)
+    dur_ms = probe_media_duration_ms(out_m4a)
+    if dur_ms < 15_000 and offset_sec > 60:
+        fallback_offset = max(60, offset_sec // 2)
+        _run_audio_slice_ffmpeg(url, out_m4a, offset_sec=fallback_offset, duration_sec=duration_sec)
+        dur_ms = probe_media_duration_ms(out_m4a)
+    if dur_ms < 10_000:
+        raise RuntimeError(f"KHDiamond slice too short/empty ({dur_ms} ms) for {url}")
     return out_m4a
 
 
@@ -159,12 +171,21 @@ def run_khdiamond_clone(
         counts = {"animation": 0, "human": 0}
         for src in sources:
             kind = "animation" if src.get("kind") == "animation" else "human"
-            counts[kind] += 1
             pfx = "anim" if kind == "animation" else "human"
-            dest = slice_dir / f"{pfx}{counts[kind]}.m4a"
-            print(f"[khd] Slicing {duration_sec}s @ {offset_sec}s from '{src.get('title', src['url'][:48])}' -> {dest.name}...", flush=True)
-            slice_remote_audio(src["url"], dest, offset_sec=offset_sec, duration_sec=duration_sec)
+            idx = counts[kind] + 1
+            dest = slice_dir / f"{pfx}{idx}.m4a"
+            label = src.get("title", src["url"][:48])
+            print(f"[khd] Slicing {duration_sec}s @ {offset_sec}s from '{label}' -> {dest.name}...", flush=True)
+            try:
+                slice_remote_audio(src["url"], dest, offset_sec=offset_sec, duration_sec=duration_sec)
+            except Exception as exc:
+                dest.unlink(missing_ok=True)
+                print(f"[khd] Skipping '{label}' ({dest.name}): {exc}", flush=True)
+                continue
+            counts[kind] = idx
             slice_files.append(dest)
+        if not slice_files:
+            raise RuntimeError("No valid KHDiamond audio slices obtained from provided sources")
 
         pool = ColabPool()
         colab_proxy = read_env_value("COLAB_PROXY", DEFAULT_ENV_PATH) or os.environ.get("COLAB_PROXY", "")
@@ -271,6 +292,7 @@ def main() -> None:
     parser.add_argument("--offset-sec", type=int, default=300, help="Start offset into each movie (seconds)")
     parser.add_argument("--duration-sec", type=int, default=300, help="Slice length per movie (seconds)")
     parser.add_argument("--no-pixeldrain", action="store_true", help="Skip Pixeldrain upload for candidates")
+    parser.add_argument("--prefix", default="khdv2", help="Candidate tag prefix")
     args = parser.parse_args()
 
     sources: list[dict[str, str]] = []
@@ -286,6 +308,7 @@ def main() -> None:
         offset_sec=args.offset_sec,
         duration_sec=args.duration_sec,
         upload_pd=not args.no_pixeldrain,
+        candidate_prefix=args.prefix,
     )
     print(json.dumps(results, indent=2, ensure_ascii=False))
 

@@ -10,8 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "colab"))
 
-from extract_clean_khdiamond import assign_cluster_archetypes
-from khdiamond_cloner import discover_khdiamond_streams, merge_candidate_manifest
+from extract_clean_khdiamond import _separate_stems, assign_cluster_archetypes
+from khdiamond_cloner import discover_khdiamond_streams, merge_candidate_manifest, slice_remote_audio
 
 
 class TestKhdiamondCloner(unittest.TestCase):
@@ -81,6 +81,50 @@ class TestKhdiamondCloner(unittest.TestCase):
             )
             files = [v["local_file"] for v in merged["voices"]]
             self.assertEqual(files, ["female_child__cand2.wav", "male_deep__khdv2_human1.wav", "female_warm__khdv2_human2.wav"])
+
+    def test_separate_stems_decodes_m4a_to_wav_before_demucs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            m4a = root / "anim1.m4a"
+            m4a.write_bytes(b"fake")
+            demucs_dir = root / "demucs"
+            seen_cmds: list[list[str]] = []
+
+            def _fake_check_call(cmd, *args, **kwargs):
+                seen_cmds.append(list(cmd))
+                if cmd[0] == "ffmpeg":
+                    Path(cmd[-1]).write_bytes(b"RIFF")
+                return 0
+
+            with patch("extract_clean_khdiamond.subprocess.check_call", side_effect=_fake_check_call):
+                voc, no_voc = _separate_stems(m4a, demucs_dir)
+
+            self.assertEqual(len(seen_cmds), 2)
+            self.assertEqual(seen_cmds[0][0], "ffmpeg")
+            self.assertTrue(seen_cmds[0][-1].endswith("anim1.wav"))
+            self.assertIn("demucs", seen_cmds[1])
+            self.assertTrue(seen_cmds[1][-1].endswith("anim1.wav"))
+            self.assertFalse(Path(seen_cmds[0][-1]).exists())
+            self.assertEqual(voc, demucs_dir / "htdemucs" / "anim1" / "vocals.wav")
+            self.assertEqual(no_voc, demucs_dir / "htdemucs" / "anim1" / "no_vocals.wav")
+
+    def test_slice_remote_audio_retries_earlier_offset_when_short(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "clip.m4a"
+            calls: list[int] = []
+
+            def _fake_ffmpeg(url: str, out_m4a: Path, offset_sec: int, duration_sec: int) -> None:
+                calls.append(offset_sec)
+                out_m4a.write_bytes(b"m4a")
+
+            with (
+                patch("khdiamond_cloner._run_audio_slice_ffmpeg", side_effect=_fake_ffmpeg),
+                patch("khdiamond_cloner.probe_media_duration_ms", side_effect=[2000, 180000]),
+            ):
+                res = slice_remote_audio("https://khd.local/stream.m3u8", out, offset_sec=600, duration_sec=240)
+
+            self.assertEqual(res, out)
+            self.assertEqual(calls, [600, 300])
 
 
 if __name__ == "__main__":

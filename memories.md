@@ -71,7 +71,11 @@ Living operational memory for `khmer-autodub` and companion services. Update and
 ## 4. Operational Checklists
 
 - **Before Restarting PM2 (`khmer-autodub`):** Always query `data/autodub.db` (`SELECT id, title, state FROM dub_jobs WHERE state NOT IN ('COMPLETED','FAILED','CANCELLED')`) — **never** restart PM2 while a job is active unless intentionally aborting it. Edits to `src/vps_run_colab.py` or `src/llm_cast_tagger.py` take effect on the next job without restarting PM2 because `DubQueueWorker` spawns `vps_run_colab.py` per job.
-- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`70` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **Pre-Push Verification:** Always run `python3 -W error::SyntaxWarning -m unittest discover -s tests` (`72` tests passing) before pushing to GitHub, and verify `git status` excludes `.env`, `*.db`, `*.wav`, `build/`, and `data/`.
+- **KHDiamond Voicebox Cloner (`src/khdiamond_cloner.py`, `colab/extract_clean_khdiamond.py`):**
+  - `_separate_stems()` pre-decodes non-WAV `.m4a` slices to `48kHz` stereo WAV via `ffmpeg` before running Demucs (`demucs/audio.py` on Colab Python 3.13 raises `IndexError` when probing mono/quirky `.m4a` headers directly), deleting `_src/*.wav` after separation.
+  - `slice_remote_audio()` validates slices via `probe_media_duration_ms()` (`>= 15,000 ms`, retrying once at half offset if short), while `run_khdiamond_clone()` and `stage_extract()` skip individual dead proxy streams or noisy/corrupt files cleanly instead of aborting the batch.
+  - Multi-actor clustering uses `AgglomerativeClustering(n_clusters=None, distance_threshold=0.28, metric="cosine", linkage="average")` on WavLM x-vectors with `min_snr_db=8.5`, keeping up to `10` clusters per group (`khdv2` + `khdv3` verified live at `HTTP 200` on `/api/voice-bank`: `male_adult__khdv2_human1.wav` `89.2Hz`, `female_warm__khdv2_human2.wav` `263.7Hz`, `female_warm__khdv3_human1.wav` `213.8Hz`, `male_adult__khdv3_human2.wav` `151.9Hz`, `female_young__khdv3_human3.wav` `227.0Hz`).
 
 ---
 
