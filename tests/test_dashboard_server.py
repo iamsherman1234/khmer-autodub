@@ -343,6 +343,32 @@ class TestDashboardServer(unittest.TestCase):
                     self.assertEqual(r.status, 200)
                 self.assertEqual((bank_dir / "cast_male_boy__normal.wav").read_bytes(), b"RIFFnewboy")
 
+                cross_req = urllib.request.Request(
+                    f"{base}/api/voice-bank/select",
+                    data=json.dumps({"archetype": "male_deep", "candidate": "male_boy__cand2.wav"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(cross_req) as r:
+                    self.assertEqual(r.status, 200)
+                self.assertEqual((bank_dir / "cast_male_deep__normal.wav").read_bytes(), b"RIFFnewboy")
+
+                with urllib.request.urlopen(f"{base}/api/voice-bank") as r:
+                    vb2 = json.loads(r.read().decode())
+                    self.assertIn("male_deep", vb2["archetypes"])
+                    self.assertEqual(vb2["active_selections"]["male_deep"], "male_boy__cand2.wav")
+                    self.assertEqual(vb2["all_candidates"][0]["assigned_to"], ["male_boy", "male_deep"])
+
+                bad_req = urllib.request.Request(
+                    f"{base}/api/voice-bank/select",
+                    data=json.dumps({"archetype": "male_deep", "candidate": "../evil.wav"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(bad_req)
+                self.assertEqual(ctx.exception.code, 400)
+
                 fake_meta = {
                     "id": "tt12042730",
                     "type": "movie",

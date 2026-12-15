@@ -725,13 +725,41 @@ async function loadVoiceBank() {
   const data = await res.json();
   const box = document.getElementById('voiceBankList');
   const voices = data.voices || [];
-  if (!voices.length) {
+  const allCandidates = data.all_candidates || [];
+  const archetypes = (data.archetypes && data.archetypes.length)
+    ? data.archetypes
+    : voices.map(v => v.archetype);
+  const voiceByArch = {};
+  voices.forEach(v => { voiceByArch[v.archetype] = v; });
+
+  if (!archetypes.length && !allCandidates.length) {
     box.innerHTML = '<div class="meta">No voice bank files found yet.</div>';
     return;
   }
   const ts = Date.now();
-  box.innerHTML = voices.map(v => {
+  const candidateLabel = (c) => {
+    const f0 = c.f0_hz != null ? ` · ${c.f0_hz} Hz` : '';
+    const tag = c.guessed_archetype ? ` [${c.guessed_archetype}]` : '';
+    return `${c.label || c.name}${f0}${tag}`;
+  };
+
+  const actorCards = archetypes.map((arch, idx) => {
+    const v = voiceByArch[arch] || {archetype: arch, active_file: '', active_url: '', active_candidate: '', candidates: []};
     const f0 = v.f0_hz != null ? ` · ${v.f0_hz} Hz` : '';
+    const activeSrc = v.active_candidate ? ` · Using: ${v.active_candidate}` : '';
+    const pickId = 'vbPick_' + idx;
+    const allOpts = allCandidates.map(c => {
+      const sel = c.name === v.active_candidate ? ' selected' : '';
+      return `<option value="${esc(c.name)}"${sel}>${esc(candidateLabel(c))}</option>`;
+    }).join('');
+    const pickerRow = allCandidates.length ? `
+      <div style="display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap;">
+        <span class="meta">Pick any candidate:</span>
+        <select id="${pickId}" style="flex:1; min-width:220px;">${allOpts}</select>
+        <button class="sec" type="button" onclick="previewPickedCandidate('${pickId}')">▶ Play</button>
+        <button class="sec" type="button" data-arch="${esc(arch)}" data-sel="${pickId}" onclick="assignFromSelect(this)">Assign to ${esc(arch)}</button>
+      </div>
+    ` : '';
     const candRows = (v.candidates || []).map(c => `
       <div class="item" style="margin-top:6px;">
         <div style="min-width:140px;">
@@ -746,15 +774,70 @@ async function loadVoiceBank() {
     return `
       <div class="job">
         <div class="job-top" style="gap:12px;">
-          <div style="min-width:170px;">
-            <strong>${esc(v.archetype)}</strong><span class="meta">${esc(f0)}</span>
+          <div style="min-width:200px;">
+            <strong>${esc(arch)}</strong><span class="meta">${esc(f0)}${esc(activeSrc)}</span>
           </div>
-          ${v.active_url ? `<audio controls preload="none" src="${esc(v.active_url)}?v=${ts}" style="height:34px; flex:1;"></audio>` : '<span class="meta">Not generated</span>'}
+          ${v.active_url ? `<audio controls preload="none" src="${esc(v.active_url)}?v=${ts}" style="height:34px; flex:1;"></audio>` : '<span class="meta">Not generated yet — pick any candidate below</span>'}
         </div>
-        ${candRows ? `<div style="margin-top:8px; padding-left:12px; border-left:2px solid var(--border);"><div class="meta">Candidates for ${esc(v.archetype)}:</div>${candRows}</div>` : ''}
+        ${pickerRow}
+        ${candRows ? `<div style="margin-top:8px; padding-left:12px; border-left:2px solid var(--border);"><div class="meta">Matched candidates for ${esc(arch)}:</div>${candRows}</div>` : ''}
       </div>
     `;
   }).join('');
+
+  const allCandRows = allCandidates.length ? `
+    <div class="job">
+      <div class="job-top" style="margin-bottom:8px;">
+        <strong>All Harvested Candidates (${allCandidates.length}) → Assign to Actual Actor</strong>
+        <span class="meta">Listen to any candidate and route it directly to any of the 14 actor voices.</span>
+      </div>
+      ${allCandidates.map((c, idx) => {
+        const defArch = (c.assigned_to && c.assigned_to[0]) || c.guessed_archetype || archetypes[0] || 'male_adult';
+        const actorOpts = archetypes.map(a => `<option value="${esc(a)}"${a === defArch ? ' selected' : ''}>${esc(a)}</option>`).join('');
+        const assignedTxt = (c.assigned_to && c.assigned_to.length)
+          ? `Active for: ${c.assigned_to.join(', ')}`
+          : (c.guessed_archetype ? `Suggested: ${c.guessed_archetype}` : '');
+        const actId = 'candActor_' + idx;
+        return `
+          <div class="item" style="margin-top:6px; gap:8px; flex-wrap:wrap;">
+            <div style="min-width:190px;">
+              <strong>${esc(c.label || c.name)}</strong>
+              ${c.f0_hz != null ? `<span class="meta">(${c.f0_hz} Hz)</span>` : ''}
+              ${assignedTxt ? `<div class="meta">${esc(assignedTxt)}</div>` : ''}
+            </div>
+            <audio controls preload="none" src="${esc(c.url)}?v=${ts}" style="height:32px; flex:1; min-width:200px;"></audio>
+            <select id="${actId}" style="min-width:150px;">${actorOpts}</select>
+            <button class="sec" type="button" data-cand="${esc(c.name)}" data-sel="${actId}" onclick="assignCandidateToActor(this)">Set Actor</button>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  ` : '';
+
+  box.innerHTML = actorCards + allCandRows;
+}
+
+let candPreviewAudio = null;
+function previewPickedCandidate(selId) {
+  const sel = document.getElementById(selId);
+  if (!sel || !sel.value) return;
+  if (candPreviewAudio) { candPreviewAudio.pause(); candPreviewAudio = null; }
+  candPreviewAudio = new Audio('/api/voice-bank/file/' + encodeURIComponent(sel.value) + '?v=' + Date.now());
+  candPreviewAudio.play().catch(() => {});
+}
+
+function assignFromSelect(btn) {
+  const arch = btn.dataset.arch || '';
+  const sel = document.getElementById(btn.dataset.sel || '');
+  if (!arch || !sel || !sel.value) return;
+  selectVoice(arch, sel.value);
+}
+
+function assignCandidateToActor(btn) {
+  const cand = btn.dataset.cand || '';
+  const sel = document.getElementById(btn.dataset.sel || '');
+  if (!cand || !sel || !sel.value) return;
+  selectVoice(sel.value, cand);
 }
 
 async function selectVoice(archetype, candidate) {

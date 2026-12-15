@@ -273,6 +273,20 @@ def select_better_take(
     return wav_a, f0_a
 
 
+def _is_explicitly_selected_bank_voice(arch: str, out_wav: Path) -> bool:
+    """Return True when Studio UI explicitly assigned a candidate for this archetype."""
+    if out_wav.name != f"cast_{arch}__normal.wav":
+        return False
+    sel_path = VOICE_BANK_DIR / "active_selections.json"
+    if not sel_path.is_file():
+        return False
+    try:
+        raw = json.loads(sel_path.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    return isinstance(raw, dict) and bool(raw.get(arch))
+
+
 def _generate_verified_voice(
     model: Any,
     sr: int,
@@ -289,7 +303,7 @@ def _generate_verified_voice(
     if out_wav.exists() and out_wav.stat().st_size > 0:
         existing, existing_sr = _read_wav_mono(out_wav)
         cached_f0 = estimate_voice_f0(existing, existing_sr)
-        if _f0_band_distance(arch, cached_f0) == 0.0:
+        if _f0_band_distance(arch, cached_f0) == 0.0 or _is_explicitly_selected_bank_voice(arch, out_wav):
             return out_wav
         print(
             f"[cast] Cached '{arch}' ({deliv}) pitch {cached_f0} Hz out of range {_VOICE_F0_BANDS.get(arch)}; regenerating...",
@@ -300,7 +314,7 @@ def _generate_verified_voice(
     if master_wav.exists() and master_wav.stat().st_size > 0:
         m_samples, m_sr = _read_wav_mono(master_wav)
         m_f0 = estimate_voice_f0(m_samples, m_sr)
-        if _f0_band_distance(arch, m_f0) == 0.0:
+        if _f0_band_distance(arch, m_f0) == 0.0 or _is_explicitly_selected_bank_voice(arch, out_wav):
             shutil.copy2(master_wav, out_wav)
             print(
                 f"[cast] Using studio voice_bank '{arch}' ({deliv}, F0={m_f0:.0f} Hz)",

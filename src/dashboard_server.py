@@ -73,7 +73,26 @@ def make_handler(
     preview_lock = threading.Lock()
     preview_tasks: dict[str, dict[str, Any]] = {}
 
-    def _list_voice_bank() -> list[dict[str, Any]]:
+    def _load_active_selections() -> dict[str, str]:
+        sel_path = bank_dir / "active_selections.json"
+        if not sel_path.is_file():
+            return {}
+        try:
+            raw = json.loads(sel_path.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): str(v) for k, v in raw.items() if str(k) in VALID_ARCHETYPES and str(v).endswith(".wav")}
+
+    def _save_active_selections(selections: dict[str, str]) -> None:
+        bank_dir.mkdir(parents=True, exist_ok=True)
+        (bank_dir / "active_selections.json").write_text(
+            json.dumps(selections, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+
+    def _build_voice_bank_payload() -> dict[str, Any]:
         f0_lookup: dict[str, Any] = {}
         pd_lookup: dict[str, str] = {}
         for mpath in (bank_dir / "manifest.json", bank_dir / "candidates" / "manifest.json"):
@@ -89,39 +108,59 @@ def make_handler(
                 except ValueError:
                     pass
 
+        active_selections = _load_active_selections()
+        assigned_lookup: dict[str, list[str]] = {}
+        for arch_k, cand_name in active_selections.items():
+            assigned_lookup.setdefault(cand_name, []).append(arch_k)
+
         cand_root = bank_dir / "candidates"
+        all_candidates: list[dict[str, Any]] = []
+        by_arch: dict[str, list[dict[str, Any]]] = {}
+        if cand_root.is_dir():
+            for cp in sorted(cand_root.glob("*.wav")):
+                guessed_arch, sep, raw_label = cp.name[:-4].partition("__")
+                guessed_arch = guessed_arch if sep else ""
+                label = raw_label if sep else cp.stem
+                item = {
+                    "name": cp.name,
+                    "label": label,
+                    "guessed_archetype": guessed_arch,
+                    "f0_hz": f0_lookup.get(cp.name),
+                    "pixeldrain_url": pd_lookup.get(cp.name, ""),
+                    "url": f"/api/voice-bank/file/{urllib.parse.quote(cp.name, safe='')}",
+                    "assigned_to": sorted(assigned_lookup.get(cp.name, [])),
+                }
+                all_candidates.append(item)
+                if guessed_arch in VALID_ARCHETYPES:
+                    by_arch.setdefault(guessed_arch, []).append(item)
+
         entries: list[dict[str, Any]] = []
         for arch in VALID_ARCHETYPES:
             active_name = f"cast_{arch}__normal.wav"
             active_path = bank_dir / active_name
-            cands: list[dict[str, Any]] = []
-            if cand_root.is_dir():
-                for cp in sorted(cand_root.glob(f"{arch}__*.wav")):
-                    label = cp.name[len(arch) + 2 : -4]
-                    cands.append(
-                        {
-                            "name": cp.name,
-                            "label": label,
-                            "f0_hz": f0_lookup.get(cp.name),
-                            "pixeldrain_url": pd_lookup.get(cp.name, ""),
-                            "url": f"/api/voice-bank/file/{urllib.parse.quote(cp.name, safe='')}",
-                        }
-                    )
+            cands = by_arch.get(arch, [])
             if active_path.is_file() or cands:
+                selected_cand = active_selections.get(arch, "")
                 entries.append(
                     {
                         "archetype": arch,
                         "active_file": active_name if active_path.is_file() else "",
+                        "active_candidate": selected_cand,
                         "active_url": (
                             f"/api/voice-bank/file/{urllib.parse.quote(active_name, safe='')}"
                             if active_path.is_file()
                             else ""
                         ),
-                        "f0_hz": f0_lookup.get(active_name),
+                        "f0_hz": f0_lookup.get(selected_cand) if selected_cand in f0_lookup else f0_lookup.get(active_name),
                         "candidates": cands,
                     }
                 )
-        return entries
+        return {
+            "voices": entries,
+            "archetypes": list(VALID_ARCHETYPES),
+            "all_candidates": all_candidates,
+            "active_selections": active_selections,
+        }
 
     def _serve_voice_file(handler: BaseHTTPRequestHandler, raw_name: str, head_only: bool) -> None:
         safe_name = Path(urllib.parse.unquote(raw_name)).name
@@ -335,7 +374,7 @@ def make_handler(
             if path == "/api/voice-bank":
                 if not self._require_admin():
                     return
-                return self._send_json(200, {"voices": _list_voice_bank()})
+                return self._send_json(200, _build_voice_bank_payload())
 
             m_vfile = re.match(r"^/api/voice-bank/file/([^/]+)$", path)
             if m_vfile:
@@ -430,17 +469,21 @@ def make_handler(
                 try:
                     body = self._read_json()
                     arch = str(body.get("archetype", "")).strip()
-                    cand = Path(str(body.get("candidate", "")).strip()).name
+                    raw_cand = str(body.get("candidate", "")).strip()
+                    cand = Path(raw_cand).name
                     if arch not in VALID_ARCHETYPES:
                         raise ValueError(f"Invalid archetype: {arch}")
-                    if not cand.startswith(f"{arch}__") or not cand.endswith(".wav"):
-                        raise ValueError("Candidate does not match archetype")
+                    if not raw_cand or cand != raw_cand or "/" in raw_cand or "\\" in raw_cand or not cand.endswith(".wav"):
+                        raise ValueError(f"Invalid candidate filename: {raw_cand}")
                     src = bank_dir / "candidates" / cand
                     if not src.is_file():
                         return self._send_json(404, {"error": "candidate_not_found"})
                     bank_dir.mkdir(parents=True, exist_ok=True)
                     dest = bank_dir / f"cast_{arch}__normal.wav"
                     shutil.copy2(src, dest)
+                    selections = _load_active_selections()
+                    selections[arch] = cand
+                    _save_active_selections(selections)
                     return self._send_json(
                         200,
                         {"selected": arch, "candidate": cand, "active_file": dest.name},

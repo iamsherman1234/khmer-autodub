@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 import tempfile
@@ -115,6 +116,28 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
             self.assertEqual(len(model.calls), 0)
             self.assertTrue((cast_dir / "cast_male_adult__normal.wav").exists())
             self.assertIn("male_adult", str(bank[("male_adult", "normal")][0]))
+
+        # Explicitly picked Studio UI selection overrides F0 band rejection (e.g. 185 Hz male voice)
+        with tempfile.TemporaryDirectory() as tmp:
+            bank_dir = Path(tmp) / "voice_bank"
+            bank_dir.mkdir()
+            cast_dir = Path(tmp) / "work_cast"
+            _write_wav_mono(bank_dir / "cast_male_adult__normal.wav", _synth_tone(185.0), 24000)
+            (bank_dir / "active_selections.json").write_text(
+                json.dumps({"male_adult": "male_adult__khdv4_human3.wav"}),
+                encoding="utf-8",
+            )
+            model = _StubModel([])
+            with patch.object(diarizer, "VOICE_BANK_DIR", bank_dir):
+                bank = build_khmer_cast_bank(
+                    model=model,
+                    sr=24000,
+                    cast_requests={("male_adult", "normal")},
+                    cast_dir=cast_dir,
+                    trim_fn=lambda wav, _sr: wav,
+                )
+            self.assertEqual(len(model.calls), 0)
+            self.assertTrue((cast_dir / "cast_male_adult__normal.wav").exists())
 
         self.assertTrue(is_cue_f0_out_of_gender("male_adult", 215.0))
         self.assertFalse(is_cue_f0_out_of_gender("male_adult", 125.0))
