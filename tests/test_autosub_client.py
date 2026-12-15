@@ -186,6 +186,31 @@ class TestAutosubClient(unittest.TestCase):
         self.assertEqual(key, "k_done")
         self.assertEqual(post_calls, ["/api/prewarm", "/api/jobs/job_lim/retry"])
 
+    def test_export_source_cue_map_extracts_bilingual_english_lines(self) -> None:
+        client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        km_srt = (
+            "1\n00:00:01,000 --> 00:00:02,500\nអូនមិនអីទេ?\n\n"
+            "2\n00:00:03,000 --> 00:00:04,500\nខ្ញុំសុខសប្បាយទេ\n"
+        )
+        bi_srt = (
+            "1\n00:00:01,000 --> 00:00:02,500\nអូនមិនអីទេ?\nYou okay?\n\n"
+            "2\n00:00:03,000 --> 00:00:04,500\nខ្ញុំសុខសប្បាយទេ\nI am fine\n"
+        )
+
+        def fake_get(path: str) -> bytes:
+            if path == "/api/export/k_bi.srt":
+                return km_srt.encode("utf-8")
+            if path == "/api/export/k_bi.srt?bilingual=1":
+                return bi_srt.encode("utf-8")
+            raise AssertionError(f"Unexpected path: {path}")
+
+        with patch.object(client, "_get", side_effect=fake_get):
+            src_map = client.export_source_cue_map("k_bi")
+        self.assertEqual(
+            src_map,
+            {(1000, 2500): "You okay?", (3000, 4500): "I am fine"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

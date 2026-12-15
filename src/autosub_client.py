@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from env_utils import read_env_value
+from srt_utils import _TIMESTAMP_RE, _to_ms, clean_subtitle_text
 
 DEFAULT_AUTOSUB_URL = "http://127.0.0.1:7205"
 DEFAULT_AUTOSUB_ENV = Path("/home/ubuntu/apps/video/khmer-autosub-addon/.env")
@@ -86,13 +87,57 @@ class AutosubClient:
         suffix = f"?{qs}" if qs else ""
         return json.loads(self._get(f"/api/cache{suffix}").decode("utf-8"))
 
-    def export_subtitle(self, cache_key: str, ext: str = "srt") -> str:
+    def export_subtitle(self, cache_key: str, ext: str = "srt", bilingual: bool = False) -> str:
         """Download an exported SRT or VTT subtitle by cache_key."""
         clean_ext = ext.lstrip(".").lower()
         if clean_ext not in {"srt", "vtt"}:
             raise ValueError(f"Unsupported subtitle format: {ext}")
         safe_key = urllib.parse.quote(cache_key, safe="")
-        return self._get(f"/api/export/{safe_key}.{clean_ext}").decode("utf-8")
+        suffix = "?bilingual=1" if bilingual else ""
+        return self._get(f"/api/export/{safe_key}.{clean_ext}{suffix}").decode("utf-8")
+
+    @staticmethod
+    def _parse_raw_srt_blocks(srt_text: str) -> list[tuple[tuple[int, int], list[str]]]:
+        norm = srt_text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+        blocks: list[tuple[tuple[int, int], list[str]]] = []
+        for block in re.split(r"\n{2,}", norm):
+            lines = [ln.strip() for ln in block.split("\n") if ln.strip()]
+            ts_idx = next((i for i, ln in enumerate(lines) if _TIMESTAMP_RE.search(ln)), None)
+            if ts_idx is None:
+                continue
+            m = _TIMESTAMP_RE.search(lines[ts_idx])
+            if not m:
+                continue
+            s_ms = _to_ms(m.group(1), m.group(2), m.group(3), m.group(4))
+            e_ms = _to_ms(m.group(5), m.group(6), m.group(7), m.group(8))
+            if e_ms > s_ms:
+                blocks.append(((s_ms, e_ms), lines[ts_idx + 1 :]))
+        return blocks
+
+    def export_source_cue_map(self, cache_key: str) -> dict[tuple[int, int], str]:
+        """Return {(start_ms, end_ms): original_source_text} from bilingual AutoSub export."""
+        if not cache_key:
+            return {}
+        try:
+            km_srt = self.export_subtitle(cache_key, ext="srt", bilingual=False)
+            bi_srt = self.export_subtitle(cache_key, ext="srt", bilingual=True)
+        except Exception:
+            return {}
+        km_blocks = self._parse_raw_srt_blocks(km_srt)
+        bi_blocks = self._parse_raw_srt_blocks(bi_srt)
+        km_by_span: dict[tuple[int, int], list[str]] = dict(km_blocks)
+        out: dict[tuple[int, int], str] = {}
+        for idx, (span, bi_lines) in enumerate(bi_blocks):
+            km_lines = km_by_span.get(span)
+            if km_lines is None and idx < len(km_blocks):
+                km_lines = km_blocks[idx][1]
+            if not km_lines or len(bi_lines) <= len(km_lines):
+                continue
+            src_text = clean_subtitle_text(" ".join(bi_lines[len(km_lines) :]))
+            km_text = clean_subtitle_text(" ".join(km_lines))
+            if src_text and src_text != km_text:
+                out[span] = src_text
+        return out
 
     def resolve_and_save(
         self,

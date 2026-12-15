@@ -144,9 +144,13 @@ def _strip_stage_directions(text: str) -> str:
     return _ASTERISK_STAGE_RE.sub(_clean_match, out)
 
 
+_SLASH_ALT_RE = re.compile(r"([ក-អឥ-ឳ][^\n/]{1,120}?)\s+/\s+[^\n/]*[ក-អឥ-ឳ][^\n/]*")
+
+
 def normalize_khmer_for_tts(text: str) -> str:
     """Normalize times, percentages, stage directions, and standalone numbers into speakable Khmer."""
     out = _strip_stage_directions(re.sub(r'[«»"“”]', "", text).strip())
+    out = _SLASH_ALT_RE.sub(r"\1", out).strip()
     if not out:
         return ""
     out = _TIME_RE.sub(_replace_time, out)

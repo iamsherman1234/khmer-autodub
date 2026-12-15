@@ -76,8 +76,8 @@ _FEMALE_SPEAKER_TOKENS = {
     "aunt", "grandma", "grandmother", "girl", "daughter", "lady", "empress",
     "waitress", "wife", "maid", "nurse", "woman", "madam",
 }
-_KHMER_MALE_HINTS = ("លោក", "ប៉ា", "ពុក", "តា", "ព្រះបាទ", "បងប្រុស", "កូនប្រុស")
-_KHMER_FEMALE_HINTS = ("លោកស្រី", "អ្នកនាង", "កញ្ញា", "ម៉ាក់", "ម្តាយ", "យាយ", "បងស្រី", "កូនស្រី", "ព្រះនាង")
+_KHMER_MALE_HINTS = ("លោក", "ប៉ា", "ពុក", "តា", "ពូ", "អ៊ំប្រុស", "ព្រះបាទ", "បងប្រុស", "កូនប្រុស")
+_KHMER_FEMALE_HINTS = ("លោកស្រី", "អ្នកនាង", "កញ្ញា", "ម៉ាក់", "ម្តាយ", "ម៉ែ", "យាយ", "មីង", "អ៊ំស្រី", "បងស្រី", "កូនស្រី", "ព្រះនាង")
 _FLIP_TO_MALE = {
     "female_warrior": "male_commander",
     "female_warm": "male_adult",
@@ -112,13 +112,14 @@ def build_metadata_cast_context(
         if not actor and not character:
             continue
         char_clean = re.sub(r"\([^)]*\)", "", character).strip()
-        desc = char_clean or actor
+        canon_source = char_clean or actor
+        canon_key = re.sub(r"\s+", "_", canon_source)
         if actor and char_clean:
-            desc = f"{char_clean} (played by {actor}"
+            desc = f'{canon_key} (character "{char_clean}", played by {actor}'
         elif actor:
-            desc = f"{actor} (cast"
+            desc = f"{canon_key} ({actor}"
         else:
-            desc = f"{char_clean} (character"
+            desc = f"{canon_key} (character"
         if gender in {"male", "female"}:
             desc += f", {gender}"
         if arch in VALID_ARCHETYPES:
@@ -126,10 +127,11 @@ def build_metadata_cast_context(
         desc += ")"
         lines.append(f"- {desc}")
 
-        if char_clean and gender in {"male", "female"}:
-            norm_full = re.sub(r"[^a-z0-9]+", " ", char_clean.lower()).strip()
+        if canon_source and gender in {"male", "female"}:
+            norm_full = re.sub(r"[^a-z0-9]+", " ", canon_source.lower()).strip()
             if norm_full:
                 gender_hints[norm_full] = gender
+                gender_hints[norm_full.replace(" ", "_")] = gender
             for tok in norm_full.split():
                 if len(tok) >= 3 and tok not in ignored_tokens:
                     token_genders.setdefault(tok, set()).add(gender)
@@ -138,7 +140,7 @@ def build_metadata_cast_context(
         if len(genders) == 1:
             gender_hints.setdefault(tok, next(iter(genders)))
 
-    summary = "Verified movie cast (match speaker names, genders & roles):\n" + "\n".join(lines) if lines else ""
+    summary = "Verified movie cast (MUST use exact canonical keys & genders when these characters speak):\n" + "\n".join(lines) if lines else ""
     return summary, gender_hints
 
 
@@ -182,14 +184,15 @@ def enforce_speaker_gender_consistency(
     return archetype
 
 _SYSTEM_PROMPT = (
-    "You are a movie dubbing casting director. Given numbered dialogue cues (usually in Khmer), "
-    "identify who is speaking each line from conversational context, names, pronouns, and reply flow. "
+    "You are a movie dubbing casting director. Given numbered dialogue cues (Khmer text plus optional [en: ...] English source lines, verified cast list, and audio hints), "
+    "identify who is speaking each line accurately from conversational context, names, English pronouns/SDH tags, and reply flow. "
     "Return ONLY valid JSON: an array of objects with keys "
     '{"id": <int>, "speaker": "<short consistent character name/role>", '
     '"voice": "<archetype>", "delivery": "normal|urgent|soft"}.\n'
     f"Allowed voice archetypes: {', '.join(VALID_ARCHETYPES)}.\n"
     "Rules:\n"
-    "- Keep speaker names consistent across all batches (e.g., Commander, Soldier_1, Soldier_2, Dad, Mom, Daughter, Grandma).\n"
+    "- Use the EXACT canonical `Character_Name` key from Verified movie cast whenever a listed character speaks (e.g., Jin_Cheng, Saul_Durand, Ye_Wenjie) — NEVER substitute generic buckets like Scientist, Assistant, Man, or Woman for named cast.\n"
+    "- For unnamed minor/background characters, use gender-specific role names inferred from [en: ...], pronouns (she/her/Mom/ម៉ែ/ម៉ាក់ vs he/him/Dad/ពុក/ប៉ា), and replies (e.g., Female_Guard, Old_Mother, Young_Woman, Male_Officer; a parent replying to 'Mom!' / 'ម៉ែ!' MUST use a female voice).\n"
     "- Rapid Q&A, interruptions, or cues marked `[dual-turn reply]` MUST switch speakers cleanly to the replying character unless context clearly proves the same person spoke twice.\n"
     "- Differentiate multiple same-gender characters with distinct archetypes "
     "(e.g., male_commander vs male_gruff vs male_brisk vs male_adult vs male_elder vs male_boy; "
@@ -412,6 +415,25 @@ def _match_acoustic_hint(cue: SubtitleCue, acoustic_diarize: dict | None) -> str
     return f" [audio={best_spk}/{arch}]" if arch else f" [audio={best_spk}]"
 
 
+def _match_source_hint(cue: SubtitleCue, source_cue_map: dict[tuple[int, int], str] | None) -> str:
+    if not source_cue_map:
+        return ""
+    src = source_cue_map.get((cue.start_ms, cue.end_ms), "")
+    if not src:
+        best_ov = 0
+        for (s_ms, e_ms), txt in source_cue_map.items():
+            ov = min(cue.end_ms, e_ms) - max(cue.start_ms, s_ms)
+            if ov > best_ov:
+                best_ov = ov
+                src = txt
+        if best_ov <= 0:
+            return ""
+    clean_src = re.sub(r"\s+", " ", src).strip()
+    if not clean_src or clean_src == cue.text.strip():
+        return ""
+    return f" [en: {clean_src[:140]}]"
+
+
 def tag_cues_with_llm(
     cues: list[SubtitleCue],
     base_url: str | None = None,
@@ -426,6 +448,7 @@ def tag_cues_with_llm(
     on_progress: Callable[[int, int, dict[str, str]], None] | None = None,
     metadata_cast: list[dict] | None = None,
     acoustic_diarize: dict | None = None,
+    source_cue_map: dict[tuple[int, int], str] | None = None,
 ) -> tuple[list[SubtitleCue], list[str], dict[str, str], list[str]]:
     """Split dual turns, tag speakers + delivery via LLM with checkpoints, and merge clauses."""
     split_cues, dual_reply_indices = split_dual_speaker_cues_with_pairs(cues)
@@ -524,7 +547,8 @@ def tag_cues_with_llm(
             c = split_cues[i]
             turn_tag = " [dual-turn reply]" if i in dual_reply_indices else ""
             ac_tag = _match_acoustic_hint(c, acoustic_diarize)
-            lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s]{turn_tag}{ac_tag} {c.text}")
+            src_tag = _match_source_hint(c, source_cue_map)
+            lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s]{turn_tag}{ac_tag}{src_tag} {c.text}")
 
         try:
             raw = call_chat_completion(

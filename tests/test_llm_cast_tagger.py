@@ -338,6 +338,46 @@ class TestLlmCastTagger(unittest.TestCase):
         self.assertEqual(spks, ["Grace", "Eva_Stratt"])
         self.assertEqual(len(merged), 2)
 
+    def test_bilingual_source_hints_and_canonical_character_keys(self) -> None:
+        cues = parse_subtitles(
+            "1\n00:00:01,000 --> 00:00:02,500\nម៉ែ!\n\n"
+            "2\n00:00:03,000 --> 00:00:04,500\nតោះទៅ!\n"
+        )
+        meta_cast = [
+            {"actor": "Jess Hong", "character": "Jin Cheng", "gender": "female", "suggested_archetype": "female_warm"},
+        ]
+        source_map = {
+            (1000, 2500): "Mom!",
+            (3000, 4500): "[WOMAN] Let's go!",
+        }
+        # Deliberately return wrong male voice on a mother role ("Old_Mother" / "ម៉ែ")
+        resp = json.dumps(
+            [
+                {"id": 1, "speaker": "Jin_Cheng", "voice": "female_warm", "delivery": "urgent"},
+                {"id": 2, "speaker": "ម៉ែ", "voice": "male_commander", "delivery": "normal"},
+            ]
+        )
+        seen: list[str] = []
+
+        def _cap(_b, _k, _m, messages, **_kw):
+            seen.append(messages[1]["content"])
+            return resp
+
+        with patch("llm_cast_tagger.call_chat_completion", side_effect=_cap):
+            _m, _spks, spk_map, _d = tag_cues_with_llm(
+                cues,
+                base_url="http://127.0.0.1:4041/v1",
+                api_key="test",
+                model="gemini-3.1-flash-lite-preview",
+                metadata_cast=meta_cast,
+                source_cue_map=source_map,
+                batch_delay_s=0.0,
+            )
+        self.assertIn("Jin_Cheng", seen[0])
+        self.assertIn("[en: Mom!]", seen[0])
+        self.assertIn("[en: [WOMAN] Let's go!]", seen[0])
+        self.assertTrue(spk_map["ម៉ែ"].startswith("female_"))
+
 
 if __name__ == "__main__":
     unittest.main()

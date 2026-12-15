@@ -526,6 +526,7 @@ def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None)
         if nk:
             norm_overrides[nk] = v
     changed: dict[str, str] = {}
+    locked: set[str] = set()
     for spk in list(spk_map.keys()):
         arch = cast_overrides.get(spk)
         if not _is_valid_cast_target(str(arch or "")):
@@ -537,15 +538,42 @@ def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None)
                     if norm_spk in nk.split() or any(t in nk.split() for t in spk_toks):
                         arch = nv
                         break
-        if arch and _is_valid_cast_target(arch) and spk_map[spk] != arch:
-            spk_map[spk] = arch
-            changed[spk] = arch
-    if not changed:
+        if arch and _is_valid_cast_target(arch):
+            locked.add(spk)
+            if spk_map[spk] != arch:
+                spk_map[spk] = arch
+                changed[spk] = arch
+    if not changed and not locked:
         return plan_obj
     updated = dict(plan_obj)
     updated["speaker_to_archetype"] = spk_map
-    print(f"[llm-cast] Applied cast overrides: {changed}", flush=True)
+    if locked:
+        updated["locked_speakers"] = sorted(locked)
+    if changed:
+        print(f"[llm-cast] Applied cast overrides: {changed}", flush=True)
     return updated
+
+
+def _is_generic_stale_shared_plan(shared: dict, metadata_cast: list[dict] | None) -> bool:
+    """Return True when a shared cast plan lacks named characters despite TMDB cast metadata."""
+    if not metadata_cast:
+        return False
+    char_tokens: set[str] = set()
+    for entry in metadata_cast[:12]:
+        if not isinstance(entry, dict):
+            continue
+        ch = re.sub(r"\([^)]*\)", "", str(entry.get("character") or "")).strip()
+        for tok in re.sub(r"[^a-z0-9]+", " ", ch.lower()).split():
+            if len(tok) >= 3:
+                char_tokens.add(tok)
+    if not char_tokens:
+        return False
+    spk_tokens: set[str] = set()
+    for spk in (shared.get("speaker_to_archetype") or {}).keys():
+        for tok in re.sub(r"[^a-z0-9]+", " ", str(spk).lower()).split():
+            if len(tok) >= 3:
+                spk_tokens.add(tok)
+    return not (spk_tokens & char_tokens)
 
 
 def load_or_build_cast_plan(
@@ -562,8 +590,35 @@ def load_or_build_cast_plan(
 ) -> Path:
     """Reuse local or khmer-autosub-addon cast plan for the same SRT, or tag and share it."""
     cache_dir.mkdir(parents=True, exist_ok=True)
+    metadata_cast: list[dict] | None = None
+    mid = (media_id or "").strip()
+    if mid.startswith(("tt", "tmdb:")):
+        try:
+            meta = StremioAddonClient().get_media_metadata(mid)
+            metadata_cast = meta.get("cast") or None
+            if metadata_cast:
+                print(
+                    f"[llm-cast] Loaded metadata cast hints ({len(metadata_cast)} actors/characters) for {mid}",
+                    flush=True,
+                )
+        except Exception:
+            metadata_cast = None
+
+    source_cue_map: dict[tuple[int, int], str] = {}
+    if autosub_key:
+        try:
+            source_cue_map = AutosubClient().export_source_cue_map(autosub_key)
+        except Exception:
+            source_cue_map = {}
+
+    meta_sig = ",".join(
+        f"{c.get('character', '')}:{c.get('gender', '')}"
+        for c in (metadata_cast or [])[:12]
+        if isinstance(c, dict)
+    )
+    ver_tag = f"|v2|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else ""
     digest = hashlib.sha256(
-        srt_local.read_bytes() + f"|llm-cast|{max_seconds}".encode("utf-8")
+        srt_local.read_bytes() + f"|llm-cast|{max_seconds}{ver_tag}".encode("utf-8")
     ).hexdigest()[:16]
     cache_file = cache_dir / f"cast_{digest}.json"
 
@@ -588,7 +643,7 @@ def load_or_build_cast_plan(
 
     if autosub_key and max_seconds is None:
         shared = AutosubClient().get_cast_plan(autosub_key)
-        if shared:
+        if shared and not _is_generic_stale_shared_plan(shared, metadata_cast):
             spk_map = shared["speaker_to_archetype"]
             print(
                 f"[llm-cast] Loaded shared cast plan from khmer-autosub-addon ({len(spk_map)} speakers, {len(shared['cues'])} cues)",
@@ -602,24 +657,13 @@ def load_or_build_cast_plan(
             )
             out_path.write_text(json.dumps(effective, ensure_ascii=False), encoding="utf-8")
             return out_path
+        if shared:
+            print("[llm-cast] Ignoring stale shared cast plan without TMDB characters; re-tagging...", flush=True)
 
     raw_cues = load_subtitles(srt_local)
     if max_seconds is not None:
         cutoff_ms = int(max_seconds * 1000)
         raw_cues = [c for c in raw_cues if c.start_ms < cutoff_ms]
-    metadata_cast: list[dict] | None = None
-    mid = (media_id or "").strip()
-    if mid.startswith(("tt", "tmdb:")):
-        try:
-            meta = StremioAddonClient().get_media_metadata(mid)
-            metadata_cast = meta.get("cast") or None
-            if metadata_cast:
-                print(
-                    f"[llm-cast] Loaded metadata cast hints ({len(metadata_cast)} actors/characters) for {mid}",
-                    flush=True,
-                )
-        except Exception:
-            metadata_cast = None
 
     print(f"[llm-cast] Tagging {len(raw_cues)} cues with LLM...", flush=True)
     if on_progress:
@@ -633,6 +677,8 @@ def load_or_build_cast_plan(
     }
     if acoustic_diarize is not None:
         llm_kw["acoustic_diarize"] = acoustic_diarize
+    if source_cue_map:
+        llm_kw["source_cue_map"] = source_cue_map
     tagged_cues, tagged_spks, spk_map, tagged_delivs = tag_cues_with_llm(
         raw_cues,
         **llm_kw,
@@ -1102,6 +1148,7 @@ def main() -> None:
                                     "cues": shifted_cues,
                                     "speakers": (plan_obj_full.get("speakers") or [])[cue_lo:cue_hi],
                                     "speaker_to_archetype": plan_obj_full.get("speaker_to_archetype") or {},
+                                    "locked_speakers": plan_obj_full.get("locked_speakers") or [],
                                     "deliveries": (plan_obj_full.get("deliveries") or [])[cue_lo:cue_hi],
                                 },
                                 ensure_ascii=False,

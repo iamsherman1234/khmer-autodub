@@ -226,6 +226,50 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
         self.assertLessEqual(carved[0][1], 2050)
         self.assertGreaterEqual(carved[1][0], 2450)
 
+    def test_reconcile_cast_with_vocal_pitch_flips_gender_and_splits_mixed_bucket(self) -> None:
+        from srt_utils import SubtitleCue
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sr = 8000
+            # Build 5s mono wav: 0.2..1.4s male 115Hz, 1.6..2.8s female 235Hz, 3.0..4.5s female 235Hz
+            male_seg = _synth_tone(115.0, sr=sr, dur_sec=1.2)
+            fem_seg1 = _synth_tone(235.0, sr=sr, dur_sec=1.2)
+            fem_seg2 = _synth_tone(235.0, sr=sr, dur_sec=1.5)
+            sil_02 = [0.0] * int(0.2 * sr)
+            sil_05 = [0.0] * int(0.5 * sr)
+            samples = sil_02 + male_seg + sil_02 + fem_seg1 + sil_02 + fem_seg2 + sil_05
+            voc_p = Path(tmp) / "vocals.wav"
+            _write_wav_mono(voc_p, samples, sr)
+
+            cues = [
+                SubtitleCue(index=1, start_ms=200, end_ms=1400, text="សួស្តី"),
+                SubtitleCue(index=2, start_ms=1600, end_ms=2800, text="អរគុណ"),
+                SubtitleCue(index=3, start_ms=3000, end_ms=4500, text="ឈប់សិន"),
+                SubtitleCue(index=4, start_ms=3000, end_ms=4500, text="ចាស"),
+            ]
+            spks = ["Scientist", "Scientist", "Red_Guard_Leader", "Locked_Role"]
+            s2a = {
+                "Scientist": "male_adult",
+                "Red_Guard_Leader": "male_commander",
+                "Locked_Role": "male_adult",
+            }
+            new_spks, new_map = dub_worker.reconcile_cast_with_vocal_pitch(
+                cues=cues,
+                cue_speakers=spks,
+                spk_to_arch=s2a,
+                vocals_wav=voc_p,
+                locked_speakers={"Locked_Role"},
+            )
+        # Mixed Scientist bucket keeps male cue #1 as male_adult and splits high-pitch cue #2 to female_warm
+        self.assertEqual(new_spks[0], "Scientist")
+        self.assertEqual(new_map["Scientist"], "male_adult")
+        self.assertEqual(new_spks[1], "Scientist_female")
+        self.assertEqual(new_map["Scientist_female"], "female_warm")
+        # Unlocked female character mislabeled male_commander flips cleanly to female_warrior
+        self.assertEqual(new_map["Red_Guard_Leader"], "female_warrior")
+        # User-locked character keeps explicit override untouched
+        self.assertEqual(new_map["Locked_Role"], "male_adult")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -148,6 +148,12 @@ class TestKhmerText(unittest.TestCase):
         self.assertEqual(len(merged), 2)
         self.assertEqual(spks, ["SPK_A", "SPK_A"])
 
+    def test_normalize_strips_slash_alternative_translations(self) -> None:
+        self.assertEqual(
+            normalize_khmer_for_tts("តើអូនឈ្មោះអ្វីដែរ? / ឯងឈ្មោះអ្វី?"),
+            "តើអូនឈ្មោះអ្វីដែរ?",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

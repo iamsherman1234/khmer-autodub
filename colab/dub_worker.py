@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
+import statistics
 import subprocess
 import sys
 import time
@@ -37,6 +39,159 @@ from srt_utils import (
 
 def log(msg: str) -> None:
     print(msg, flush=True)
+
+
+_F0_FLIP_TO_FEMALE = {
+    "male_commander": "female_warrior",
+    "male_gruff": "female_mature",
+    "male_deep": "female_soft",
+    "male_adult": "female_warm",
+    "male_brisk": "female_young",
+    "male_young": "female_young",
+    "male_elder": "female_mature",
+    "male_boy": "female_child",
+}
+_F0_FLIP_TO_MALE = {
+    "female_warrior": "male_commander",
+    "female_warm": "male_adult",
+    "female_soft": "male_deep",
+    "female_young": "male_young",
+    "female_mature": "male_elder",
+    "female_child": "male_boy",
+}
+
+
+def reconcile_cast_with_vocal_pitch(
+    cues: list[SubtitleCue],
+    cue_speakers: list[str],
+    spk_to_arch: dict[str, str],
+    vocals_wav: Path | None,
+    locked_speakers: set[str] | list[str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Verify unlocked LLM speaker assignments against real movie vocal F0 in Demucs vocals_wav."""
+    if vocals_wav is None or not Path(vocals_wav).is_file() or not cues or not cue_speakers:
+        return cue_speakers, spk_to_arch
+
+    locked = set(locked_speakers or ())
+    new_speakers = list(cue_speakers)
+    new_map = dict(spk_to_arch)
+
+    def _read_mono_slices(wav_path: Path) -> list[tuple[int, float | None, int]]:
+        results: list[tuple[int, float | None, int]] = []
+        try:
+            import numpy as np
+            import soundfile as sf
+
+            with sf.SoundFile(wav_path) as fh:
+                v_sr = fh.samplerate
+                total_frames = len(fh)
+                for i, cue in enumerate(cues):
+                    if i >= len(new_speakers) or is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 650:
+                        continue
+                    s_idx = max(0, int(v_sr * (cue.start_ms / 1000.0)))
+                    e_idx = min(total_frames, int(v_sr * (min(cue.end_ms, cue.start_ms + 6000) / 1000.0)))
+                    frames = e_idx - s_idx
+                    if frames < int(v_sr * 0.65):
+                        continue
+                    fh.seek(s_idx)
+                    clip = fh.read(frames, dtype="float32")
+                    if clip.ndim > 1:
+                        clip = clip.mean(axis=1)
+                    rms = float(np.sqrt(np.mean(clip * clip)))
+                    if rms < 0.012:
+                        continue
+                    f0 = estimate_voice_f0(clip, v_sr)
+                    dur_ms = int((frames / v_sr) * 1000.0)
+                    if f0 is not None:
+                        results.append((i, f0, dur_ms))
+            return results
+        except ImportError:
+            import array
+            import wave
+
+            with wave.open(str(wav_path), "rb") as wf:
+                v_sr = wf.getframerate()
+                ch = wf.getnchannels()
+                total_frames = wf.getnframes()
+                for i, cue in enumerate(cues):
+                    if i >= len(new_speakers) or is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 650:
+                        continue
+                    s_idx = max(0, int(v_sr * (cue.start_ms / 1000.0)))
+                    e_idx = min(total_frames, int(v_sr * (min(cue.end_ms, cue.start_ms + 6000) / 1000.0)))
+                    frames = e_idx - s_idx
+                    if frames < int(v_sr * 0.65):
+                        continue
+                    wf.setpos(s_idx)
+                    pcm = array.array("h", wf.readframes(frames))
+                    floats = [x / 32768.0 for x in pcm]
+                    if ch > 1:
+                        floats = [sum(floats[k : k + ch]) / ch for k in range(0, len(floats), ch)]
+                    rms = math.sqrt(sum(x * x for x in floats) / max(1, len(floats)))
+                    if rms < 0.012:
+                        continue
+                    f0 = estimate_voice_f0(floats, v_sr)
+                    dur_ms = int((frames / v_sr) * 1000.0)
+                    if f0 is not None:
+                        results.append((i, f0, dur_ms))
+            return results
+
+    cue_f0s = _read_mono_slices(Path(vocals_wav))
+    if not cue_f0s:
+        return new_speakers, new_map
+
+    spk_samples: dict[str, list[tuple[float, int]]] = {}
+    for i, f0, dur_ms in cue_f0s:
+        if f0 is not None:
+            spk_samples.setdefault(new_speakers[i], []).append((f0, dur_ms))
+
+    # Pass A: speaker-level gender flip for unlocked non-cand speakers
+    for spk, obs in list(spk_samples.items()):
+        if spk in locked:
+            continue
+        arch = new_map.get(spk, "")
+        if not arch or arch.startswith("cand:"):
+            continue
+        has_enough = len(obs) >= 2 or (len(obs) == 1 and obs[0][1] >= 1200)
+        if not has_enough:
+            continue
+        med_f0 = float(statistics.median(f for f, _ in obs))
+        if arch.startswith("male_") and arch != "male_boy" and med_f0 >= 195.0:
+            new_arch = _F0_FLIP_TO_FEMALE.get(arch, "female_warm")
+            new_map[spk] = new_arch
+            log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz)")
+        elif arch.startswith("female_") and arch != "female_child" and med_f0 <= 145.0:
+            new_arch = _F0_FLIP_TO_MALE.get(arch, "male_adult")
+            new_map[spk] = new_arch
+            log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz)")
+
+    # Pass B: per-cue mixed-gender bucket splitting (e.g. generic Scientist mixing men and women)
+    split_count = 0
+    for i, f0, dur_ms in cue_f0s:
+        if f0 is None or dur_ms < 850:
+            continue
+        spk = new_speakers[i]
+        if spk in locked:
+            continue
+        cur_arch = new_map.get(spk, "")
+        if not cur_arch or cur_arch.startswith("cand:"):
+            continue
+        if cur_arch.startswith("male_") and cur_arch != "male_boy" and f0 >= 212.0:
+            split_spk = f"{spk}_female"
+            new_map.setdefault(split_spk, _F0_FLIP_TO_FEMALE.get(cur_arch, "female_warm"))
+            new_speakers[i] = split_spk
+            split_count += 1
+        elif cur_arch.startswith("female_") and cur_arch != "female_child" and f0 <= 138.0:
+            split_spk = f"{spk}_male"
+            new_map.setdefault(split_spk, _F0_FLIP_TO_MALE.get(cur_arch, "male_adult"))
+            new_speakers[i] = split_spk
+            split_count += 1
+
+    if split_count:
+        log(f"[cast-f0] Split {split_count} mixed-gender cue(s) using original vocal F0")
+
+    used_spks = set(new_speakers)
+    new_map = {k: v for k, v in new_map.items() if k in used_spks}
+    return new_speakers, new_map
 
 
 def ensure_deps(need_demucs: bool) -> None:
@@ -675,6 +830,14 @@ def main() -> None:
         cue_speakers = cast_plan["speakers"]
         cue_deliveries = cast_plan.get("deliveries") or ["normal"] * len(cues)
         spk_to_arch = cast_plan["speaker_to_archetype"]
+        if vocals_wav is not None:
+            cue_speakers, spk_to_arch = reconcile_cast_with_vocal_pitch(
+                cues=cues,
+                cue_speakers=cue_speakers,
+                spk_to_arch=spk_to_arch,
+                vocals_wav=vocals_wav,
+                locked_speakers=cast_plan.get("locked_speakers"),
+            )
         windows = compute_cue_windows(cues, speakers=cue_speakers)
         log(f"[cast] Loaded LLM cast plan ({len(spk_to_arch)} speakers): {spk_to_arch}")
     elif args.cast_diarize and vocals_wav is not None:
