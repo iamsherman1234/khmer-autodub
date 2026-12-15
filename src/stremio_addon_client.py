@@ -65,6 +65,18 @@ def normalize_addon_base(raw_url: str) -> str:
     return url.rstrip("/")
 
 
+def split_media_base_and_episode(raw_id: str) -> tuple[str, bool]:
+    """Return (base_id, has_episode_suffix), keeping 'tmdb:<id>' intact as a base ID."""
+    clean = (raw_id or "").strip()
+    if not clean:
+        return "", False
+    parts = clean.split(":")
+    if parts[0].lower() == "tmdb":
+        base = f"tmdb:{parts[1].strip()}" if len(parts) >= 2 and parts[1].strip() else parts[0]
+        return base, len(parts) >= 3
+    return parts[0], len(parts) >= 2
+
+
 def parse_size_gb(text: str) -> float | None:
     """Parse file size mention like '1.8 GB' or '950 MB' into gigabytes."""
     m = _SIZE_RE.search(text or "")
@@ -228,20 +240,34 @@ class StremioAddonClient:
     ) -> list[dict[str, Any]]:
         clean_type = media_type if media_type in {"movie", "series"} else "movie"
         q = query.strip()
-        if re.match(r"^tt\d{5,}$", q):
+        if re.match(r"^(?:tt\d{5,}|tmdb:\d+)$", q, re.IGNORECASE):
             try:
-                meta = _fetch_json(f"{self.cinemeta_base}/meta/{clean_type}/{q}.json", timeout=6.0).get("meta")
-                if isinstance(meta, dict) and meta.get("id"):
-                    return [
-                        {
-                            "id": str(meta["id"]),
-                            "type": clean_type,
-                            "name": str(meta.get("name") or q),
-                            "year": str(meta.get("releaseInfo") or meta.get("year") or ""),
-                            "poster": str(meta.get("poster") or ""),
-                            "source": "IMDb Lookup",
-                        }
-                    ]
+                if q.lower().startswith("tmdb:"):
+                    info = self.get_media_metadata(f"tmdb:{q.split(':', 1)[1]}", clean_type)
+                    if info.get("title") and info["title"] != info["id"]:
+                        return [
+                            {
+                                "id": info["id"],
+                                "type": clean_type,
+                                "name": info["title"],
+                                "year": info.get("year", ""),
+                                "poster": info.get("poster", ""),
+                                "source": "TMDB Lookup",
+                            }
+                        ]
+                else:
+                    meta = _fetch_json(f"{self.cinemeta_base}/meta/{clean_type}/{q}.json", timeout=6.0).get("meta")
+                    if isinstance(meta, dict) and meta.get("id"):
+                        return [
+                            {
+                                "id": str(meta["id"]),
+                                "type": clean_type,
+                                "name": str(meta.get("name") or q),
+                                "year": str(meta.get("releaseInfo") or meta.get("year") or ""),
+                                "poster": str(meta.get("poster") or ""),
+                                "source": "IMDb Lookup",
+                            }
+                        ]
             except Exception:
                 return [{"id": q, "type": clean_type, "name": q, "year": "", "poster": "", "source": "Direct ID"}]
 
@@ -383,37 +409,56 @@ class StremioAddonClient:
         raw_id = media_id.strip()
         if not raw_id:
             raise ValueError("media_id is required")
-        clean_type = "series" if (media_type == "series" or ":" in raw_id) else "movie"
-        base_id = raw_id.split(":", 1)[0]
+        base_id, has_ep = split_media_base_and_episode(raw_id)
+        clean_type = "series" if (media_type == "series" or has_ep) else "movie"
         cache_key = (clean_type, base_id)
         if cache_key in self._meta_cache:
             return self._meta_cache[cache_key]
 
         meta: dict[str, Any] = {}
-        try:
-            cm = _fetch_json(
-                f"{self.cinemeta_base}/meta/{clean_type}/{urllib.parse.quote(base_id, safe='')}.json",
-                timeout=6.0,
-            )
-            if isinstance(cm.get("meta"), dict):
-                meta = cm["meta"]
-        except Exception:
-            meta = {}
-
-        genres = [str(g) for g in (meta.get("genres") or []) if g]
-        genres_low = {g.lower() for g in genres}
-        suggested_bank = "animation" if "animation" in genres_low else "human"
+        if base_id.startswith("tt"):
+            try:
+                cm = _fetch_json(
+                    f"{self.cinemeta_base}/meta/{clean_type}/{urllib.parse.quote(base_id, safe='')}.json",
+                    timeout=6.0,
+                )
+                if isinstance(cm.get("meta"), dict):
+                    meta = cm["meta"]
+            except Exception:
+                meta = {}
+        else:
+            for addon in self.addons:
+                if addon.get("kind") == "stream":
+                    continue
+                try:
+                    am = _fetch_json(
+                        f"{addon['base_url']}/meta/{clean_type}/{urllib.parse.quote(base_id, safe='')}.json",
+                        timeout=4.0,
+                    )
+                    if isinstance(am.get("meta"), dict) and am["meta"]:
+                        meta = am["meta"]
+                        break
+                except Exception:
+                    continue
 
         cast_entries: list[dict[str, Any]] = []
         tmdb_key = _resolve_tmdb_api_key(self.tmdb_api_key)
         moviedb_id = meta.get("moviedb_id")
-        if tmdb_key and (moviedb_id or base_id.startswith("tt")):
+        imdb_ref = base_id if base_id.startswith("tt") else str(meta.get("imdb_id") or "").strip()
+        tmdb_direct: int | None = None
+        if base_id.lower().startswith("tmdb:"):
+            try:
+                tmdb_direct = int(base_id.split(":", 1)[1])
+            except ValueError:
+                tmdb_direct = None
+
+        if tmdb_key and (tmdb_direct or moviedb_id or imdb_ref.startswith("tt")):
             try:
                 tmdb_kind = "tv" if clean_type == "series" else "movie"
-                tmdb_id = moviedb_id if isinstance(moviedb_id, int) else None
-                if tmdb_id is None and base_id.startswith("tt"):
+                tmdb_id = tmdb_direct or (moviedb_id if isinstance(moviedb_id, int) else None)
+                if tmdb_id is None and imdb_ref.startswith("tt"):
                     find_url = (
-                        f"{self.tmdb_base}/find/{urllib.parse.quote(base_id, safe='')}"
+                        f"{self.tmdb_base}/find/{urllib.parse.quote(imdb_ref, safe='')}"
                         f"?external_source=imdb_id&api_key={urllib.parse.quote(tmdb_key, safe='')}"
                     )
                     find_data = _fetch_json(find_url, timeout=6.0)
@@ -423,14 +468,47 @@ class StremioAddonClient:
                         tmdb_id = hits[0].get("id")
                         if not meta.get("name"):
                             meta["name"] = hits[0].get("title") or hits[0].get("name") or base_id
-                        if not meta.get("overview") and hits[0].get("overview"):
+                        if not meta.get("description") and hits[0].get("overview"):
                             meta["description"] = hits[0].get("overview")
+                cred: dict[str, Any] = {}
                 if tmdb_id:
-                    cred_url = (
-                        f"{self.tmdb_base}/{tmdb_kind}/{tmdb_id}/credits"
-                        f"?api_key={urllib.parse.quote(tmdb_key, safe='')}"
-                    )
-                    cred = _fetch_json(cred_url, timeout=6.0)
+                    if tmdb_direct or not meta.get("name"):
+                        detail_url = (
+                            f"{self.tmdb_base}/{tmdb_kind}/{tmdb_id}"
+                            f"?api_key={urllib.parse.quote(tmdb_key, safe='')}"
+                            f"&append_to_response=credits,external_ids"
+                        )
+                        detail = _fetch_json(detail_url, timeout=6.0)
+                        if isinstance(detail, dict) and detail.get("id"):
+                            if not meta.get("name") or meta.get("name") == base_id:
+                                meta["name"] = detail.get("title") or detail.get("name") or base_id
+                            if not meta.get("releaseInfo") and not meta.get("year"):
+                                rel = str(detail.get("release_date") or detail.get("first_air_date") or "")
+                                if rel:
+                                    meta["year"] = rel[:4]
+                            if not meta.get("runtime"):
+                                rt = detail.get("runtime")
+                                if not rt and isinstance(detail.get("episode_run_time"), list) and detail["episode_run_time"]:
+                                    rt = detail["episode_run_time"][0]
+                                if rt:
+                                    meta["runtime"] = f"{rt} min"
+                            if not meta.get("genres") and isinstance(detail.get("genres"), list):
+                                meta["genres"] = [g.get("name") for g in detail["genres"] if isinstance(g, dict) and g.get("name")]
+                            if not meta.get("poster") and detail.get("poster_path"):
+                                meta["poster"] = f"https://image.tmdb.org/t/p/w500{detail['poster_path']}"
+                            if not meta.get("description") and detail.get("overview"):
+                                meta["description"] = detail.get("overview")
+                            ext = detail.get("external_ids")
+                            if isinstance(ext, dict) and ext.get("imdb_id") and not meta.get("imdb_id"):
+                                meta["imdb_id"] = ext["imdb_id"]
+                            if isinstance(detail.get("credits"), dict):
+                                cred = detail["credits"]
+                    if not cred:
+                        cred_url = (
+                            f"{self.tmdb_base}/{tmdb_kind}/{tmdb_id}/credits"
+                            f"?api_key={urllib.parse.quote(tmdb_key, safe='')}"
+                        )
+                        cred = _fetch_json(cred_url, timeout=6.0)
                     gmap = {1: "female", 2: "male", 3: "non-binary"}
                     for idx, c in enumerate((cred.get("cast") or [])[:limit_cast]):
                         if not isinstance(c, dict):
@@ -454,6 +532,10 @@ class StremioAddonClient:
             except Exception:
                 cast_entries = []
 
+        genres = [str(g) for g in (meta.get("genres") or []) if g]
+        genres_low = {g.lower() for g in genres}
+        suggested_bank = "animation" if "animation" in genres_low else "human"
+
         if not cast_entries:
             for idx, actor_name in enumerate((meta.get("cast") or [])[:limit_cast]):
                 name_s = str(actor_name).strip()
@@ -472,6 +554,7 @@ class StremioAddonClient:
 
         result = {
             "id": base_id,
+            "imdb_id": str(meta.get("imdb_id") or (base_id if base_id.startswith("tt") else "")),
             "type": clean_type,
             "title": str(meta.get("name") or base_id),
             "year": str(meta.get("releaseInfo") or meta.get("year") or ""),

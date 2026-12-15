@@ -346,6 +346,20 @@ async function saveSeriesCast(mapToSave = null, quiet = false) {
   }
 }
 
+function baseMediaId(raw) {
+  const parts = String(raw || '').trim().split(':').filter(Boolean);
+  if (parts[0] && parts[0].toLowerCase() === 'tmdb' && parts.length >= 2) {
+    return parts[0].toLowerCase() + ':' + parts[1];
+  }
+  return parts[0] || '';
+}
+
+function hasEpisodeSuffix(raw) {
+  const parts = String(raw || '').trim().split(':').filter(Boolean);
+  if (!parts.length) return false;
+  return parts[0].toLowerCase() === 'tmdb' ? parts.length >= 3 : parts.length >= 2;
+}
+
 async function resetSeriesCast() {
   const mid = (document.getElementById('media_id').value || '').trim();
   if (!mid) return;
@@ -357,7 +371,7 @@ async function resetSeriesCast() {
   if (res.ok) {
     metaRolePicks = {};
     castOverrides = {};
-    document.getElementById('formMsg').textContent = 'Reset saved series cast for ' + mid.split(':')[0];
+    document.getElementById('formMsg').textContent = 'Reset saved series cast for ' + baseMediaId(mid);
     loadMediaMeta(mid, document.getElementById('mediaType').value);
   }
 }
@@ -368,7 +382,7 @@ async function loadMediaMeta(mediaId, mediaType = 'movie') {
     box.style.display = 'none';
     return;
   }
-  const baseId = String(mediaId).split(':')[0].trim();
+  const baseId = baseMediaId(mediaId);
   box.style.display = 'flex';
   box.innerHTML = '<div class="meta">Fetching movie metadata &amp; real cast (' + esc(baseId) + ')...</div>';
   try {
@@ -475,7 +489,7 @@ async function loadStreams(mediaId, mediaType = 'movie') {
     return;
   }
   let targetId = mediaId;
-  if (mediaType === 'series' && !mediaId.includes(':')) {
+  if (mediaType === 'series' && !hasEpisodeSuffix(mediaId)) {
     const ep = (document.getElementById('seasonEp').value || '1:1').trim();
     if (ep) targetId = mediaId + ':' + ep;
   }
@@ -710,7 +724,7 @@ async function submitJob(ev) {
   const maxSecVal = document.getElementById('max_seconds').value.trim();
   const mType = document.getElementById('mediaType').value;
   let mediaId = document.getElementById('media_id').value.trim();
-  if (mType === 'series' && mediaId && !mediaId.includes(':')) {
+  if (mType === 'series' && mediaId && !hasEpisodeSuffix(mediaId)) {
     const ep = (document.getElementById('seasonEp').value || '1:1').trim();
     if (ep) mediaId = mediaId + ':' + ep;
   }

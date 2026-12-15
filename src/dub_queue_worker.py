@@ -16,6 +16,7 @@ from pathlib import Path
 
 from autosub_client import AutosubClient
 from job_store import JobStore
+from stremio_addon_client import StremioAddonClient, split_media_base_and_episode
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT_DIR / "build" / "jobs"
@@ -103,7 +104,18 @@ class DubQueueWorker:
             subtitle_source = str(job.get("subtitle_source") or "autosub").strip().lower()
             if not autosub_key and subtitle_source != "transcribe":
                 media_id = str(job.get("media_id") or "").strip()
-                media_type = "series" if re.match(r"^[^:]+:\d+:\d+$", media_id) else "movie"
+                base_id, has_ep = split_media_base_and_episode(media_id)
+                media_type = "series" if has_ep else "movie"
+                sub_media_id = media_id
+                if base_id.lower().startswith("tmdb:"):
+                    try:
+                        imdb_id = str(
+                            StremioAddonClient().get_media_metadata(media_id, media_type).get("imdb_id") or ""
+                        ).strip()
+                        if imdb_id.startswith("tt"):
+                            sub_media_id = imdb_id + media_id[len(base_id):]
+                    except Exception:
+                        pass
                 client = self.autosub or AutosubClient()
 
                 def _on_sub_progress(line: str) -> None:
@@ -116,7 +128,7 @@ class DubQueueWorker:
 
                 self.store.update(job_id, state="TRANSLATING_SUB")
                 autosub_key = client.ensure_khmer_subtitle(
-                    media_id=media_id,
+                    media_id=sub_media_id,
                     media_type=media_type,
                     progress_cb=_on_sub_progress,
                     is_cancelled=_is_cancelled,
@@ -162,8 +174,9 @@ class DubQueueWorker:
             if job["separate"]:
                 cmd.append("--separate")
             media_id_str = str(job.get("media_id") or "").strip()
+            _, is_series_ep = split_media_base_and_episode(media_id_str)
             effective_cast = dict(job.get("cast_map") or {})
-            if ":" in media_id_str:
+            if is_series_ep:
                 effective_cast = {**self.store.get_series_cast(media_id_str), **effective_cast}
             if job["mode"] == "llm-cast":
                 cmd.append("--llm-cast")
@@ -219,7 +232,7 @@ class DubQueueWorker:
                         parsed = ast.literal_eval(m_cast.group(1))
                         if isinstance(parsed, dict):
                             updates["cast_map"] = parsed
-                            if ":" in media_id_str:
+                            if is_series_ep:
                                 self.store.save_series_cast(
                                     media_id_str,
                                     {str(k): str(v) for k, v in parsed.items()},

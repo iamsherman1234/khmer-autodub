@@ -465,19 +465,27 @@ def resolve_voice_profile(
         return clean
 
     mid = (media_id or "").strip()
-    if mid.startswith("tt"):
-        base_id = mid.split(":", 1)[0]
-        mtype = "series" if ":" in mid else "movie"
-        url = f"https://v3-cinemeta.strem.io/meta/{mtype}/{urllib.parse.quote(base_id, safe='')}.json"
+    if mid.startswith(("tt", "tmdb:")):
+        if mid.startswith("tt"):
+            base_id = mid.split(":", 1)[0]
+            mtype = "series" if ":" in mid else "movie"
+            url = f"https://v3-cinemeta.strem.io/meta/{mtype}/{urllib.parse.quote(base_id, safe='')}.json"
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "KhmerAutoDub/1.1"})
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    meta = json.loads(resp.read().decode("utf-8")).get("meta") or {}
+                genres = [str(g).lower() for g in (meta.get("genres") or [])]
+                if "animation" in genres:
+                    return "animation"
+                if genres:
+                    return "human"
+            except Exception:
+                pass
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "KhmerAutoDub/1.1"})
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                meta = json.loads(resp.read().decode("utf-8")).get("meta") or {}
-            genres = [str(g).lower() for g in (meta.get("genres") or [])]
-            if "animation" in genres:
-                return "animation"
-            if genres:
-                return "human"
+            meta = StremioAddonClient().get_media_metadata(mid)
+            profile = str(meta.get("suggested_voice_profile") or "").strip().lower()
+            if profile in {"animation", "human"} and (meta.get("genres") or meta.get("cast")):
+                return profile
         except Exception:
             pass
 
@@ -591,7 +599,7 @@ def load_or_build_cast_plan(
         raw_cues = [c for c in raw_cues if c.start_ms < cutoff_ms]
     metadata_cast: list[dict] | None = None
     mid = (media_id or "").strip()
-    if mid.startswith("tt"):
+    if mid.startswith(("tt", "tmdb:")):
         try:
             meta = StremioAddonClient().get_media_metadata(mid)
             metadata_cast = meta.get("cast") or None
@@ -652,7 +660,7 @@ def _cached_source_path(video_url: str, cache_dir: Path) -> Path:
 def _build_metadata_hints(media_id: str, title_hint: str) -> tuple[str, str]:
     """Build Whisper initial_prompt + AutoSub story context from Cinemeta/TMDB metadata."""
     mid = (media_id or "").strip()
-    if not mid.startswith("tt"):
+    if not mid.startswith(("tt", "tmdb:")):
         return title_hint, title_hint
     try:
         meta = StremioAddonClient().get_media_metadata(mid)

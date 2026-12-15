@@ -15,6 +15,7 @@ from stremio_addon_client import (
     normalize_addon_base,
     parse_resolution_p,
     parse_size_gb,
+    split_media_base_and_episode,
 )
 
 
@@ -198,6 +199,67 @@ class TestStremioAddonClient(unittest.TestCase):
         self.assertEqual(streams[0]["resolution_p"], 1080)
         self.assertTrue(streams[0]["is_hevc"])
         self.assertTrue(streams[0]["is_hls"])
+
+    def test_tmdb_movie_and_series_metadata_resolution(self) -> None:
+        self.assertEqual(split_media_base_and_episode("tmdb:1003596"), ("tmdb:1003596", False))
+        self.assertEqual(split_media_base_and_episode("tmdb:106379:1:2"), ("tmdb:106379", True))
+        self.assertEqual(split_media_base_and_episode("tt13016388:1:1"), ("tt13016388", True))
+
+        client = StremioAddonClient(
+            addons=({"id": "arrowtv", "name": "ArrowTV", "base_url": "http://arrowtv.local", "kind": "catalog+stream"},),
+            tmdb_api_key="test_tmdb_key",
+        )
+
+        def _fake_fetch(url: str, timeout: float = 7.0):
+            if "arrowtv.local/meta/movie/tmdb%3A1003596.json" in url:
+                return {"meta": {"id": "tmdb:1003596", "imdb_id": "tt21357150", "name": "Avengers: Doomsday"}}
+            if "/movie/1003596" in url and "append_to_response=credits" in url:
+                return {
+                    "id": 1003596,
+                    "title": "Avengers: Doomsday",
+                    "release_date": "2026-12-18",
+                    "runtime": 150,
+                    "genres": [{"name": "Science Fiction"}, {"name": "Action"}],
+                    "external_ids": {"imdb_id": "tt21357150"},
+                    "credits": {
+                        "cast": [
+                            {"name": "Robert Downey Jr.", "character": "Doctor Doom", "gender": 2, "order": 0},
+                        ]
+                    },
+                }
+            if "arrowtv.local/meta/series/tmdb%3A106379.json" in url:
+                return {"meta": {}}
+            if "/tv/106379" in url and "append_to_response=credits" in url:
+                return {
+                    "id": 106379,
+                    "name": "Fallout",
+                    "first_air_date": "2024-04-10",
+                    "episode_run_time": [58],
+                    "genres": [{"name": "Sci-Fi & Fantasy"}],
+                    "external_ids": {"imdb_id": "tt12637874"},
+                    "credits": {
+                        "cast": [
+                            {"name": "Ella Purnell", "character": "Lucy MacLean", "gender": 1, "order": 0},
+                        ]
+                    },
+                }
+            return {}
+
+        with patch("stremio_addon_client._fetch_json", side_effect=_fake_fetch):
+            movie_meta = client.get_media_metadata("tmdb:1003596", "movie")
+            series_meta = client.get_media_metadata("tmdb:106379:1:1", "series")
+
+        self.assertEqual(movie_meta["id"], "tmdb:1003596")
+        self.assertEqual(movie_meta["type"], "movie")
+        self.assertEqual(movie_meta["imdb_id"], "tt21357150")
+        self.assertEqual(movie_meta["title"], "Avengers: Doomsday")
+        self.assertEqual(movie_meta["cast"][0]["character"], "Doctor Doom")
+
+        self.assertEqual(series_meta["id"], "tmdb:106379")
+        self.assertEqual(series_meta["type"], "series")
+        self.assertEqual(series_meta["imdb_id"], "tt12637874")
+        self.assertEqual(series_meta["title"], "Fallout")
+        self.assertEqual(series_meta["cast"][0]["actor"], "Ella Purnell")
 
 
 if __name__ == "__main__":

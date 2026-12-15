@@ -149,7 +149,10 @@ class JobStore:
                     now,
                 ),
             )
-        if ":" in clean_media and cast_map:
+        has_ep = (
+            clean_media.lower().startswith("tmdb:") and clean_media.count(":") >= 2
+        ) or (not clean_media.lower().startswith("tmdb:") and ":" in clean_media)
+        if has_ep and cast_map:
             self.save_series_cast(clean_media, cast_map, merge=True)
         job = self.get(job_id)
         assert job is not None
@@ -157,7 +160,13 @@ class JobStore:
 
     @staticmethod
     def base_series_id(media_id: str) -> str:
-        return (media_id or "").split(":", 1)[0].strip()
+        clean = (media_id or "").strip()
+        if not clean:
+            return ""
+        parts = clean.split(":")
+        if parts[0].lower() == "tmdb" and len(parts) >= 2 and parts[1].strip():
+            return f"tmdb:{parts[1].strip()}"
+        return parts[0].strip()
 
     def get_series_cast(self, media_id: str) -> dict[str, str]:
         """Return saved character-to-voice map for a series ID (falling back to latest episode job)."""

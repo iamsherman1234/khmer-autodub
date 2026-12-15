@@ -115,6 +115,29 @@ class TestJobStore(unittest.TestCase):
             store.clear_series_cast("tt13016388")
             self.assertEqual(store.get_series_cast("tt13016388:1:1"), {})
 
+    def test_series_cast_preserves_tmdb_base_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JobStore(Path(tmp) / "tmdb_series.db")
+            self.assertEqual(store.base_series_id("tmdb:106379:1:1"), "tmdb:106379")
+            self.assertEqual(store.base_series_id("tmdb:106379"), "tmdb:106379")
+            store.enqueue(
+                title="Fallout",
+                media_id="tmdb:106379:1:1",
+                autosub_key="k_fallout",
+                video_url="https://x/ep1.mp4",
+                cast_map={"Lucy_MacLean": "female_young"},
+            )
+            self.assertEqual(store.get_series_cast("tmdb:106379:1:2"), {"Lucy_MacLean": "female_young"})
+            self.assertEqual(store.get_series_cast("tmdb:106379"), {"Lucy_MacLean": "female_young"})
+            store.enqueue(
+                title="Avengers: Doomsday",
+                media_id="tmdb:1003596",
+                autosub_key="k_avengers",
+                video_url="https://x/movie.mp4",
+                cast_map={"Doctor_Doom": "male_deep"},
+            )
+            self.assertEqual(store.get_series_cast("tmdb:1003596"), {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,11 +46,15 @@ def parse_stremio_extra(extra_str: str | None) -> dict[str, str]:
 
 
 def _is_series_media_id(media_id: str) -> bool:
-    return bool(re.match(r"^[^:]+:\d+:\d+$", media_id or ""))
+    return bool(re.match(r"^(?:tmdb:\d+|[^:]+):\d+:\d+$", media_id or "", re.IGNORECASE))
 
 
 def _base_media_id(raw_id: str) -> str:
-    return raw_id.split(":", 1)[0] if raw_id.startswith("tt") else raw_id
+    clean = (raw_id or "").strip()
+    parts = clean.split(":")
+    if parts[0].lower() == "tmdb" and len(parts) >= 2 and parts[1].strip():
+        return f"tmdb:{parts[1].strip()}"
+    return parts[0] if clean.startswith("tt") else clean
 
 
 class StremioResourceBuilder:
