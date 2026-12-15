@@ -66,6 +66,17 @@ _NONVERBAL_FILLERS = frozenset(
     }
 )
 _CONSECUTIVE_REPEAT_RE = re.compile(r"\b([A-Za-z']+)(?:[\s,!?.…-]+\1\b){3,}", flags=re.IGNORECASE)
+_STOCK_WHISPER_HALLUCINATIONS = (
+    "thank you for watching",
+    "thanks for watching",
+    "please subscribe",
+    "like and subscribe",
+    "subtitles by",
+    "captions by",
+    "amara.org",
+    "transcribed by",
+)
+_RECOVERED_THANKS = frozenset({"thank you", "thanks"})
 
 
 def _collapse_repeated_clauses(text: str) -> str:
@@ -103,10 +114,13 @@ def _collapse_repeated_clauses(text: str) -> str:
     return " ".join(kept) if kept else text
 
 
-def clean_whisper_hallucination(text: str) -> str:
-    """Suppress Whisper repetition loops and pure non-verbal vocalization hallucinations."""
+def clean_whisper_hallucination(text: str, recovered: bool = False) -> str:
+    """Suppress Whisper repetition loops, stock credit hallucinations, and pure non-verbal vocalizations."""
     clean = re.sub(r"\s+", " ", text or "").strip()
     if not clean:
+        return ""
+    low = clean.lower()
+    if any(h in low for h in _STOCK_WHISPER_HALLUCINATIONS):
         return ""
 
     raw_bytes = clean.encode("utf-8")
@@ -125,6 +139,8 @@ def clean_whisper_hallucination(text: str) -> str:
     words = re.findall(r"[a-z0-9']+", clean.lower())
     if not words:
         return ""
+    if recovered and " ".join(words) in _RECOVERED_THANKS:
+        return ""
     if all(w in _NONVERBAL_FILLERS for w in words):
         return ""
     if len(words) >= 6 and (len(set(words)) / len(words)) < 0.25:
@@ -136,12 +152,13 @@ def split_whisper_segments_to_cues(
     segments: list,
     max_chars: int = 84,
     pause_split_s: float = 0.35,
+    recovered: bool = False,
 ) -> list[SubtitleCue]:
     """Convert Whisper segments with optional word timestamps into clean conversational SubtitleCues."""
     cues: list[SubtitleCue] = []
 
     def _add(start_s: float, end_s: float, txt: str) -> None:
-        clean = clean_whisper_hallucination(txt)
+        clean = clean_whisper_hallucination(txt, recovered=recovered)
         if not clean:
             return
         s_ms = max(0, int(round(start_s * 1000.0)))
@@ -172,7 +189,7 @@ def split_whisper_segments_to_cues(
             continue
 
         if not words:
-            seg_text = clean_whisper_hallucination(seg_text)
+            seg_text = clean_whisper_hallucination(seg_text, recovered=recovered)
             if not seg_text:
                 continue
             span = max(0.25, seg_end - seg_start)
@@ -478,6 +495,177 @@ def _detect_speech_spans(audio_16k, sr: int = 16000) -> list[tuple[int, int]]:
     return spans
 
 
+def find_uncovered_vad_stretches(
+    cues: list[SubtitleCue],
+    vad_spans: list[tuple[int, int]],
+    sr: int = 16000,
+    min_gap_ms: int = 700,
+    join_pause_ms: int = 600,
+    max_stretch_ms: int = 14000,
+) -> list[tuple[int, int]]:
+    """Find speech regions >= min_gap_ms missed by Whisper and group into compact stretches (ms)."""
+    gaps: list[tuple[int, int]] = []
+    for s_samp, e_samp in vad_spans:
+        a_ms = int(round(s_samp * 1000.0 / sr))
+        b_ms = int(round(e_samp * 1000.0 / sr))
+        cur = a_ms
+        for c in cues:
+            if c.end_ms <= cur:
+                continue
+            if c.start_ms >= b_ms:
+                break
+            if c.start_ms - cur >= min_gap_ms:
+                gaps.append((cur, c.start_ms))
+            cur = max(cur, c.end_ms)
+        if b_ms - cur >= min_gap_ms:
+            gaps.append((cur, b_ms))
+
+    stretches: list[tuple[int, int]] = []
+    for a, b in gaps:
+        if stretches and (a - stretches[-1][1]) < join_pause_ms and (b - stretches[-1][0]) <= max_stretch_ms:
+            stretches[-1] = (stretches[-1][0], b)
+        else:
+            cur = a
+            while cur < b:
+                nxt = min(b, cur + max_stretch_ms)
+                if nxt - cur >= min_gap_ms:
+                    stretches.append((cur, nxt))
+                cur = nxt
+    return stretches
+
+
+def _frames_db_5ms(audio_16k, sr: int = 16000) -> list[float]:
+    """Compute 5ms RMS energy envelope in dB without requiring numpy outside scipy/torch runs."""
+    import math
+
+    hop = max(1, int(0.005 * sr))
+    n_frames = len(audio_16k) // hop
+    if n_frames <= 0:
+        return []
+    try:
+        import numpy as np
+
+        arr = np.asarray(audio_16k[: n_frames * hop], dtype=np.float32).reshape(n_frames, hop)
+        db = 20.0 * np.log10(np.sqrt(np.mean(arr * arr, axis=1)) + 1e-9)
+        return db.tolist()
+    except ImportError:
+        out: list[float] = []
+        for idx in range(n_frames):
+            seg = audio_16k[idx * hop : (idx + 1) * hop]
+            mean_sq = sum(float(x) * float(x) for x in seg) / hop
+            out.append(20.0 * math.log10(math.sqrt(mean_sq) + 1e-9))
+        return out
+
+
+def snap_cues_to_vad_and_edges(
+    cues: list[SubtitleCue],
+    audio_16k,
+    vad_spans: list[tuple[int, int]],
+    sr: int = 16000,
+) -> list[SubtitleCue]:
+    """Snap cues onto Silero VAD bounds, walk soft breath/consonant onsets, and split turns at vocal dips."""
+    if not cues:
+        return []
+    total_ms = int(round(len(audio_16k) * 1000.0 / sr)) if len(audio_16k) else 0
+    db = _frames_db_5ms(audio_16k, sr=sr) if len(audio_16k) >= 160 else []
+    vad_ms = [(int(round(s * 1000.0 / sr)), int(round(e * 1000.0 / sr))) for s, e in vad_spans]
+
+    snapped: list[tuple[int, int, str]] = []
+    for c in cues:
+        s_ms, e_ms = c.start_ms, c.end_ms
+        if vad_ms:
+            near = [(vs, ve) for vs, ve in vad_ms if ve > s_ms - 220 and vs < e_ms + 380]
+            if near:
+                s_cands = [vs for vs, _ in near if s_ms - 220 <= vs <= s_ms + 450]
+                if s_cands:
+                    expect_ms = s_ms + 120
+                    target_s = min(s_cands, key=lambda x: abs(x - expect_ms))
+                    if abs(target_s - s_ms) <= 350:
+                        s_ms = max(0, target_s - 30)
+                e_cands = [ve for vs, ve in near if vs < e_ms + 250]
+                if e_cands:
+                    target_e = min(e_cands, key=lambda x: abs(x - e_ms))
+                    if abs(target_e - e_ms) <= 350:
+                        e_ms = min(total_ms or (target_e + 40), max(s_ms + 250, target_e + 40))
+
+        # Walk back soft attack up to 240ms in 5ms frames if vocals already rising right before cue start
+        if db:
+            k0 = max(1, min(len(db) - 1, s_ms // 5))
+            k1 = max(k0 + 1, min(len(db), e_ms // 5))
+            seg_db = sorted(db[k0:k1])
+            level = seg_db[int(0.9 * (len(seg_db) - 1))] if seg_db else -60.0
+            thresh = level - 20.0
+            floor_k = max(0, k0 - 48)  # 240ms
+            if max(db[max(0, k0 - 2) : k0 + 1]) >= thresh:
+                j = k0 - 1
+                while j - 1 >= floor_k and max(db[max(floor_k, j - 4) : j]) >= thresh:
+                    j -= 1
+                new_s = max(0, (j * 5) - 20)
+                if new_s < s_ms:
+                    s_ms = new_s
+
+        snapped.append((s_ms, max(s_ms + 250, e_ms), c.text))
+
+    # Refine tight boundaries (gap <= 150ms) to deepest local 20ms vocal energy dip
+    if db and len(snapped) >= 2:
+        for i in range(len(snapped) - 1):
+            s1, e1, t1 = snapped[i]
+            s2, e2, t2 = snapped[i + 1]
+            if 0 <= s2 - e1 <= 150 or (s2 < e1 and e1 - s2 <= 250):
+                mid = (e1 + s2) // 2
+                lo_k = max((s1 + 220) // 5, (mid - 120) // 5)
+                hi_k = min((e2 - 220) // 5, (mid + 120) // 5, len(db) - 1)
+                if hi_k - lo_k >= 6:
+                    best_k = lo_k
+                    best_val = float("inf")
+                    for k in range(lo_k, hi_k + 1):
+                        win = db[max(0, k - 2) : min(len(db), k + 2)]
+                        avg = sum(win) / len(win)
+                        if avg < best_val:
+                            best_val = avg
+                            best_k = k
+                    seg_db = sorted(db[max(0, s1 // 5) : min(len(db), e2 // 5)])
+                    ref_lvl = seg_db[int(0.9 * (len(seg_db) - 1))] if seg_db else -60.0
+                    if best_val <= ref_lvl - 18.0:
+                        dip_ms = best_k * 5
+                        snapped[i] = (s1, max(s1 + 250, dip_ms), t1)
+                        snapped[i + 1] = (dip_ms, max(dip_ms + 250, e2), t2)
+
+    # Settle chronological order without overlaps
+    snapped.sort(key=lambda x: x[0])
+    settled: list[SubtitleCue] = []
+    for s_ms, e_ms, txt in snapped:
+        if settled and s_ms < settled[-1].end_ms:
+            s_ms = settled[-1].end_ms
+        if total_ms and e_ms > total_ms:
+            e_ms = total_ms
+        if e_ms - s_ms < 220:
+            e_ms = s_ms + 250
+        settled.append(SubtitleCue(index=len(settled) + 1, start_ms=s_ms, end_ms=e_ms, text=txt))
+    return settled
+
+
+def _build_safe_whisper_cls():
+    """Subclass faster_whisper.WhisperModel to skip sub-two-mel-frame alignment crashes."""
+    from numbers import Integral
+    from faster_whisper import WhisperModel as BaseWhisperModel
+
+    class SafeWhisperModel(BaseWhisperModel):
+        def find_alignment(self, tokenizer, text_tokens, encoder_output, num_frames, median_filter_width=7):
+            if not text_tokens:
+                return []
+            frames = [num_frames] * len(text_tokens) if isinstance(num_frames, Integral) else list(num_frames)
+            usable = [count >= 2 and bool(tokens) for count, tokens in zip(frames, text_tokens)]
+            if len(frames) == len(text_tokens) and not all(usable):
+                if not any(usable):
+                    return [[] for _ in text_tokens]
+                text_tokens = [tokens if valid else [] for tokens, valid in zip(text_tokens, usable)]
+                num_frames = [max(2, count) for count in frames]
+            return super().find_alignment(tokenizer, text_tokens, encoder_output, num_frames, median_filter_width)
+
+    return SafeWhisperModel
+
+
 def _transcribe_with_transformers(
     audio_16k,
     model_name: str,
@@ -604,24 +792,25 @@ def main() -> None:
 
     use_faster_whisper = device != "cuda" or ensure_cuda12_shims()
     ran_faster_whisper = False
+    vad_spans = _detect_speech_spans(audio_16k, 16000)
+    fw_model = None
     if not use_faster_whisper:
         log("[asr] CUDA 12 libcublas.so.12 unavailable; falling back to PyTorch Whisper on GPU.")
     else:
-        from faster_whisper import WhisperModel
+        SafeWhisperModel = _build_safe_whisper_cls()
 
-        model = None
         for cand in dict.fromkeys([args.model, "large-v3-turbo", "distil-large-v3", "medium"]):
             try:
                 log(f"[asr] Loading Whisper '{cand}' on {device} ({compute_type})...")
-                model = WhisperModel(cand, device=device, compute_type=compute_type)
+                fw_model = SafeWhisperModel(cand, device=device, compute_type=compute_type)
                 chosen_model = cand
                 break
             except Exception as exc:
                 log(f"[asr] Model '{cand}' failed ({exc}); trying fallback...")
-        if model is not None:
+        if fw_model is not None:
             try:
                 last_log_min = -1
-                seg_iter, info = model.transcribe(
+                seg_iter, info = fw_model.transcribe(
                     audio_16k,
                     language=(args.language or None),
                     initial_prompt=(args.prompt or None),
@@ -637,7 +826,7 @@ def main() -> None:
                     compression_ratio_threshold=2.2,
                     log_prob_threshold=-1.0,
                     no_speech_threshold=0.6,
-                    condition_on_previous_text=True,
+                    condition_on_previous_text=False,
                 )
                 dur_min = max(0.1, (getattr(info, "duration", 0.0) or (total_ms / 1000.0)) / 60.0)
                 for seg in seg_iter:
@@ -662,8 +851,54 @@ def main() -> None:
         )
 
     cues = split_whisper_segments_to_cues(raw_segments)
+
+    # Targeted recovery pass for soft speech stretches missed by full-film pass
+    if ran_faster_whisper and fw_model is not None and vad_spans:
+        missed = find_uncovered_vad_stretches(cues, vad_spans, sr=16000)
+        if 0 < len(missed) <= 60:
+            recovered_cues: list[SubtitleCue] = []
+            for a_ms, b_ms in missed:
+                pad_a = max(0, int((a_ms - 80) * 16))
+                pad_b = min(len(audio_16k), int((b_ms + 80) * 16))
+                if pad_b - pad_a < 4000:
+                    continue
+                clip_off = pad_a / 16000.0
+                try:
+                    rec_iter, _ = fw_model.transcribe(
+                        audio_16k[pad_a:pad_b],
+                        language=(args.language or None),
+                        initial_prompt=(args.prompt or None),
+                        vad_filter=False,
+                        word_timestamps=True,
+                        beam_size=5,
+                        condition_on_previous_text=False,
+                    )
+                    shifted = []
+                    for s in rec_iter:
+                        words = [
+                            {"word": w.word, "start": w.start + clip_off, "end": w.end + clip_off}
+                            for w in (getattr(s, "words", None) or [])
+                            if getattr(w, "word", "").strip()
+                        ]
+                        shifted.append(
+                            {
+                                "start": float(s.start) + clip_off,
+                                "end": float(s.end) + clip_off,
+                                "text": str(s.text),
+                                "words": words,
+                            }
+                        )
+                    recovered_cues.extend(split_whisper_segments_to_cues(shifted, recovered=True))
+                except Exception:
+                    continue
+            if recovered_cues:
+                log(f"[asr-recover] Recovered {len(recovered_cues)} dialogue cue(s) across {len(missed)} missed speech window(s)")
+                cues.extend(recovered_cues)
+                cues.sort(key=lambda c: c.start_ms)
+
+    cues = snap_cues_to_vad_and_edges(cues, audio_16k, vad_spans, sr=16000)
     log(
-        f"[asr] Built {len(cues)} cues via '{chosen_model}' in {(time.perf_counter() - t0) / 60:.1f}m"
+        f"[asr] Built {len(cues)} VAD-snapped cues via '{chosen_model}' in {(time.perf_counter() - t0) / 60:.1f}m"
     )
 
     out_srt = Path(args.out_srt)

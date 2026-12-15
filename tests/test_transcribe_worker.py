@@ -17,9 +17,11 @@ from srt_utils import parse_subtitles
 from transcribe_worker import (
     clean_whisper_hallucination,
     ensure_cuda12_shims,
+    find_uncovered_vad_stretches,
     group_speech_spans_to_clips,
     load_whisper_audio_16k,
     parse_whisper_timestamp_tokens,
+    snap_cues_to_vad_and_edges,
     split_whisper_segments_to_cues,
     write_srt,
 )
@@ -299,6 +301,42 @@ class TestAudioFirstTranscribe(unittest.TestCase):
 
         with patch("transcribe_worker.has_cuda12_cublas", return_value=True):
             self.assertTrue(ensure_cuda12_shims(Path("/tmp/unused_cuda12")))
+
+    def test_dub_anything_cherrypicks_vad_snap_end_dip_stock_filter_and_recovery(self) -> None:
+        # Stock Whisper hallucinations and recovered isolated "Thank you." are dropped cleanly
+        self.assertEqual(clean_whisper_hallucination("Thanks for watching!"), "")
+        self.assertEqual(clean_whisper_hallucination("Subtitles by Amara.org"), "")
+        self.assertEqual(clean_whisper_hallucination("Thank you.", recovered=False), "Thank you.")
+        self.assertEqual(clean_whisper_hallucination("Thank you.", recovered=True), "")
+
+        # Uncovered VAD stretch recovery finds genuinely skipped speech gaps >= 700ms
+        sr = 16000
+        existing = split_whisper_segments_to_cues(
+            [{"start": 1.0, "end": 2.0, "text": "Hello."}]
+        )
+        vad_spans = [(1 * sr, 2 * sr), (5 * sr, int(6.2 * sr)), (int(6.4 * sr), int(7.5 * sr))]
+        missed = find_uncovered_vad_stretches(existing, vad_spans, sr=sr)
+        self.assertEqual(missed, [(5000, 7500)])
+
+        # VAD snap + energy end-dip nudges boundary between two adjacent turns to silent dip
+        # Build 4s fake audio: speech at 0.5..1.4s, deep 150ms silence around 1.5s, speech at 1.6..2.8s
+        audio = [0.0] * (4 * sr)
+        for i in range(int(0.5 * sr), int(1.42 * sr)):
+            audio[i] = 0.25 if i % 2 else -0.25
+        for i in range(int(1.60 * sr), int(2.80 * sr)):
+            audio[i] = 0.25 if i % 2 else -0.25
+        cues = split_whisper_segments_to_cues(
+            [
+                {"start": 0.65, "end": 1.58, "text": "Turn A"},
+                {"start": 1.58, "end": 2.70, "text": "Turn B"},
+            ]
+        )
+        snapped = snap_cues_to_vad_and_edges(cues, audio, [(int(0.5 * sr), int(1.42 * sr)), (int(1.60 * sr), int(2.80 * sr))], sr=sr)
+        self.assertEqual(len(snapped), 2)
+        self.assertLessEqual(snapped[0].start_ms, 550)
+        self.assertLessEqual(snapped[0].end_ms, snapped[1].start_ms)
+        self.assertGreaterEqual(snapped[0].end_ms, 1420)
+        self.assertLessEqual(snapped[0].end_ms, 1600)
 
 
 if __name__ == "__main__":
