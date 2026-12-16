@@ -658,19 +658,28 @@ def load_or_build_cast_plan(
         if isinstance(c, dict)
     )
     speaker_ages: dict[str, int] = {}
+    speaker_genders: dict[str, str] = {}
     for entry in (metadata_cast or []):
-        if not isinstance(entry, dict) or not isinstance(entry.get("age"), int):
+        if not isinstance(entry, dict):
             continue
         ch = re.sub(r"\([^)]*\)", "", str(entry.get("character") or "")).strip() or str(entry.get("actor") or "").strip()
         key = re.sub(r"\s+", "_", ch)
-        if key:
+        if not key:
+            continue
+        if isinstance(entry.get("age"), int):
             speaker_ages[key] = int(entry["age"])
+        raw_g = str(entry.get("gender") or "").strip().lower()
+        if raw_g in {"male", "female"}:
+            speaker_genders[key] = raw_g
 
     def _finalize_cast_out(plan_dict: dict) -> Path:
         eff = _apply_cast_overrides(plan_dict, cast_overrides)
-        if speaker_ages:
+        if speaker_ages or speaker_genders:
             eff = dict(eff)
-            eff["speaker_ages"] = speaker_ages
+            if speaker_ages:
+                eff["speaker_ages"] = speaker_ages
+            if speaker_genders:
+                eff["speaker_genders"] = speaker_genders
         print(
             f"[llm-cast] Cast map ({len(eff['cues'])} merged cues): {eff['speaker_to_archetype']}",
             flush=True,
@@ -1495,12 +1504,13 @@ def main() -> None:
             detected_iso = str((acoustic_diarize or {}).get("detected_language") or "").strip().lower()
             if autosub_src_lang == "und" and detected_iso:
                 _, _, autosub_src_lang = resolve_source_language_codes(detected_iso)
-            media_target = (args.media_id or "").strip() or f"manual:{vid_digest}"
-            m_type = "series" if re.match(r"^[^:]+:\d+:\d+$", media_target) else "movie"
+            base_media = (args.media_id or "").strip() or (args.autosub_query or "").strip() or vid_digest
+            safe_asr_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", base_media).strip("_")[:80] or vid_digest
+            media_target = f"asr:{safe_asr_slug}"
             client = AutosubClient()
             resolved_autosub_key = client.ensure_khmer_subtitle(
                 media_id=media_target,
-                media_type=m_type,
+                media_type="movie",
                 progress_cb=lambda line: print(line, flush=True),
                 srt_text=asr_text,
                 story=story_ctx,

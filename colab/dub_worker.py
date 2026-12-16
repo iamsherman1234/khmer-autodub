@@ -73,12 +73,47 @@ _F0_FLIP_TO_MALE = {
 }
 
 
+_EXPLICIT_MALE_TOKENS = frozenset(
+    {"boy", "dad", "father", "mr", "sir", "king", "prince", "brother", "grandpa", "uncle", "man", "guy", "son"}
+)
+_EXPLICIT_FEMALE_TOKENS = frozenset(
+    {"girl", "mom", "mother", "mrs", "ms", "miss", "queen", "princess", "sister", "grandma", "aunt", "woman", "lady", "daughter"}
+)
+
+
+def _lookup_speaker_gender(spk: str, speaker_genders: dict[str, str] | None = None) -> str | None:
+    """Resolve locked speaker gender from TMDB cast metadata or explicit male/female title tokens."""
+    norm_spk = re.sub(r"[^a-z0-9]+", " ", spk.lower()).strip()
+    if speaker_genders:
+        raw_exact = str(speaker_genders.get(spk) or "").strip().lower()
+        if raw_exact in {"male", "female"}:
+            return raw_exact
+        if norm_spk:
+            spk_toks_norm = {t for t in norm_spk.split() if len(t) >= 3}
+            for k, val in speaker_genders.items():
+                g = str(val or "").strip().lower()
+                if g not in {"male", "female"}:
+                    continue
+                nk = re.sub(r"[^a-z0-9]+", " ", str(k).lower()).strip()
+                if nk == norm_spk or (spk_toks_norm and (norm_spk in nk.split() or bool(spk_toks_norm & set(nk.split())))):
+                    return g
+    toks = set(re.findall(r"[a-z]+", spk.lower()))
+    has_m = bool(toks & _EXPLICIT_MALE_TOKENS)
+    has_f = bool(toks & _EXPLICIT_FEMALE_TOKENS)
+    if has_m and not has_f:
+        return "male"
+    if has_f and not has_m:
+        return "female"
+    return None
+
+
 def reconcile_cast_with_vocal_pitch(
     cues: list[SubtitleCue],
     cue_speakers: list[str],
     spk_to_arch: dict[str, str],
     vocals_wav: Path | None,
     locked_speakers: set[str] | list[str] | None = None,
+    speaker_genders: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Verify unlocked LLM speaker assignments against real movie vocal F0 in Demucs vocals_wav."""
     if vocals_wav is None or not Path(vocals_wav).is_file() or not cues or not cue_speakers:
@@ -156,7 +191,7 @@ def reconcile_cast_with_vocal_pitch(
         if f0 is not None:
             spk_samples.setdefault(new_speakers[i], []).append((f0, dur_ms))
 
-    # Pass A: speaker-level gender flip for unlocked non-cand speakers
+    # Pass A: speaker-level gender flip for unlocked non-cand speakers (respecting verified TMDB/title genders)
     for spk, obs in list(spk_samples.items()):
         if spk in locked:
             continue
@@ -166,12 +201,13 @@ def reconcile_cast_with_vocal_pitch(
         has_enough = len(obs) >= 2 or (len(obs) == 1 and obs[0][1] >= 1200)
         if not has_enough:
             continue
+        verified_g = _lookup_speaker_gender(spk, speaker_genders)
         med_f0 = float(statistics.median(f for f, _ in obs))
-        if arch.startswith("male_") and arch != "male_boy" and med_f0 >= 195.0:
+        if arch.startswith("male_") and arch != "male_boy" and med_f0 >= 195.0 and verified_g != "male":
             new_arch = _F0_FLIP_TO_FEMALE.get(arch, "female_warm")
             new_map[spk] = new_arch
             log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz)")
-        elif arch.startswith("female_") and arch != "female_child" and med_f0 <= 145.0:
+        elif arch.startswith("female_") and arch != "female_child" and med_f0 <= 145.0 and verified_g != "female":
             new_arch = _F0_FLIP_TO_MALE.get(arch, "male_adult")
             new_map[spk] = new_arch
             log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz)")
@@ -187,12 +223,13 @@ def reconcile_cast_with_vocal_pitch(
         cur_arch = new_map.get(spk, "")
         if not cur_arch or cur_arch.startswith("cand:"):
             continue
-        if cur_arch.startswith("male_") and cur_arch != "male_boy" and f0 >= 212.0:
+        verified_g = _lookup_speaker_gender(spk, speaker_genders)
+        if cur_arch.startswith("male_") and cur_arch != "male_boy" and f0 >= 212.0 and verified_g != "male":
             split_spk = f"{spk}_female"
             new_map.setdefault(split_spk, _F0_FLIP_TO_FEMALE.get(cur_arch, "female_warm"))
             new_speakers[i] = split_spk
             split_count += 1
-        elif cur_arch.startswith("female_") and cur_arch != "female_child" and f0 <= 138.0:
+        elif cur_arch.startswith("female_") and cur_arch != "female_child" and f0 <= 138.0 and verified_g != "female":
             split_spk = f"{spk}_male"
             new_map.setdefault(split_spk, _F0_FLIP_TO_MALE.get(cur_arch, "male_adult"))
             new_speakers[i] = split_spk
@@ -514,6 +551,7 @@ def resolve_voices_from_original_audio(
     work_dir: Path | None = None,
     locked_speakers: set[str] | list[str] | None = None,
     speaker_ages: dict[str, int] | None = None,
+    speaker_genders: dict[str, str] | None = None,
     clone_actors: bool = False,
     voice_profile: str = "human",
     actor_clips_vocals: Path | None = None,
@@ -535,6 +573,7 @@ def resolve_voices_from_original_audio(
         spk_to_arch=spk_to_arch,
         vocals_wav=vocals_wav,
         locked_speakers=locked_speakers,
+        speaker_genders=speaker_genders,
     )
     new_speakers = list(cue_speakers)
     new_map = dict(spk_to_arch)
@@ -683,24 +722,17 @@ def resolve_voices_from_original_audio(
 
         low_spk = spk.lower()
         spk_toks = set(re.findall(r"[a-z]+", low_spk))
-        explicit_male = bool(
-            spk_toks & {"boy", "dad", "father", "mr", "sir", "king", "prince", "brother", "grandpa", "uncle", "man", "guy", "son"}
-        )
-        explicit_female = bool(
-            spk_toks & {"girl", "mom", "mother", "mrs", "ms", "miss", "queen", "princess", "sister", "grandma", "aunt", "woman", "lady", "daughter"}
-        )
+        verified_gender = _lookup_speaker_gender(spk, speaker_genders)
 
         is_fem = hint_arch.startswith("female_")
-        if cur_val in {"auto_match", "clone_original"}:
-            if explicit_male and not explicit_female:
-                is_fem = False
-            elif explicit_female and not explicit_male:
-                is_fem = True
-            elif actor_f0 is not None:
+        if verified_gender in {"male", "female"}:
+            is_fem = verified_gender == "female"
+        elif cur_val in {"auto_match", "clone_original"}:
+            if actor_f0 is not None:
                 is_fem = actor_f0 >= 185.0
-        elif not is_fem and actor_f0 is not None and actor_f0 >= 205.0 and hint_arch != "male_boy" and not explicit_male and (tmdb_age is None or tmdb_age > 15):
+        elif not is_fem and actor_f0 is not None and actor_f0 >= 205.0 and hint_arch != "male_boy" and (tmdb_age is None or tmdb_age > 15):
             is_fem = True
-        elif is_fem and actor_f0 is not None and actor_f0 <= 145.0 and not explicit_female:
+        elif is_fem and actor_f0 is not None and actor_f0 <= 145.0:
             is_fem = False
         gender = "female" if is_fem else "male"
         if (spk_toks & {"boy", "kid", "child", "girl"}) and (tmdb_age is None or tmdb_age <= 15):
@@ -2196,6 +2228,7 @@ def main() -> None:
                 work_dir=work_dir,
                 locked_speakers=cast_plan.get("locked_speakers"),
                 speaker_ages=cast_plan.get("speaker_ages"),
+                speaker_genders=cast_plan.get("speaker_genders"),
                 clone_actors=bool(args.clone_actors),
                 voice_profile=str(args.voice_profile or "human"),
                 actor_clips_vocals=ac_voc,

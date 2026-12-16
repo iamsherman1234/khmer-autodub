@@ -191,6 +191,23 @@ class AutosubClient:
         safe_id = urllib.parse.quote(job_id, safe="")
         return json.loads(self._post_json(f"/api/jobs/{safe_id}/retry", {}).decode("utf-8"))
 
+    @staticmethod
+    def _is_retail_cache_row(row: dict) -> bool:
+        raw_rel = row.get("release_json")
+        rel: dict = {}
+        if isinstance(raw_rel, dict):
+            rel = raw_rel
+        elif isinstance(raw_rel, str) and raw_rel.strip():
+            try:
+                parsed = json.loads(raw_rel)
+                if isinstance(parsed, dict):
+                    rel = parsed
+            except ValueError:
+                rel = {}
+        if str(rel.get("source") or "").strip().lower() == "whisper_asr":
+            return False
+        return bool(str(rel.get("filename") or rel.get("release") or "").strip())
+
     def ensure_khmer_subtitle(
         self,
         media_id: str,
@@ -209,14 +226,30 @@ class AutosubClient:
         if not clean_id:
             raise ValueError("media_id is required to auto-translate subtitles")
 
+        fallback_cache_key = ""
         if srt_text is None and not skip_cache:
-            for row in self.list_cache(clean_id):
-                if str(row.get("media_id") or "").strip().lower() == clean_id.lower():
-                    key = str(row.get("cache_key") or "").strip()
-                    if key:
-                        if progress_cb:
-                            progress_cb(f"[autosub] Matched existing Khmer sub cache: {key[:12]}...")
-                        return key
+            exact_rows = [
+                row
+                for row in self.list_cache(clean_id)
+                if str(row.get("media_id") or "").strip().lower() == clean_id.lower()
+                and str(row.get("cache_key") or "").strip()
+            ]
+            retail_row = next((r for r in exact_rows if self._is_retail_cache_row(r)), None)
+            if retail_row is not None:
+                key = str(retail_row.get("cache_key") or "").strip()
+                if progress_cb:
+                    progress_cb(f"[autosub] Matched existing retail Khmer sub cache: {key[:12]}...")
+                return key
+            if exact_rows:
+                fallback_cache_key = str(exact_rows[0].get("cache_key") or "").strip()
+                if not clean_id.lower().startswith(("tt", "tmdb:")):
+                    if progress_cb:
+                        progress_cb(f"[autosub] Matched existing Khmer sub cache: {fallback_cache_key[:12]}...")
+                    return fallback_cache_key
+                if progress_cb:
+                    progress_cb(
+                        f"[autosub] Skipping non-retail cache row ({fallback_cache_key[:12]}...) to fetch retail subtitle..."
+                    )
 
         if progress_cb:
             src_label = "transcribed audio SRT" if srt_text is not None else clean_id
@@ -230,6 +263,12 @@ class AutosubClient:
                 lang=lang,
             )
         except urllib.error.HTTPError as exc:
+            if exc.code == 404 and fallback_cache_key:
+                if progress_cb:
+                    progress_cb(
+                        f"[autosub] No retail subtitle found on OpenSubtitles; reusing existing cache {fallback_cache_key[:12]}..."
+                    )
+                return fallback_cache_key
             detail = ""
             try:
                 detail = exc.read().decode("utf-8", errors="replace")

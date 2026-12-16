@@ -8,12 +8,15 @@ import struct
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT_DIR / "src"))
 sys.path.insert(0, str(ROOT_DIR / "colab"))
+
+from autosub_client import AutosubClient
 
 import diarizer
 import dub_worker
@@ -288,6 +291,70 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
                 work_dir=root / "work",
             )
             self.assertEqual(spk_map["Kevin"], "cand:male_boy__kid.wav")
+
+    def test_ensure_khmer_subtitle_skips_whisper_cache_for_retail_imdb_movie(self) -> None:
+        client = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="")
+        non_retail_row = [{"cache_key": "old_whisper_key", "media_id": "tt0099785", "release_json": "{}"}]
+        with (
+            patch.object(client, "list_cache", return_value=non_retail_row),
+            patch.object(client, "start_prewarm", return_value={"id": "job_retail_1", "state": "QUEUED"}),
+            patch.object(client, "get_translation_job", return_value={"state": "COMPLETED", "result": "new_retail_key"}),
+        ):
+            key = client.ensure_khmer_subtitle("tt0099785", "movie", poll_interval=0.0)
+        self.assertEqual(key, "new_retail_key")
+
+        # Fallback gracefully if OpenSubtitles has no retail source (404)
+        with (
+            patch.object(client, "list_cache", return_value=non_retail_row),
+            patch.object(
+                client,
+                "start_prewarm",
+                side_effect=urllib.error.HTTPError("http://127.0.0.1:7205/api/prewarm", 404, "Not Found", {}, None),
+            ),
+        ):
+            fallback_key = client.ensure_khmer_subtitle("tt0099785", "movie", poll_interval=0.0)
+        self.assertEqual(fallback_key, "old_whisper_key")
+
+    def test_verified_male_speakers_keep_male_voice_during_high_pitch_shouting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            shout_hi = _synth_tone(240.0, sr=sr, dur_sec=1.2, amp=0.20)
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + shout_hi + sil + shout_hi + sil, sr)
+
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            for fn in ("male_adult__man.wav", "female_warm__lady.wav"):
+                diarizer._write_wav_mono(cdir / fn, _synth_tone(130.0 if "male" in fn else 240.0, sr=sr, dur_sec=0.8), sr)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_adult", "local_file": "male_adult__man.wav", "f0_hz": 125.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "female_warm", "local_file": "female_warm__lady.wav", "f0_hz": 240.0, "zcr_hz": 650.0, "age_group": "adult", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cues = [
+                SubtitleCue(1, 100, 1300, "អាល្អិត!"),
+                SubtitleCue(2, 1400, 2600, "ប្រយ័ត្ន!"),
+            ]
+            _, spk_map = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=["Harry", "Uncle_Frank"],
+                spk_to_arch={"Harry": "male_brisk", "Uncle_Frank": "male_deep"},
+                vocals_wav=voc_p,
+                speaker_genders={"Harry": "male"},
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work",
+            )
+            self.assertTrue(spk_map["Harry"].startswith("cand:male_"), spk_map)
+            self.assertTrue(spk_map["Uncle_Frank"].startswith("cand:male_"), spk_map)
 
 
 if __name__ == "__main__":
