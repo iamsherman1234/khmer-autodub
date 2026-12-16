@@ -6,6 +6,7 @@ import argparse
 import math
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import json
 from diarizer import (
     CAST_SPECS,
     VOICE_BANK_DIR,
+    _read_wav_mono,
     _write_wav_mono,
     build_khmer_cast_bank,
     estimate_voice_f0,
@@ -664,6 +666,150 @@ def resolve_voices_from_original_audio(
     return new_speakers, new_map
 
 
+def _default_demucs_chunk_sec() -> int:
+    """Use larger 30m Demucs chunks on >=22 GB GPUs (A100/L4/G4) to avoid process reloads."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            vram_bytes = torch.cuda.get_device_properties(0).total_memory
+            if vram_bytes >= 22 * (1024 ** 3):
+                return 1800
+    except Exception:
+        pass
+    return 600
+
+
+def configure_cuda_acceleration(torch_mod, optimize_arg: bool | None = None) -> dict[str, object]:
+    """Configure TF32 Tensor Cores, cuDNN autotuning, and torch.compile policy by GPU class."""
+    if not torch_mod.cuda.is_available():
+        return {
+            "device": "cpu",
+            "name": "cpu",
+            "major": 0,
+            "minor": 0,
+            "vram_gb": 0.0,
+            "tf32": False,
+            "optimize": False if optimize_arg is None else bool(optimize_arg),
+        }
+
+    props = torch_mod.cuda.get_device_properties(0)
+    major, minor = torch_mod.cuda.get_device_capability(0)
+    vram_gb = float(props.total_memory) / float(1024 ** 3)
+    cudnn = getattr(torch_mod.backends, "cudnn", None)
+    if cudnn is not None:
+        cudnn.benchmark = True
+
+    ampere_plus = int(major) >= 8
+    if ampere_plus:
+        cuda_be = getattr(torch_mod.backends, "cuda", None)
+        if cuda_be is not None and getattr(cuda_be, "matmul", None) is not None:
+            cuda_be.matmul.allow_tf32 = True
+        if cudnn is not None:
+            cudnn.allow_tf32 = True
+        if hasattr(torch_mod, "set_float32_matmul_precision"):
+            torch_mod.set_float32_matmul_precision("high")
+
+    use_optimize = ampere_plus if optimize_arg is None else bool(optimize_arg)
+    return {
+        "device": "cuda",
+        "name": str(getattr(props, "name", "cuda")),
+        "major": int(major),
+        "minor": int(minor),
+        "vram_gb": round(vram_gb, 2),
+        "tf32": ampere_plus,
+        "optimize": use_optimize,
+    }
+
+
+def _to_float32_array(arr):
+    if hasattr(arr, "squeeze") and hasattr(arr, "detach"):
+        arr = arr.squeeze(0).detach().cpu().numpy()
+    try:
+        import numpy as np
+
+        data = np.asarray(arr, dtype=np.float32).squeeze()
+        if getattr(data, "ndim", 1) > 1:
+            data = data.mean(axis=1)
+        return data
+    except ImportError:
+        return [float(x) for x in arr]
+
+
+def _read_mono_f32(wav_path: Path):
+    try:
+        import soundfile as sf
+
+        data, file_sr = sf.read(wav_path, dtype="float32")
+        if getattr(data, "ndim", 1) > 1:
+            data = data.mean(axis=1)
+        return data, int(file_sr)
+    except ImportError:
+        return _read_wav_mono(wav_path)
+
+
+def _write_mono_f32(wav_path: Path, data, sr: int) -> None:
+    try:
+        import soundfile as sf
+
+        sf.write(wav_path, data, sr)
+    except ImportError:
+        _write_wav_mono(wav_path, data, sr)
+
+
+class VoxCPMSpeakerCache:
+    """Caches encoded reference-audio prompts across cues to skip repeated AudioVAE encodes."""
+
+    def __init__(self, model) -> None:
+        self.model = model
+        self._tts_model = getattr(model, "tts_model", None)
+        self._can_prompt_cache = bool(
+            self._tts_model is not None
+            and callable(getattr(self._tts_model, "build_prompt_cache", None))
+            and callable(getattr(self._tts_model, "generate_with_prompt_cache", None))
+        )
+        self._cache: dict[str, dict] = {}
+
+    def generate(
+        self,
+        *,
+        text: str,
+        reference_wav_path: str | None = None,
+        cfg_value: float = 2.0,
+        inference_timesteps: int = 8,
+    ):
+        clean_text = re.sub(r"\s+", " ", (text or "").replace("\n", " "))
+        if reference_wav_path and self._can_prompt_cache:
+            prompt_cache = self._cache.get(reference_wav_path)
+            if prompt_cache is None:
+                prompt_cache = self._tts_model.build_prompt_cache(
+                    reference_wav_path=reference_wav_path,
+                )
+                self._cache[reference_wav_path] = prompt_cache
+            res = self._tts_model.generate_with_prompt_cache(
+                target_text=clean_text,
+                prompt_cache=prompt_cache,
+                min_len=2,
+                max_len=4096,
+                cfg_value=cfg_value,
+                inference_timesteps=inference_timesteps,
+                retry_badcase=True,
+                retry_badcase_max_times=3,
+                retry_badcase_ratio_threshold=6.0,
+            )
+            wav_t = res[0] if isinstance(res, tuple) else res
+            return _to_float32_array(wav_t)
+
+        gen_kwargs = {
+            "text": text,
+            "cfg_value": cfg_value,
+            "inference_timesteps": inference_timesteps,
+        }
+        if reference_wav_path:
+            gen_kwargs["reference_wav_path"] = reference_wav_path
+        return _to_float32_array(self.model.generate(**gen_kwargs))
+
+
 def ensure_deps(need_demucs: bool) -> None:
     pkgs = []
     for mod, pkg in (("voxcpm", "voxcpm"), ("soundfile", "soundfile")):
@@ -678,6 +824,11 @@ def ensure_deps(need_demucs: bool) -> None:
             pkgs.append("demucs")
     if pkgs:
         log(f"[setup] Installing: {', '.join(pkgs)}")
+        uv_bin = shutil.which("uv")
+        if uv_bin:
+            res = subprocess.run([uv_bin, "pip", "install", "--system", *pkgs], check=False)
+            if res.returncode == 0:
+                return
         subprocess.check_call([sys.executable, "-m", "pip", "install", *pkgs])
 
 
@@ -713,6 +864,79 @@ def trim_silence(audio, sr: int, threshold: float = 0.008, pad_ms: int = 45):
     return audio[start:end]
 
 
+def _cap_and_fade_audio(data, sr: int, window_ms: int):
+    max_samples = int(sr * (window_ms / 1000.0))
+    if len(data) <= max_samples or max_samples <= 0:
+        return data
+    fade = min(int(sr * 0.03), max_samples // 4)
+    try:
+        import numpy as np
+
+        out = data[:max_samples].copy()
+        if fade > 0:
+            out[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+        return out
+    except ImportError:
+        out = list(data[:max_samples])
+        if fade > 0:
+            denom = max(1, fade - 1)
+            for k in range(fade):
+                scale = 1.0 if fade == 1 else (1.0 - (k / denom))
+                out[len(out) - fade + k] *= scale
+        return out
+
+
+def _apply_atempo_and_fit(
+    src_path: Path,
+    wav_out: Path,
+    ratio: float,
+    window_ms: int,
+    sr: int,
+):
+    run_cmd(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(src_path),
+            "-filter:a",
+            f"atempo={ratio:.4f}",
+            "-ar",
+            str(sr),
+            "-ac",
+            "1",
+            str(wav_out),
+        ]
+    )
+    data, _ = _read_mono_f32(wav_out)
+    data = _cap_and_fade_audio(data, sr, window_ms)
+    _write_mono_f32(wav_out, data, sr)
+    return data
+
+
+def fit_cue_audio_array(
+    wav,
+    sr: int,
+    window_ms: int,
+    fit_path: Path,
+    raw_path: Path | None = None,
+    max_tempo: float = 1.52,
+):
+    """Fit synthesized float32 array in memory when no atempo speedup is needed."""
+    data = _to_float32_array(wav)
+    dur_ms = (len(data) / sr) * 1000.0 if sr > 0 else 0.0
+    if dur_ms > window_ms and window_ms > 0:
+        ratio = min(max_tempo, dur_ms / window_ms)
+        if ratio > 1.02:
+            src_wav = raw_path if raw_path is not None else fit_path.with_suffix(".raw.wav")
+            _write_mono_f32(src_wav, data, sr)
+            return _apply_atempo_and_fit(src_wav, fit_path, ratio, window_ms, sr)
+
+    fitted = _cap_and_fade_audio(data, sr, window_ms)
+    _write_mono_f32(fit_path, fitted, sr)
+    return fitted
+
+
 def fit_audio_to_window(
     wav_in: Path,
     wav_out: Path,
@@ -721,61 +945,35 @@ def fit_audio_to_window(
     max_tempo: float = 1.52,
 ) -> None:
     """Speed up mildly if over cue window, then soft-fade/cap to window_ms."""
-    import numpy as np
-    import soundfile as sf
-
-    data, file_sr = sf.read(wav_in, dtype="float32")
-    if data.ndim > 1:
-        data = data.mean(axis=1)
+    data, file_sr = _read_mono_f32(wav_in)
     src_path = wav_in
     if file_sr != sr:
         resampled = wav_out.with_suffix(".sr.wav")
         run_cmd(["ffmpeg", "-y", "-i", str(wav_in), "-ar", str(sr), "-ac", "1", str(resampled)])
         src_path = resampled
-        data, file_sr = sf.read(src_path, dtype="float32")
-        if data.ndim > 1:
-            data = data.mean(axis=1)
+        data, file_sr = _read_mono_f32(src_path)
 
     dur_ms = (len(data) / file_sr) * 1000.0
     if dur_ms > window_ms and window_ms > 0:
         ratio = min(max_tempo, dur_ms / window_ms)
         if ratio > 1.02:
-            run_cmd(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-i",
-                    str(src_path),
-                    "-filter:a",
-                    f"atempo={ratio:.4f}",
-                    "-ar",
-                    str(sr),
-                    "-ac",
-                    "1",
-                    str(wav_out),
-                ]
-            )
-            data, file_sr = sf.read(wav_out, dtype="float32")
+            _apply_atempo_and_fit(src_path, wav_out, ratio, window_ms, sr)
+            return
 
-    max_samples = int(sr * (window_ms / 1000.0))
-    if len(data) > max_samples and max_samples > 0:
-        data = data[:max_samples].copy()
-        fade = min(int(sr * 0.03), max_samples // 4)
-        if fade > 0:
-            data[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
-
-    sf.write(wav_out, data, sr)
+    data = _cap_and_fade_audio(data, sr, window_ms)
+    _write_mono_f32(wav_out, data, sr)
 
 
-def separate_stems(orig_wav: Path, work_dir: Path, chunk_sec: int = 600) -> tuple[Path, Path]:
+def separate_stems(orig_wav: Path, work_dir: Path, chunk_sec: int | None = None) -> tuple[Path, Path]:
     """Split vocals and M&E instrumental bed with Demucs htdemucs (chunked for long movies)."""
     import soundfile as sf
 
+    eff_chunk_sec = chunk_sec if chunk_sec is not None else _default_demucs_chunk_sec()
     with sf.SoundFile(orig_wav) as fh:
         total_sec = len(fh) / fh.samplerate
 
     demucs_out = work_dir / "demucs_out"
-    if total_sec <= chunk_sec + 60:
+    if total_sec <= eff_chunk_sec + 60:
         log("[audio] Separating vocals and Music+SFX stem with Demucs...")
         run_cmd(
             [
@@ -799,7 +997,7 @@ def separate_stems(orig_wav: Path, work_dir: Path, chunk_sec: int = 600) -> tupl
 
     chunks_dir = work_dir / "demucs_chunks"
     chunks_dir.mkdir(parents=True, exist_ok=True)
-    log(f"[audio] Long audio ({total_sec / 60:.1f} min): running chunked Demucs ({chunk_sec}s chunks)...")
+    log(f"[audio] Long audio ({total_sec / 60:.1f} min): running chunked Demucs ({eff_chunk_sec}s chunks)...")
     run_cmd(
         [
             "ffmpeg",
@@ -809,7 +1007,7 @@ def separate_stems(orig_wav: Path, work_dir: Path, chunk_sec: int = 600) -> tupl
             "-f",
             "segment",
             "-segment_time",
-            str(chunk_sec),
+            str(eff_chunk_sec),
             "-c",
             "copy",
             str(chunks_dir / "chunk_%03d.wav"),
@@ -1193,7 +1391,8 @@ def main() -> None:
     parser.add_argument("--actor-clips-audio", default=None, help="Optional pre-sliced cross-shard solo clips audio file")
     parser.add_argument("--actor-clips-meta", default=None, help="Optional JSON index for --actor-clips-audio")
     parser.add_argument("--bed-volume", type=float, default=None, help="Background M&E volume (default: 1.30 with --separate, 0.38 without)")
-    parser.add_argument("--optimize", action="store_true")
+    parser.add_argument("--optimize", dest="optimize", action="store_true", default=None)
+    parser.add_argument("--no-optimize", dest="optimize", action="store_false")
     parser.add_argument("--audio-lang", default="eng", help="Preferred source audio language tag")
     parser.add_argument("--max-seconds", type=float, default=None, help="Limit cues to first N seconds")
     parser.add_argument("--resume", action="store_true", help="Reuse cached cue WAVs in work-dir")
@@ -1379,14 +1578,34 @@ def main() -> None:
     elif args.auto_clone and vocals_wav is not None:
         cue_refs = build_cue_references(vocals_wav, cues, work_dir / "refs")
 
-    log(f"[tts] Loading {args.model} on {device} (optimize={args.optimize})...")
-    t0 = time.perf_counter()
-    model = VoxCPM.from_pretrained(
-        args.model,
-        load_denoiser=False,
-        device=device,
-        optimize=args.optimize,
+    accel = configure_cuda_acceleration(torch, optimize_arg=args.optimize)
+    use_optimize = bool(accel["optimize"])
+    log(
+        f"[tts] CUDA acceleration: {accel['name']} "
+        f"(cc {accel['major']}.{accel['minor']}, vram={accel['vram_gb']:.1f}GB, "
+        f"tf32={'on' if accel['tf32'] else 'off'}, optimize={use_optimize})"
     )
+    log(f"[tts] Loading {args.model} on {device} (optimize={use_optimize})...")
+    t0 = time.perf_counter()
+    try:
+        model = VoxCPM.from_pretrained(
+            args.model,
+            load_denoiser=False,
+            device=device,
+            optimize=use_optimize,
+        )
+    except Exception as exc:
+        if not use_optimize:
+            raise
+        log(f"[tts] Warning: torch.compile optimize=True failed ({exc}); retrying with optimize=False...")
+        use_optimize = False
+        model = VoxCPM.from_pretrained(
+            args.model,
+            load_denoiser=False,
+            device=device,
+            optimize=False,
+        )
+    tts_cache = VoxCPMSpeakerCache(model)
     sr = getattr(getattr(model, "tts_model", None), "sample_rate", 48000)
     log(f"[tts] Loaded in {time.perf_counter() - t0:.1f}s @ {sr} Hz")
     if drive_mounted and not restored_from_drive:
@@ -1431,33 +1650,31 @@ def main() -> None:
                     p_wav = arch[4:]
                 else:
                     p_wav, _p_text = cast_bank.get((arch, deliv)) or cast_bank[(arch, "normal")]
-                gen_kwargs = {
-                    "text": spoken,
-                    "reference_wav_path": p_wav,
-                    "cfg_value": args.cfg,
-                    "inference_timesteps": args.steps,
-                }
+                gen_text = spoken
+                gen_ref = p_wav
             else:
                 arch = ""
                 ref_wav = args.reference_wav or cue_refs.get(cue.index)
-                prompt = f"({args.style}) {spoken}" if args.style and not ref_wav else spoken
-                gen_kwargs = {
-                    "text": prompt,
-                    "cfg_value": args.cfg,
-                    "inference_timesteps": args.steps,
-                }
-                if ref_wav:
-                    gen_kwargs["reference_wav_path"] = ref_wav
+                gen_text = f"({args.style}) {spoken}" if args.style and not ref_wav else spoken
+                gen_ref = ref_wav
 
-            wav = np.asarray(model.generate(**gen_kwargs), dtype=np.float32).squeeze()
+            wav = tts_cache.generate(
+                text=gen_text,
+                reference_wav_path=gen_ref,
+                cfg_value=args.cfg,
+                inference_timesteps=args.steps,
+            )
             wav = trim_silence(wav, sr)
             if using_cast and arch and not arch.startswith("ref:") and len(wav) >= int(sr * 0.4):
                 cue_f0 = estimate_voice_f0(wav, sr)
                 if is_cue_f0_out_of_gender(arch, cue_f0):
-                    retry_kwargs = dict(gen_kwargs)
-                    retry_kwargs["cfg_value"] = min(3.0, float(args.cfg) + 0.4)
                     retry_wav = trim_silence(
-                        np.asarray(model.generate(**retry_kwargs), dtype=np.float32).squeeze(),
+                        tts_cache.generate(
+                            text=gen_text,
+                            reference_wav_path=gen_ref,
+                            cfg_value=min(3.0, float(args.cfg) + 0.4),
+                            inference_timesteps=args.steps,
+                        ),
                         sr,
                     )
                     retry_f0 = estimate_voice_f0(retry_wav, sr)
@@ -1466,10 +1683,15 @@ def main() -> None:
                         f"[tts] Cue #{cue.index} ({arch}) F0={cue_f0:.0f} Hz drifted; "
                         f"retried -> {f'{chosen_f0:.0f} Hz' if chosen_f0 else 'unvoiced'}"
                     )
-            sf.write(raw_path, wav, sr)
-            fit_audio_to_window(raw_path, fit_path, window_ms=window_ms, sr=sr)
-
-        fitted, _ = sf.read(fit_path, dtype="float32")
+            fitted = fit_cue_audio_array(
+                wav,
+                sr=sr,
+                window_ms=window_ms,
+                fit_path=fit_path,
+                raw_path=raw_path,
+            )
+        else:
+            fitted, _ = sf.read(fit_path, dtype="float32")
         deliv_now = cue_deliveries[idx] if idx < len(cue_deliveries) else "normal"
         if deliv_now == "urgent":
             fitted = np.clip(fitted * 1.14, -0.98, 0.98)
