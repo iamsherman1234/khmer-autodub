@@ -678,7 +678,7 @@ def load_or_build_cast_plan(
         out_path.write_text(json.dumps(eff, ensure_ascii=False), encoding="utf-8")
         return out_path
 
-    ver_tag = f"|v2|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else ""
+    ver_tag = f"|v3|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else "|v3"
     digest = hashlib.sha256(
         srt_local.read_bytes() + f"|llm-cast|{max_seconds}{ver_tag}".encode("utf-8")
     ).hexdigest()[:16]
@@ -914,7 +914,7 @@ def build_voice_bank_bundle(voice_bank_dir: Path, bank_root: Path, cache_dir: Pa
     if cand_dir.is_dir():
         for wav_p in sorted(cand_dir.glob("*.wav")):
             items.append((wav_p, f"candidates/{wav_p.name}"))
-        for fn in ("manifest.json", "aliases.json"):
+        for fn in ("manifest.json", "aliases.json", "embeddings.json"):
             fp = cand_dir / fn
             if fp.is_file():
                 items.append((fp, f"candidates/{fn}"))
@@ -1075,6 +1075,7 @@ def compute_dub_cache_digest(
             {
                 "map": sorted((plan_obj_full.get("speaker_to_archetype") or {}).items()),
                 "locked": sorted(plan_obj_full.get("locked_speakers") or []),
+                "deliveries": list(plan_obj_full.get("deliveries") or []),
             },
             sort_keys=True,
         )

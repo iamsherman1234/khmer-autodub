@@ -97,12 +97,97 @@ _NONVERBAL_KEYWORD_RE = re.compile(
     r"សើច|ដកដង្ហើម(?:ធំ)?|ដង្ហក់|យំ|ទួញយំ|ខ្សឹបខ្សួល|ថ្ងូរ|ស្រែក|ទះដៃ|ហ៊ោ|ក្អក|ក្រហែម|ហួច|ស្ងាប)",
     re.IGNORECASE,
 )
+_STAGE_DIRECTION_KEYWORD_RE = re.compile(
+    r"(?:whisper(?:s|ing|ed)?|hushed|murmur(?:s|ing|ed)?|mutter(?:s|ing|ed)?|"
+    r"angr(?:y|ily)|furious(?:ly)?|shout(?:s|ing|ed)?|sad(?:ly)?|soft(?:ly)?|"
+    r"quiet(?:ly)?|nervous(?:ly)?|trembling|sarcastically|growl(?:s|ing)?|snarl(?:s|ing)?|"
+    r"ខ្សឹប|តិចៗ|ខឹង|ដោយកំហឹង|ភ័យ|ទន់ភ្លន់|ស្រទន់)",
+    re.IGNORECASE,
+)
 _INLINE_STAGE_BRACKET_RE = re.compile(r"[\[(][^\])]{1,80}[\])]")
 _ASTERISK_STAGE_RE = re.compile(r"\*[^*]{1,80}\*")
 _PURE_LAUGH_LEXICAL_RE = re.compile(
     r"^(?:(?:ha){2,}h?|(?:he){2,}h?|(?:hi){2,}h?|(?:ហា|ហិ|ហ៊ឹ|ហឹ)(?:ៗ|ហា|ហិ|ហ៊ឹ|ហឹ)+)[!។.…,\s]*$",
     re.IGNORECASE,
 )
+_LEADING_STAGE_RE = re.compile(r"^(?:[-–—]\s*)?(?:([\[(][^\])]{1,80}[\])])|(\*[^*]{1,80}\*))\s*(.+\S)$")
+_TRAILING_STAGE_RE = re.compile(r"^(\S.*?)[\s,!.។…]+(?:([\[(][^\])]{1,80}[\])])|(\*[^*]{1,80}\*))[.!។…\s]*$")
+_LEADING_LEX_LAUGH_RE = re.compile(
+    r"^(?:[-–—]\s*)?(?:(?:ha){2,}h?|(?:he){2,}h?|(?:ហា|ហិ|ហ៊ឹ|ហឹ)(?:ៗ|ហា|ហិ|ហ៊ឹ|ហឹ)+)[,!។…\s]+(\S.*)$",
+    re.IGNORECASE,
+)
+
+
+def _classify_reaction_tag(tag_text: str) -> str:
+    low = (tag_text or "").lower()
+    if any(k in low for k in ("laugh", "chuckl", "giggl", "snick", "cackl", "សើច")):
+        return "laugh"
+    if any(k in low for k in ("sigh", "exhal", "breath", "ដកដង្ហើម")):
+        return "sigh"
+    if any(k in low for k in ("gasp", "pant", "inhal", "ដង្ហក់")):
+        return "gasp"
+    if any(k in low for k in ("sob", "cry", "weep", "យំ", "ទួញយំ", "ខ្សឹបខ្សួល")):
+        return "sob"
+    return ""
+
+
+def _classify_emotion_from_tags(tags: list[str]) -> str:
+    joined = " ".join(tags).lower()
+    if not joined:
+        return ""
+    if any(k in joined for k in ("whisper", "hushed", "murmur", "ខ្សឹប", "តិចៗ")):
+        return "whisper"
+    if any(k in joined for k in ("scream", "yell", "shriek", "shout", "ស្រែក")):
+        return "shout"
+    if any(k in joined for k in ("angr", "furious", "growl", "snarl", "scoff", "ខឹង", "កំហឹង")):
+        return "angry"
+    if any(k in joined for k in ("laugh", "chuckl", "giggl", "snick", "cackl", "សើច")):
+        return "laugh"
+    if any(k in joined for k in ("sob", "cry", "weep", "sad", "យំ", "ទួញយំ", "ខ្សឹបខ្សួល")):
+        return "sad"
+    if any(k in joined for k in ("gasp", "nervous", "trembl", "ភ័យ")):
+        return "scared"
+    return ""
+
+
+def extract_inline_reactions(text: str, source_hint: str = "") -> dict[str, str]:
+    """Detect inline leading/trailing actor reactions and explicit emotion tags."""
+    raw = (text or "").strip()
+    src_clean = re.sub(r"^\s*\[en:\s*|\s*\]\s*$", "", (source_hint or "").strip())
+
+    def _edge_reactions(s: str) -> tuple[str, str]:
+        if not s:
+            return "", ""
+        lead = ""
+        trail = ""
+        m_lead = _LEADING_STAGE_RE.match(s)
+        if m_lead:
+            tag_tok = m_lead.group(1) or m_lead.group(2) or ""
+            lead = _classify_reaction_tag(tag_tok)
+        elif _LEADING_LEX_LAUGH_RE.match(s):
+            lead = "laugh"
+        m_trail = _TRAILING_STAGE_RE.match(s)
+        if m_trail:
+            tag_tok = m_trail.group(2) or m_trail.group(3) or ""
+            trail = _classify_reaction_tag(tag_tok)
+        return lead, trail
+
+    lead_r, trail_r = _edge_reactions(raw)
+    if (not lead_r or not trail_r) and src_clean:
+        s_lead, s_trail = _edge_reactions(src_clean)
+        lead_r = lead_r or s_lead
+        trail_r = trail_r or s_trail
+
+    all_tags = (
+        _INLINE_STAGE_BRACKET_RE.findall(raw)
+        + _ASTERISK_STAGE_RE.findall(raw)
+        + _INLINE_STAGE_BRACKET_RE.findall(src_clean)
+        + _ASTERISK_STAGE_RE.findall(src_clean)
+    )
+    emotion = _classify_emotion_from_tags(all_tags)
+    if not emotion and lead_r == "laugh":
+        emotion = "laugh"
+    return {"lead": lead_r, "trail": trail_r, "emotion_hint": emotion}
 
 
 def is_music_lyric_cue(text: str) -> bool:
@@ -138,7 +223,9 @@ def is_passthrough_vocal_cue(text: str) -> bool:
 def _strip_stage_directions(text: str) -> str:
     def _clean_match(m: re.Match[str]) -> str:
         tok = m.group(0)
-        return " " if _NONVERBAL_KEYWORD_RE.search(tok) else tok
+        if _NONVERBAL_KEYWORD_RE.search(tok) or _STAGE_DIRECTION_KEYWORD_RE.search(tok):
+            return " "
+        return tok
 
     out = _INLINE_STAGE_BRACKET_RE.sub(_clean_match, text)
     return _ASTERISK_STAGE_RE.sub(_clean_match, out)

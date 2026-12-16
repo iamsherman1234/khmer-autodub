@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import math
 import shutil
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -72,13 +75,37 @@ CAST_SPECS: dict[str, tuple[str, str]] = {
 
 DELIVERY_STYLES: dict[str, tuple[str, str]] = {
     "normal": ("", ""),
+    "angry": (
+        "angry tense fierce sharp confrontational argument delivery",
+        "ឈប់ភ្លាម! ឯងហ៊ានធ្វើបែបនេះដាក់យើងយ៉ាងម៉េច? កុំគិតថាយើងព្រមអត់ឱនឱ្យសោះ!",
+    ),
+    "shout": (
+        "loud shouting high-projection yelling across distance delivery",
+        "ប្រយ័ត្ន! រត់ចេញពីទីនោះឱ្យលឿន! កុំនៅឈរស្ងៀមទៀត!",
+    ),
+    "whisper": (
+        "hushed quiet breathy secretive whisper-like rumor delivery",
+        "ស្តាប់ខ្ញុំណា... កុំនិយាយឮពេក ពួកយើងត្រូវតែលាក់រឿងនេះឱ្យជិតបំផុត។",
+    ),
+    "laugh": (
+        "warm cheerful amused smiling chuckling lighthearted delivery",
+        "ហាហា ពិតមែនហ្អែស? រឿងនេះពិតជាគួរឱ្យអស់សំណើចណាស់!",
+    ),
+    "sad": (
+        "tearful sorrowful trembling gentle grieving emotional delivery",
+        "ហេតុអ្វីបានជារឿងគ្រប់យ៉ាងប្រែទៅជាបែបនេះ? ខ្ញុំពិតជាសោកស្តាយណាស់។",
+    ),
+    "scared": (
+        "fearful anxious breathless trembling panic delivery",
+        "ទេ កុំចូលមកជិត! មានអ្វីម្យ៉ាងនៅខាងក្នុងនោះ!",
+    ),
     "urgent": (
         "urgent intense shouting high-energy emergency delivery",
         "ប្រញាប់ឡើង! ប្រយ័ត្ន! ត្រូវតែចេញពីទីនេះឱ្យបានលឿនបំផុតឥឡូវនេះ!",
     ),
     "soft": (
-        "soft quiet intimate gentle emotional whisper-like delivery",
-        "ស្តាប់ខ្ញុំណា... កុំនិយាយឮពេក ពួកយើងត្រូវតែលាក់ខ្លួននៅទីនេះសិន។",
+        "soft quiet intimate gentle emotional soothing delivery",
+        "កុំភ័យអីណា... អ្វីៗនឹងល្អប្រសើរឡើងវិញជាក់ជាមិនខាន។",
     ),
 }
 
@@ -350,6 +377,168 @@ def estimate_voice_zcr_hz(audio: Any, sr: int) -> float | None:
     if not zcrs:
         return None
     return round(float(statistics.median(zcrs)), 1)
+
+
+def decode_f16_embedding_b64(b64_str: str) -> list[float]:
+    """Decode a base64 little-endian float16 embedding vector into Python floats."""
+    clean = str(b64_str or "").strip()
+    if not clean:
+        return []
+    raw = base64.b64decode(clean.encode("ascii"))
+    if not raw or (len(raw) % 2) != 0:
+        return []
+    count = len(raw) // 2
+    return [float(x) for x in struct.unpack(f"<{count}e", raw)]
+
+
+def cosine_similarity(vec_a: Any, vec_b: Any) -> float:
+    """Compute bounded cosine similarity [-1.0, 1.0] between two vectors (numpy optional)."""
+    if vec_a is None or vec_b is None:
+        return 0.0
+    try:
+        n_a = len(vec_a)
+        n_b = len(vec_b)
+    except TypeError:
+        return 0.0
+    if n_a == 0 or n_a != n_b:
+        return 0.0
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for a, b in zip(vec_a, vec_b):
+        fa = float(a)
+        fb = float(b)
+        dot += fa * fb
+        na += fa * fa
+        nb += fb * fb
+    denom = math.sqrt(na) * math.sqrt(nb)
+    if denom <= 1e-12:
+        return 0.0
+    return max(-1.0, min(1.0, dot / denom))
+
+
+def load_candidate_embeddings(bank_dir: Path | None = None) -> dict[str, list[float]]:
+    """Load precomputed float16 WavLM embeddings from candidates/embeddings.json."""
+    bdir = bank_dir or VOICE_BANK_DIR
+    epath = bdir / "candidates" / "embeddings.json"
+    if not epath.is_file():
+        return {}
+    try:
+        raw = json.loads(epath.read_text(encoding="utf-8"))
+    except ValueError:
+        return {}
+    entries = raw.get("embeddings") if isinstance(raw, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    out: dict[str, list[float]] = {}
+    for fname, b64 in entries.items():
+        if not isinstance(fname, str) or not isinstance(b64, str):
+            continue
+        vec = decode_f16_embedding_b64(b64)
+        if vec:
+            out[Path(fname).name] = vec
+    return out
+
+
+def shape_reference_for_delivery(samples: Any, sr: int, delivery: str) -> Any:
+    """Acoustically shape a reference clip for whisper, angry, shout, sad, laugh, or soft delivery."""
+    deliv = (delivery or "normal").strip().lower()
+    if deliv == "whisper":
+        target_rms, peak_cap = 0.045, 0.45
+    elif deliv in {"soft", "sad"}:
+        target_rms, peak_cap = 0.062, 0.60
+    elif deliv == "angry":
+        target_rms, peak_cap = 0.135, 0.88
+    elif deliv == "shout":
+        target_rms, peak_cap = 0.155, 0.90
+    elif deliv == "laugh":
+        target_rms, peak_cap = 0.115, 0.85
+    elif deliv in {"scared", "urgent"}:
+        target_rms, peak_cap = 0.120, 0.85
+    else:
+        target_rms, peak_cap = 0.100, 0.85
+
+    try:
+        import numpy as np
+
+        arr = np.asarray(samples, dtype=np.float32).squeeze()
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        if arr.size == 0:
+            return arr
+        out = arr.copy()
+        if deliv == "whisper" and arr.size > 1:
+            hp = np.empty_like(arr)
+            hp[0] = arr[0]
+            hp[1:] = arr[1:] - 0.82 * arr[:-1]
+            out = 0.65 * hp + 0.35 * arr
+        elif deliv in {"soft", "sad"} and arr.size > 2:
+            sm = arr.copy()
+            sm[1:-1] = 0.2 * arr[:-2] + 0.6 * arr[1:-1] + 0.2 * arr[2:]
+            out = sm
+        elif deliv == "angry" and arr.size > 1:
+            diff = np.empty_like(arr)
+            diff[0] = arr[0]
+            diff[1:] = arr[1:] - arr[:-1]
+            out = np.tanh(1.35 * (arr + 0.40 * diff))
+        elif deliv == "shout" and arr.size > 1:
+            diff = np.empty_like(arr)
+            diff[0] = arr[0]
+            diff[1:] = arr[1:] - arr[:-1]
+            out = np.tanh(1.50 * (arr + 0.55 * diff))
+        elif deliv == "laugh" and arr.size > 1:
+            diff = np.empty_like(arr)
+            diff[0] = arr[0]
+            diff[1:] = arr[1:] - arr[:-1]
+            out = arr + 0.28 * diff
+        elif deliv in {"scared", "urgent"} and arr.size > 1:
+            diff = np.empty_like(arr)
+            diff[0] = arr[0]
+            diff[1:] = arr[1:] - arr[:-1]
+            out = arr + 0.25 * diff
+
+        rms = float(np.sqrt(np.mean(out * out)))
+        if rms > 1e-8:
+            out = out * (target_rms / rms)
+        return np.clip(out, -peak_cap, peak_cap).astype(np.float32)
+    except ImportError:
+        vals = [float(x) for x in samples]
+        n = len(vals)
+        if n == 0:
+            return []
+        out_py = list(vals)
+        if deliv == "whisper" and n > 1:
+            hp_py = [vals[0]] + [vals[i] - 0.82 * vals[i - 1] for i in range(1, n)]
+            out_py = [0.65 * hp_py[i] + 0.35 * vals[i] for i in range(n)]
+        elif deliv in {"soft", "sad"} and n > 2:
+            out_py = [vals[0]] + [
+                0.2 * vals[i - 1] + 0.6 * vals[i] + 0.2 * vals[i + 1] for i in range(1, n - 1)
+            ] + [vals[-1]]
+        elif deliv == "angry" and n > 1:
+            out_py = [
+                math.tanh(1.35 * (vals[0] + 0.40 * vals[0]))
+            ] + [
+                math.tanh(1.35 * (vals[i] + 0.40 * (vals[i] - vals[i - 1]))) for i in range(1, n)
+            ]
+        elif deliv == "shout" and n > 1:
+            out_py = [
+                math.tanh(1.50 * (vals[0] + 0.55 * vals[0]))
+            ] + [
+                math.tanh(1.50 * (vals[i] + 0.55 * (vals[i] - vals[i - 1]))) for i in range(1, n)
+            ]
+        elif deliv == "laugh" and n > 1:
+            out_py = [vals[0] + 0.28 * vals[0]] + [
+                vals[i] + 0.28 * (vals[i] - vals[i - 1]) for i in range(1, n)
+            ]
+        elif deliv in {"scared", "urgent"} and n > 1:
+            out_py = [vals[0] + 0.25 * vals[0]] + [
+                vals[i] + 0.25 * (vals[i] - vals[i - 1]) for i in range(1, n)
+            ]
+        rms_py = math.sqrt(sum(x * x for x in out_py) / n)
+        if rms_py > 1e-8:
+            scale = target_rms / rms_py
+            out_py = [x * scale for x in out_py]
+        return [max(-peak_cap, min(peak_cap, x)) for x in out_py]
 
 
 def resolve_candidate_filename(cand_name: str, bank_dir: Path | None = None) -> str:
@@ -774,13 +963,21 @@ def build_khmer_cast_bank(
     for arch, deliv in sorted(normalized_pairs):
         if deliv == "normal":
             continue
-        if arch.startswith("cand:"):
-            norm_wav, norm_text = cand_normals[arch]
-            bank[(arch, deliv)] = (norm_wav, norm_text)
+        has_master = (VOICE_BANK_DIR / f"cast_{arch}__normal.wav").is_file()
+        if arch.startswith("cand:") or (has_master and arch in arch_normals):
+            base_wav_str, base_txt = (
+                cand_normals[arch] if arch.startswith("cand:") else arch_normals[arch]
+            )
+            base_p = Path(base_wav_str)
+            clean_stem = base_p.stem[:-8] if base_p.stem.endswith("__normal") else base_p.stem
+            var_wav = cast_dir / f"{clean_stem}__{deliv}.wav"
+            if not (var_wav.is_file() and var_wav.stat().st_size > 0):
+                base_samples, base_sr = _read_wav_mono(base_p)
+                shaped = shape_reference_for_delivery(base_samples, base_sr, deliv)
+                _write_wav_mono(var_wav, shaped, base_sr)
+            bank[(arch, deliv)] = (str(var_wav), base_txt)
             continue
-        if (VOICE_BANK_DIR / f"cast_{arch}__normal.wav").is_file() and arch in arch_normals:
-            bank[(arch, deliv)] = arch_normals[arch]
-            continue
+
         style_desc, _ = CAST_SPECS[arch]
         deliv_desc, deliv_text = DELIVERY_STYLES[deliv]
         norm_wav = cast_dir / f"cast_{arch}__normal.wav"

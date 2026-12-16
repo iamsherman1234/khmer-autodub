@@ -1,0 +1,257 @@
+"""Unit tests for 9-delivery scene emotion, inline reaction blending, and WavLM voice fit."""
+
+import base64
+import json
+import math
+import random
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT_DIR / "src"))
+sys.path.insert(0, str(ROOT_DIR / "colab"))
+
+import diarizer
+import dub_worker
+import khmer_text
+import llm_cast_tagger
+from srt_utils import SubtitleCue
+
+
+def _synth_tone(f0_hz: float, sr: int = 8000, dur_sec: float = 1.0, amp: float = 0.2) -> list[float]:
+    n = int(sr * dur_sec)
+    two_pi = 2.0 * math.pi
+    return [
+        amp * (
+            0.70 * math.sin(two_pi * f0_hz * i / sr)
+            + 0.22 * math.sin(two_pi * 2.0 * f0_hz * i / sr)
+            + 0.08 * math.sin(two_pi * 3.0 * f0_hz * i / sr)
+        )
+        for i in range(n)
+    ]
+
+
+class TestStageTagsAndReactions(unittest.TestCase):
+    def test_stage_directions_stripped_without_marking_whisper_speech_nonverbal(self) -> None:
+        self.assertFalse(khmer_text.is_nonverbal_vocal_cue("[whispers]"))
+        self.assertFalse(khmer_text.is_nonverbal_vocal_cue("(ខ្សឹប) កុំប្រាប់អ្នកណា"))
+        self.assertEqual(
+            khmer_text.normalize_khmer_for_tts("[whispers] កុំប្រាប់អ្នកណា!"),
+            "កុំប្រាប់អ្នកណា!",
+        )
+        self.assertEqual(
+            khmer_text.normalize_khmer_for_tts("(angrily) ឈប់ភ្លាម (ខ្សឹប)"),
+            "ឈប់ភ្លាម",
+        )
+        self.assertTrue(khmer_text.is_nonverbal_vocal_cue("[laughs]"))
+
+    def test_extract_inline_reactions_and_delivery_hints(self) -> None:
+        rx_lead = khmer_text.extract_inline_reactions("[laughs] ពិតមែនហ្អែស?")
+        self.assertEqual(rx_lead["lead"], "laugh")
+        self.assertEqual(rx_lead["trail"], "")
+        self.assertEqual(rx_lead["emotion_hint"], "laugh")
+
+        rx_trail = khmer_text.extract_inline_reactions("មិនអីទេ... (sighs)")
+        self.assertEqual(rx_trail["lead"], "")
+        self.assertEqual(rx_trail["trail"], "sigh")
+
+        rx_src = khmer_text.extract_inline_reactions("កុំនិយាយឮ", source_hint="[en: [whispers] Don't speak loud]")
+        self.assertEqual(rx_src["emotion_hint"], "whisper")
+
+        self.assertIn("angry", llm_cast_tagger.VALID_DELIVERIES)
+        self.assertIn("whisper", llm_cast_tagger.VALID_DELIVERIES)
+        self.assertIn("laugh", llm_cast_tagger.VALID_DELIVERIES)
+        self.assertEqual(llm_cast_tagger.infer_text_delivery_hint("កុំនិយាយឮពេក"), "whisper")
+        self.assertEqual(llm_cast_tagger.infer_text_delivery_hint("[growls] ប្រយ័ត្ន!"), "angry")
+        self.assertEqual(llm_cast_tagger.infer_text_delivery_hint("ហាហា ពិតមែន!"), "laugh")
+
+
+class TestDiarizerShapingAndEmbeddings(unittest.TestCase):
+    def test_decode_f16_embedding_and_cosine_similarity(self) -> None:
+        raw_a = struct.pack("<4e", 0.5, 0.5, 0.5, 0.5)
+        raw_b = struct.pack("<4e", 0.5, 0.5, -0.5, -0.5)
+        b64_a = base64.b64encode(raw_a).decode("ascii")
+        b64_b = base64.b64encode(raw_b).decode("ascii")
+
+        vec_a = diarizer.decode_f16_embedding_b64(b64_a)
+        vec_b = diarizer.decode_f16_embedding_b64(b64_b)
+        self.assertAlmostEqual(diarizer.cosine_similarity(vec_a, vec_a), 1.0, places=3)
+        self.assertAlmostEqual(diarizer.cosine_similarity(vec_a, vec_b), 0.0, places=3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = Path(tmp)
+            cdir = bdir / "candidates"
+            cdir.mkdir()
+            (cdir / "embeddings.json").write_text(
+                json.dumps({"dtype": "float16_le_b64", "embeddings": {"male_adult__test.wav": b64_a}}),
+                encoding="utf-8",
+            )
+            loaded = diarizer.load_candidate_embeddings(bdir)
+            self.assertIn("male_adult__test.wav", loaded)
+            self.assertEqual(len(loaded["male_adult__test.wav"]), 4)
+
+    def test_shape_reference_for_delivery_differentiates_rms_and_preserves_f0(self) -> None:
+        tone = _synth_tone(130.0, sr=8000, dur_sec=0.8, amp=0.25)
+        wh = diarizer.shape_reference_for_delivery(tone, 8000, "whisper")
+        ang = diarizer.shape_reference_for_delivery(tone, 8000, "angry")
+        sh = diarizer.shape_reference_for_delivery(tone, 8000, "shout")
+
+        def _rms(vals) -> float:
+            xs = [float(x) for x in vals]
+            return math.sqrt(sum(x * x for x in xs) / max(1, len(xs)))
+
+        self.assertLess(_rms(wh), 0.06)
+        self.assertGreater(_rms(ang), _rms(wh) * 2.2)
+        self.assertGreater(_rms(sh), _rms(ang))
+        self.assertLess(abs((diarizer.estimate_voice_f0(wh, 8000) or 0.0) - 130.0), 10.0)
+        self.assertLess(abs((diarizer.estimate_voice_f0(ang, 8000) or 0.0) - 130.0), 10.0)
+
+    def test_build_cast_bank_creates_shaped_variants_for_candidates(self) -> None:
+        class _NoGenModel:
+            def generate(self, **_kw):
+                raise AssertionError("Should not invoke generative TTS for cand:* delivery shaping")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "bank"
+            (bdir / "candidates").mkdir(parents=True)
+            cast_dir = Path(tmp) / "cast"
+            diarizer._write_wav_mono(
+                bdir / "candidates" / "female_warm__c1.wav",
+                _synth_tone(240.0, sr=8000, dur_sec=0.8),
+                8000,
+            )
+            cand = "cand:female_warm__c1.wav"
+            with patch.object(diarizer, "VOICE_BANK_DIR", bdir):
+                bank = diarizer.build_khmer_cast_bank(
+                    model=_NoGenModel(),
+                    sr=8000,
+                    cast_requests={(cand, "normal"), (cand, "whisper"), (cand, "angry")},
+                    cast_dir=cast_dir,
+                    trim_fn=lambda wav, _sr: wav,
+                )
+            p_norm, _ = bank[(cand, "normal")]
+            p_wh, _ = bank[(cand, "whisper")]
+            p_ang, _ = bank[(cand, "angry")]
+            self.assertEqual(len({p_norm, p_wh, p_ang}), 3)
+            self.assertTrue(Path(p_wh).is_file())
+            self.assertTrue(Path(p_ang).is_file())
+
+
+class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
+    def test_real_candidate_embeddings_json_loads_all_66_vectors(self) -> None:
+        embs = diarizer.load_candidate_embeddings(ROOT_DIR / "colab" / "voice_bank")
+        self.assertEqual(len(embs), 66)
+        first_vec = next(iter(embs.values()))
+        self.assertEqual(len(first_vec), 512)
+        self.assertAlmostEqual(diarizer.cosine_similarity(first_vec, first_vec), 1.0, places=3)
+
+    def test_wavlm_timbre_tie_breaker_and_audio_emotion_detection(self) -> None:
+        rng = random.Random(42)
+
+        def _noise_whisper(sr: int = 8000, dur_sec: float = 0.8, amp: float = 0.04) -> list[float]:
+            return [amp * rng.uniform(-1.0, 1.0) for _ in range(int(sr * dur_sec))]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            norm1 = _synth_tone(130.0, sr=sr, dur_sec=0.8, amp=0.14)
+            norm2 = _synth_tone(128.0, sr=sr, dur_sec=0.8, amp=0.14)
+            whisp = _noise_whisper(sr=sr, dur_sec=0.8, amp=0.04)
+            angry = _synth_tone(152.0, sr=sr, dur_sec=0.8, amp=0.25)
+            shout = _synth_tone(175.0, sr=sr, dur_sec=0.8, amp=0.38)
+
+            samples = sil + norm1 + sil + norm2 + sil + whisp + sil + angry + sil + shout + sil
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, samples, sr)
+
+            cues = [
+                SubtitleCue(1, 100, 900, "សួស្តី"),
+                SubtitleCue(2, 1000, 1800, "ទៅផ្ទះវិញ"),
+                SubtitleCue(3, 1900, 2700, "កុំមាត់ឮ"),
+                SubtitleCue(4, 2800, 3600, "ឈប់ភ្លាម"),
+                SubtitleCue(5, 3700, 4500, "រត់ឡើង"),
+            ]
+            spks = ["Hero"] * 5
+            refined = dub_worker.refine_deliveries_from_original_audio(
+                cues, spks, ["normal"] * 5, voc_p
+            )
+            self.assertEqual(refined[0], "normal")
+            self.assertEqual(refined[2], "whisper")
+            self.assertIn(refined[3], {"angry", "shout"})
+            self.assertEqual(refined[4], "shout")
+
+            # Verify WavLM cosine similarity breaks F0/ZCR/age ties cleanly
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            for fn in ("male_adult__a.wav", "male_adult__b.wav"):
+                diarizer._write_wav_mono(cdir / fn, _synth_tone(132.0, sr=sr, dur_sec=0.8), sr)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_adult", "local_file": "male_adult__a.wav", "f0_hz": 132.0, "zcr_hz": 390.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "male_adult", "local_file": "male_adult__b.wav", "f0_hz": 132.0, "zcr_hz": 390.0, "age_group": "adult", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            emb_a = [1.0, 0.0, 0.0, 0.0]
+            emb_b = [0.0, 1.0, 0.0, 0.0]
+            (cdir / "embeddings.json").write_text(
+                json.dumps(
+                    {
+                        "dtype": "float16_le_b64",
+                        "embeddings": {
+                            "male_adult__a.wav": base64.b64encode(struct.pack("<4e", *emb_a)).decode("ascii"),
+                            "male_adult__b.wav": base64.b64encode(struct.pack("<4e", *emb_b)).decode("ascii"),
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch.object(dub_worker, "extract_speaker_wavlm_embeddings", return_value={"Hero": [0.05, 0.99, 0.0, 0.0]}):
+                _, spk_map = dub_worker.resolve_voices_from_original_audio(
+                    cues=cues,
+                    cue_speakers=spks,
+                    spk_to_arch={"Hero": "auto_match"},
+                    vocals_wav=voc_p,
+                    voice_bank_dir=root / "bank",
+                    work_dir=root / "w1",
+                )
+            self.assertEqual(spk_map["Hero"], "cand:male_adult__b.wav")
+
+            # Verify clone-actors builds emotion buckets and cue-specific hybrid refs
+            base_ref = root / "actor_Hero.wav"
+            diarizer._write_wav_mono(base_ref, _synth_tone(130.0, sr=sr, dur_sec=2.5, amp=0.15), sr)
+            emo_bank, cue_refs = dub_worker.build_actor_emotion_references(
+                cues=cues,
+                cue_speakers=spks,
+                cue_deliveries=refined,
+                spk_to_arch={"Hero": f"ref:{base_ref}"},
+                vocals_wav=voc_p,
+                work_dir=root / "w2",
+            )
+            self.assertIn(("Hero", "whisper"), emo_bank)
+            self.assertIn(("Hero", "shout"), emo_bank)
+            self.assertTrue(Path(emo_bank[("Hero", "whisper")]).is_file())
+
+            # Verify inline edge reaction extraction and delivery polish
+            react_arr, react_ms = dub_worker.extract_cue_edge_reaction(
+                voc_p, cues[0].start_ms, cues[0].end_ms, is_trailing=False, target_sr=sr
+            )
+            self.assertIsNotNone(react_arr)
+            self.assertGreaterEqual(react_ms, 180)
+            wh_pol = dub_worker.apply_scene_delivery_polish(_synth_tone(130.0, sr=sr, dur_sec=0.3, amp=0.2), sr, "whisper")
+            ang_pol = dub_worker.apply_scene_delivery_polish(_synth_tone(130.0, sr=sr, dur_sec=0.3, amp=0.2), sr, "angry")
+            self.assertLess(max(abs(float(x)) for x in wh_pol), max(abs(float(x)) for x in ang_pol))
+
+
+if __name__ == "__main__":
+    unittest.main()

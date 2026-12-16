@@ -156,7 +156,9 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
                     trim_fn=lambda wav, _sr: wav,
                 )
             self.assertEqual(len(model.calls), 0)
-            self.assertEqual(bank[(cand_arch, "normal")][0], bank[(cand_arch, "urgent")][0])
+            self.assertNotEqual(bank[(cand_arch, "normal")][0], bank[(cand_arch, "urgent")][0])
+            self.assertEqual(bank[(cand_arch, "normal")][1], bank[(cand_arch, "urgent")][1])
+            self.assertTrue(str(bank[(cand_arch, "urgent")][0]).endswith("__urgent.wav"))
             self.assertFalse(is_cue_f0_out_of_gender(cand_arch, 215.0))
 
         sys.path.insert(0, str(ROOT_DIR / "src"))
@@ -355,8 +357,13 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
                     trim_fn=lambda wav, _sr: wav,
                 )
             self.assertEqual(len(model.calls), 0)
-            self.assertEqual(bank[("male_adult", "normal")], bank[("male_adult", "urgent")])
-            self.assertEqual(bank[("male_adult", "normal")][1], "ប្រយោគពិត")
+            norm_path, norm_txt = bank[("male_adult", "normal")]
+            urg_path, urg_txt = bank[("male_adult", "urgent")]
+            self.assertNotEqual(norm_path, urg_path)
+            self.assertEqual(norm_txt, "ប្រយោគពិត")
+            self.assertEqual(urg_txt, "ប្រយោគពិត")
+            urg_data, urg_sr = _read_wav_mono(Path(urg_path))
+            self.assertLess(estimate_voice_f0(urg_data, urg_sr) or 999.0, 150.0)
 
     def test_resolve_voices_from_original_audio_auto_match_and_clone_actors(self) -> None:
         from srt_utils import SubtitleCue

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from env_utils import read_env_value
+from khmer_text import extract_inline_reactions
 from srt_utils import (
     SubtitleCue,
     merge_speaker_cues,
@@ -64,7 +65,41 @@ VALID_ARCHETYPES = (
     "female_mature",
     "female_child",
 )
-VALID_DELIVERIES = ("normal", "urgent", "soft")
+VALID_DELIVERIES = (
+    "normal",
+    "angry",
+    "shout",
+    "whisper",
+    "laugh",
+    "sad",
+    "scared",
+    "urgent",
+    "soft",
+)
+
+
+def infer_text_delivery_hint(khmer_text: str, source_hint: str = "") -> str:
+    """Infer scene acting delivery from stage brackets or clear whisper/rumor lexical cues."""
+    rx = extract_inline_reactions(khmer_text, source_hint=source_hint)
+    if rx["emotion_hint"]:
+        return rx["emotion_hint"]
+
+    combined = f"{khmer_text or ''} {source_hint or ''}".lower()
+    if any(
+        tok in combined
+        for tok in (
+            "កុំនិយាយឮ",
+            "និយាយតិច",
+            "ខ្សឹប",
+            "don't tell anyone",
+            "keep your voice down",
+            "whisper",
+            "psst",
+            "between us",
+        )
+    ):
+        return "whisper"
+    return ""
 
 _MALE_SPEAKER_TOKENS = {
     "mr", "sir", "king", "prince", "father", "dad", "papa", "brother", "uncle",
@@ -190,7 +225,7 @@ _SYSTEM_PROMPT = (
     "identify who is speaking each line accurately from conversational context, names, English pronouns/SDH tags, and reply flow. "
     "Return ONLY valid JSON: an array of objects with keys "
     '{"id": <int>, "speaker": "<short consistent character name/role>", '
-    '"voice": "<archetype>", "delivery": "normal|urgent|soft"}.\n'
+    '"voice": "<archetype>", "delivery": "normal|angry|shout|whisper|laugh|sad|scared|urgent|soft"}.\n'
     f"Allowed voice archetypes: {', '.join(VALID_ARCHETYPES)}.\n"
     "Rules:\n"
     "- Use the EXACT canonical `Character_Name` key from Verified movie cast whenever a listed character speaks (e.g., Jin_Cheng, Saul_Durand, Ye_Wenjie) — NEVER substitute generic buckets like Scientist, Assistant, Man, or Woman for named cast.\n"
@@ -199,8 +234,16 @@ _SYSTEM_PROMPT = (
     "- Differentiate multiple same-gender characters with distinct archetypes "
     "(e.g., male_commander vs male_gruff vs male_brisk vs male_adult vs male_elder vs male_boy; "
     "female_warrior vs female_warm vs female_soft vs female_young vs female_mature vs female_child).\n"
-    "- Use delivery='urgent' for shouting, combat orders, alarms, panic, or danger; "
-    "'soft' for whispers, grief, or quiet intimacy; 'normal' otherwise.\n"
+    "- Match scene acting accurately with `delivery`: "
+    "`whisper` for whispers, rumors, secrets, or hiding; "
+    "`angry` for heated arguments, rage, threats, or snapping; "
+    "`shout` for yelling across distance or screaming; "
+    "`laugh` for joking, chuckling, or speaking while amused/laughing; "
+    "`sad` for crying, grief, or heartbreak; "
+    "`scared` for terror, trembling fear, or panic; "
+    "`urgent` for commands, alarms, or rushing danger; "
+    "`soft` for gentle affection or quiet reassurance; "
+    "`normal` for ordinary conversational speech.\n"
     "- Output every cue id from the batch in order, with no markdown fences or extra text."
 )
 
@@ -545,11 +588,13 @@ def tag_cues_with_llm(
                 lines.append(f"  [ctx {idx_ctx}] ({spk_ctx}/{arch_ctx}/{deliv_ctx}) {txt_ctx}")
 
         lines.append("Cues to tag (output JSON for these ids):")
+        batch_src_tags: list[str] = []
         for i in range(lo, hi):
             c = split_cues[i]
             turn_tag = " [dual-turn reply]" if i in dual_reply_indices else ""
             ac_tag = _match_acoustic_hint(c, acoustic_diarize)
             src_tag = _match_source_hint(c, source_cue_map)
+            batch_src_tags.append(src_tag)
             lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s]{turn_tag}{ac_tag}{src_tag} {c.text}")
 
         try:
@@ -600,6 +645,10 @@ def tag_cues_with_llm(
                 deliv = str(item.get("delivery") or "normal").strip().lower()
                 if deliv not in VALID_DELIVERIES:
                     deliv = "normal"
+                if deliv == "normal":
+                    src_hint_i = batch_src_tags[i - lo] if (i - lo) < len(batch_src_tags) else ""
+                    if hint := infer_text_delivery_hint(split_cues[i].text, src_hint_i):
+                        deliv = hint
                 cue_speakers[i] = spk
                 cue_deliveries[i] = deliv
                 speaker_to_arch.setdefault(spk, arch)

@@ -21,19 +21,24 @@ if str(WORK_DIR) not in sys.path:
     sys.path.insert(0, str(WORK_DIR))
 
 from dataclasses import asdict
+import importlib.util
 import json
+import tempfile
 from diarizer import (
     CAST_SPECS,
     VOICE_BANK_DIR,
     _read_wav_mono,
     _write_wav_mono,
     build_khmer_cast_bank,
+    cosine_similarity,
     estimate_voice_f0,
     estimate_voice_zcr_hz,
     is_cue_f0_out_of_gender,
+    load_candidate_embeddings,
     select_better_take,
+    shape_reference_for_delivery,
 )
-from khmer_text import is_passthrough_vocal_cue, normalize_khmer_for_tts
+from khmer_text import extract_inline_reactions, is_passthrough_vocal_cue, normalize_khmer_for_tts
 from media_utils import probe_video_codec, run_cmd, select_audio_map
 from srt_utils import (
     SubtitleCue,
@@ -392,6 +397,114 @@ def _collect_speaker_slices(
     return slices_by_spk
 
 
+def extract_wavlm_embeddings_for_dir(embed_dir: Path, device: str = "cuda") -> dict[str, list[float]]:
+    """Compute averaged L2-normalized 512-dim WavLM x-vectors from manifest WAVs inside a subprocess."""
+    manifest_p = embed_dir / "manifest.json"
+    if not manifest_p.is_file():
+        return {}
+    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+    if not manifest:
+        return {}
+
+    import librosa
+    import numpy as np
+    import soundfile as sf
+    import torch
+    from transformers import AutoFeatureExtractor, AutoModelForAudioXVector
+
+    dev = "cuda" if (device == "cuda" and torch.cuda.is_available()) else "cpu"
+    sv_id = "microsoft/wavlm-base-plus-sv"
+    extractor = AutoFeatureExtractor.from_pretrained(sv_id)
+    sv_model = AutoModelForAudioXVector.from_pretrained(sv_id).to(dev).eval()
+
+    out: dict[str, list[float]] = {}
+    for spk, paths in manifest.items():
+        vecs: list[np.ndarray] = []
+        for wp in paths:
+            p = Path(wp)
+            if not p.is_file():
+                continue
+            wav, sr = sf.read(p, dtype="float32")
+            if getattr(wav, "ndim", 1) > 1:
+                wav = wav.mean(axis=1)
+            if sr != 16000 and wav.size > 1:
+                wav = librosa.resample(wav, orig_sr=sr, target_sr=16000)
+            wav = wav[: 16000 * 12]
+            if wav.size < 3200:
+                continue
+            inp = extractor(wav, sampling_rate=16000, return_tensors="pt", padding=True)
+            inp = {k: v.to(dev) for k, v in inp.items()}
+            with torch.no_grad():
+                emb = sv_model(**inp).embeddings[0].detach().cpu().numpy().astype(np.float32)
+            norm = float(np.linalg.norm(emb))
+            if norm > 1e-8:
+                vecs.append(emb / norm)
+        if vecs:
+            mean_v = np.mean(vecs, axis=0).astype(np.float32)
+            m_norm = float(np.linalg.norm(mean_v))
+            if m_norm > 1e-8:
+                mean_v = mean_v / m_norm
+            out[spk] = [round(float(x), 5) for x in mean_v.tolist()]
+    return out
+
+
+def extract_speaker_wavlm_embeddings(
+    slices_by_spk: dict[str, list[dict]],
+    speakers: list[str],
+    device: str = "cuda",
+) -> dict[str, list[float]]:
+    """Run WavLM embedding extraction in an isolated subprocess to reclaim 100% RAM before VoxCPM2 loads."""
+    if not speakers or not slices_by_spk:
+        return {}
+    if importlib.util.find_spec("torch") is None or importlib.util.find_spec("transformers") is None:
+        return {}
+
+    manifest: dict[str, list[str]] = {}
+    with tempfile.TemporaryDirectory(prefix="wavlm_spk_") as td_str:
+        td = Path(td_str)
+        for spk_idx, spk in enumerate(speakers):
+            clean = [s for s in slices_by_spk.get(spk, []) if s.get("snr_db", 0.0) >= 2.5 and s.get("dur_s", 0.0) >= 0.45]
+            if not clean:
+                clean = [s for s in slices_by_spk.get(spk, []) if s.get("dur_s", 0.0) >= 0.45]
+            if not clean:
+                continue
+            ranked = sorted(clean, key=lambda s: (round(s["snr_db"], 1), s["dur_s"]), reverse=True)[:3]
+            saved_paths: list[str] = []
+            for j, sl in enumerate(ranked):
+                wp = td / f"spk_{spk_idx:03d}_{j}.wav"
+                _write_wav_mono(wp, sl["clip"], int(sl["sr"]))
+                saved_paths.append(str(wp))
+            if saved_paths:
+                manifest[spk] = saved_paths
+
+        if not manifest:
+            return {}
+        (td / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        try:
+            out = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve()),
+                    "--extract-wavlm-dir",
+                    str(td),
+                    "--wavlm-device",
+                    device,
+                ],
+                text=True,
+                stderr=subprocess.STDOUT,
+                timeout=240.0,
+            )
+            for line in reversed(out.splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict):
+                        return parsed
+        except Exception as exc:
+            log(f"[cast-match] Skipping WavLM timbre lookup ({exc}); using F0+ZCR+age")
+    return {}
+
+
 def resolve_voices_from_original_audio(
     cues: list[SubtitleCue],
     cue_speakers: list[str],
@@ -551,6 +664,9 @@ def resolve_voices_from_original_audio(
         cue_counts[s] = cue_counts.get(s, 0) + 1
     match_queue.sort(key=lambda s: (-cue_counts.get(s, 0), s))
 
+    cand_embs = load_candidate_embeddings(bdir)
+    actor_embs = extract_speaker_wavlm_embeddings(slices_by_spk, match_queue) if cand_embs else {}
+
     age_order = {"child": 0, "young": 1, "adult": 2, "elder": 3}
     valid_archs = set(CAST_SPECS.keys())
 
@@ -643,10 +759,14 @@ def resolve_voices_from_original_audio(
             age_cost = 0.0 if age_diff == 0 else (24.0 if age_diff == 1 else 85.0)
             if (c_age == "child") != (target_age == "child"):
                 age_cost += 35.0
+            a_emb = actor_embs.get(spk)
+            c_emb = cand_embs.get(fn)
+            sim = cosine_similarity(a_emb, c_emb) if (a_emb and c_emb) else None
+            timbre_cost = 55.0 * (1.0 - sim) if sim is not None else 0.0
             style_bonus = -14.0 if c_arch == hint_arch else 0.0
             profile_bonus = -5.0 if c.get("source_kind") == voice_profile else 0.0
             reuse_penalty = 65.0 if fn in used_candidates else 0.0
-            total_cost = f0_cost + zcr_cost + age_cost + style_bonus + profile_bonus + reuse_penalty
+            total_cost = f0_cost + zcr_cost + age_cost + timbre_cost + style_bonus + profile_bonus + reuse_penalty
             key = (round(total_cost, 3), fn)
             if best_score is None or key < best_score:
                 best_score = key
@@ -658,12 +778,518 @@ def resolve_voices_from_original_audio(
         new_map[spk] = f"cand:{chosen_fn}"
         chosen_f0 = float(best_cand.get("f0_hz") or 0.0)
         f0_txt = f"{actor_f0:.0f}Hz" if actor_f0 is not None else "n/a"
+        a_emb = actor_embs.get(spk)
+        c_emb = cand_embs.get(chosen_fn)
+        sim_txt = f", sim={cosine_similarity(a_emb, c_emb):.2f}" if (a_emb and c_emb) else ""
         log(
-            f"[cast-match] Matched '{spk}' (gender={gender}, age={tmdb_age or target_age}, F0={f0_txt}) "
+            f"[cast-match] Matched '{spk}' (gender={gender}, age={tmdb_age or target_age}, F0={f0_txt}{sim_txt}) "
             f"-> cand:{chosen_fn} ({best_cand.get('archetype')}, {chosen_f0:.0f}Hz)"
         )
 
     return new_speakers, new_map
+
+
+def _compute_clip_emotion_features(clip: Any, sr: int, bg_clip: Any | None = None) -> dict[str, float | None]:
+    """Compute acoustic emotion features (RMS dB, SNR, F0, ZCR, voiced_ratio, env_cv, f0_spread) with stdlib fallback."""
+    try:
+        import numpy as np
+
+        arr = np.asarray(clip, dtype=np.float32).squeeze()
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        n = int(arr.size)
+        if n == 0 or sr <= 0:
+            return {}
+        rms = float(np.sqrt(np.mean(arr * arr)))
+        rms_db = 20.0 * math.log10(rms + 1e-8)
+        if bg_clip is not None and getattr(bg_clip, "size", 0):
+            bg_np = np.asarray(bg_clip, dtype=np.float32)
+            if bg_np.ndim > 1:
+                bg_np = bg_np.mean(axis=1)
+            bg_rms = float(np.sqrt(np.mean(bg_np * bg_np)))
+            snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
+        else:
+            snr_db = 12.0
+
+        ds = max(1, sr // 12000)
+        sub = arr[::ds]
+        eff_sr = max(1, sr // ds)
+        frame_len = max(128, int(eff_sr * 0.04))
+        min_lag = max(2, int(eff_sr / 380.0))
+        max_lag = min(frame_len - 2, int(eff_sr / 65.0))
+        frame_rms_list: list[float] = []
+        active_frames = 0
+        voiced_frames = 0
+        frame_f0s: list[float] = []
+
+        for s in range(0, int(sub.size) - frame_len + 1, frame_len):
+            fr = sub[s : s + frame_len]
+            fr_rms = float(np.sqrt(np.mean(fr * fr)))
+            frame_rms_list.append(fr_rms)
+            if fr_rms < 0.008:
+                continue
+            active_frames += 1
+            fr_c = fr - float(np.mean(fr))
+            e0 = float(np.dot(fr_c, fr_c))
+            if e0 <= 1e-9 or max_lag <= min_lag:
+                continue
+            ac = np.correlate(fr_c, fr_c, mode="full")[frame_len - 1 :]
+            best_lag = -1
+            best_r = 0.0
+            for lag in range(min_lag, min(max_lag + 1, len(ac))):
+                r = float(ac[lag]) / e0
+                if r > best_r:
+                    best_r = r
+                    best_lag = lag
+            if best_r >= 0.38 and best_lag > 0:
+                voiced_frames += 1
+                frame_f0s.append(float(eff_sr) / float(best_lag))
+    except ImportError:
+        vals = [float(x) for x in clip]
+        n = len(vals)
+        if n == 0 or sr <= 0:
+            return {}
+        rms = math.sqrt(sum(x * x for x in vals) / n)
+        rms_db = 20.0 * math.log10(rms + 1e-8)
+        if bg_clip:
+            bg_vals = [float(x) for x in bg_clip]
+            bg_rms = math.sqrt(sum(x * x for x in bg_vals) / len(bg_vals))
+            snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
+        else:
+            snr_db = 12.0
+
+        ds = max(1, sr // 12000)
+        sub_py = vals[::ds]
+        eff_sr = max(1, sr // ds)
+        frame_len = max(128, int(eff_sr * 0.04))
+        min_lag = max(2, int(eff_sr / 380.0))
+        max_lag = min(frame_len - 2, int(eff_sr / 65.0))
+        frame_rms_list = []
+        active_frames = 0
+        voiced_frames = 0
+        frame_f0s = []
+
+        for s in range(0, len(sub_py) - frame_len + 1, frame_len):
+            fr = sub_py[s : s + frame_len]
+            fr_rms = math.sqrt(sum(x * x for x in fr) / frame_len)
+            frame_rms_list.append(fr_rms)
+            if fr_rms < 0.008:
+                continue
+            active_frames += 1
+            mean_v = sum(fr) / frame_len
+            fr_c = [x - mean_v for x in fr]
+            e0 = sum(x * x for x in fr_c)
+            if e0 <= 1e-9 or max_lag <= min_lag:
+                continue
+            best_lag = -1
+            best_r = 0.0
+            for lag in range(min_lag, max_lag + 1):
+                r = sum(fr_c[k] * fr_c[k + lag] for k in range(frame_len - lag)) / e0
+                if r > best_r:
+                    best_r = r
+                    best_lag = lag
+            if best_r >= 0.38 and best_lag > 0:
+                voiced_frames += 1
+                frame_f0s.append(float(eff_sr) / float(best_lag))
+
+    voiced_ratio = float(voiced_frames) / float(max(1, active_frames)) if active_frames else 0.0
+    env_cv = 0.0
+    if len(frame_rms_list) >= 3:
+        m_env = statistics.mean(frame_rms_list)
+        if m_env > 1e-6:
+            env_cv = statistics.pstdev(frame_rms_list) / m_env
+    f0 = estimate_voice_f0(clip, sr)
+    zcr = estimate_voice_zcr_hz(clip, sr)
+    f0_spread_ratio = 0.0
+    if len(frame_f0s) >= 4:
+        sorted_f = sorted(frame_f0s)
+        q25 = sorted_f[len(sorted_f) // 4]
+        q75 = sorted_f[(3 * len(sorted_f)) // 4]
+        med_ff = statistics.median(sorted_f)
+        if med_ff > 1.0:
+            f0_spread_ratio = (q75 - q25) / med_ff
+
+    return {
+        "rms_db": rms_db,
+        "snr_db": snr_db,
+        "f0": f0,
+        "zcr": zcr,
+        "voiced_ratio": voiced_ratio,
+        "env_cv": env_cv,
+        "f0_spread_ratio": f0_spread_ratio,
+    }
+
+
+def _read_mono_span(wav_path: Path, start_ms: int, end_ms: int) -> tuple[Any, int]:
+    """Read a mono slice from WAV path using soundfile or stdlib wave fallback."""
+    try:
+        import soundfile as sf
+
+        with sf.SoundFile(wav_path) as fh:
+            sr = fh.samplerate
+            total = len(fh)
+            s_idx = max(0, int(sr * (start_ms / 1000.0)))
+            e_idx = min(total, int(sr * (end_ms / 1000.0)))
+            frames = max(0, e_idx - s_idx)
+            if frames <= 0:
+                return [], sr
+            fh.seek(s_idx)
+            clip = fh.read(frames, dtype="float32")
+            if getattr(clip, "ndim", 1) > 1:
+                clip = clip.mean(axis=1)
+            return clip, int(sr)
+    except ImportError:
+        import array
+        import wave
+
+        with wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            total = wf.getnframes()
+            s_idx = max(0, int(sr * (start_ms / 1000.0)))
+            e_idx = min(total, int(sr * (end_ms / 1000.0)))
+            frames = max(0, e_idx - s_idx)
+            if frames <= 0:
+                return [], sr
+            wf.setpos(s_idx)
+            pcm = array.array("h", wf.readframes(frames))
+        vals = [x / 32768.0 for x in pcm]
+        if ch > 1:
+            vals = [sum(vals[k : k + ch]) / ch for k in range(0, len(vals), ch)]
+        return vals, int(sr)
+
+
+def refine_deliveries_from_original_audio(
+    cues: list[SubtitleCue],
+    cue_speakers: list[str],
+    cue_deliveries: list[str],
+    vocals_wav: Path | None,
+    no_vocals_wav: Path | None = None,
+) -> list[str]:
+    """Detect whisper/rumor, angry, shout, laugh, and soft cues from original vocals.wav acoustics."""
+    refined = list(cue_deliveries or ["normal"] * len(cues))
+    if len(refined) < len(cues):
+        refined.extend(["normal"] * (len(cues) - len(refined)))
+    if vocals_wav is None or not Path(vocals_wav).is_file() or not cues:
+        return refined
+
+    v_path = Path(vocals_wav)
+    nv_path = Path(no_vocals_wav) if (no_vocals_wav is not None and Path(no_vocals_wav).is_file()) else None
+
+    feats_by_idx: dict[int, dict[str, float | None]] = {}
+    spk_clean_feats: dict[str, list[dict[str, float | None]]] = {}
+    all_clean_feats: list[dict[str, float | None]] = []
+
+    for i, cue in enumerate(cues):
+        if is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 350:
+            continue
+        clip, sr = _read_mono_span(v_path, cue.start_ms, min(cue.end_ms, cue.start_ms + 6500))
+        if len(clip) < int(sr * 0.32):
+            continue
+        bg_clip = None
+        if nv_path is not None:
+            bg_clip, _ = _read_mono_span(nv_path, cue.start_ms, min(cue.end_ms, cue.start_ms + 6500))
+        ft = _compute_clip_emotion_features(clip, sr, bg_clip=bg_clip)
+        if not ft:
+            continue
+        feats_by_idx[i] = ft
+        if float(ft.get("snr_db") or 0.0) >= 2.0:
+            spk = cue_speakers[i] if i < len(cue_speakers) else "SPK_Default"
+            spk_clean_feats.setdefault(spk, []).append(ft)
+            all_clean_feats.append(ft)
+
+    if not all_clean_feats:
+        return refined
+
+    def _med_stats(rows: list[dict[str, float | None]]) -> tuple[float, float | None, float | None]:
+        dbs = [float(r["rms_db"]) for r in rows if r.get("rms_db") is not None]
+        f0s = [float(r["f0"]) for r in rows if r.get("f0") is not None]
+        zcrs = [float(r["zcr"]) for r in rows if r.get("zcr") is not None]
+        return (
+            statistics.median(dbs) if dbs else -24.0,
+            statistics.median(f0s) if f0s else None,
+            statistics.median(zcrs) if zcrs else None,
+        )
+
+    global_base = _med_stats(all_clean_feats)
+    spk_baselines: dict[str, tuple[float, float | None, float | None]] = {}
+    for spk, rows in spk_clean_feats.items():
+        spk_baselines[spk] = _med_stats(rows) if len(rows) >= 2 else global_base
+
+    changed: dict[str, int] = {}
+    for i, ft in feats_by_idx.items():
+        if refined[i] != "normal":
+            continue
+        if float(ft.get("snr_db") or 0.0) < 1.5:
+            continue
+        spk = cue_speakers[i] if i < len(cue_speakers) else "SPK_Default"
+        base_db, base_f0, base_zcr = spk_baselines.get(spk, global_base)
+        rms_db = float(ft.get("rms_db") or base_db)
+        delta_db = rms_db - base_db
+        f0 = ft.get("f0")
+        zcr = ft.get("zcr")
+        voiced_ratio = float(ft.get("voiced_ratio") or 0.0)
+        env_cv = float(ft.get("env_cv") or 0.0)
+        f0_spread = float(ft.get("f0_spread_ratio") or 0.0)
+        f0_ratio = (float(f0) / base_f0) if (f0 is not None and base_f0 and base_f0 > 0) else 1.0
+        zcr_ratio = (float(zcr) / base_zcr) if (zcr is not None and base_zcr and base_zcr > 0) else 1.0
+
+        new_deliv = "normal"
+        if delta_db <= -5.5 and (voiced_ratio <= 0.42 or zcr_ratio >= 1.28):
+            new_deliv = "whisper"
+        elif delta_db >= 6.5 and (f0_ratio >= 1.16 or zcr_ratio >= 1.15):
+            new_deliv = "shout"
+        elif (delta_db >= 4.5 and f0_ratio >= 1.04) or (
+            delta_db >= 3.5 and (f0_ratio >= 1.06 or zcr_ratio >= 1.12)
+        ):
+            new_deliv = "angry"
+        elif env_cv >= 0.85 and delta_db >= -2.0 and f0_spread >= 0.20:
+            new_deliv = "laugh"
+        elif delta_db <= -4.5:
+            new_deliv = "soft"
+
+        if new_deliv != "normal":
+            refined[i] = new_deliv
+            changed[new_deliv] = changed.get(new_deliv, 0) + 1
+
+    if changed:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(changed.items()))
+        log(f"[emotion] Audio emotion detector refined {sum(changed.values())} cue(s): {summary}")
+    return refined
+
+
+def build_actor_emotion_references(
+    *,
+    cues: list[SubtitleCue],
+    cue_speakers: list[str],
+    cue_deliveries: list[str],
+    spk_to_arch: dict[str, str],
+    vocals_wav: Path | None,
+    no_vocals_wav: Path | None = None,
+    work_dir: Path,
+    max_cue_refs: int = 40,
+) -> tuple[dict[tuple[str, str], str], dict[int, str]]:
+    """Build per-(actor, delivery) and clean per-cue emotional reference WAVs for clone-actors."""
+    ref_speakers = {spk: arch[4:] for spk, arch in spk_to_arch.items() if str(arch).startswith("ref:")}
+    if not ref_speakers:
+        return {}, {}
+
+    emo_dir = work_dir / "actor_emotion_refs"
+    emo_dir.mkdir(parents=True, exist_ok=True)
+    actor_emo_bank: dict[tuple[str, str], str] = {}
+    cue_emo_refs: dict[int, str] = {}
+
+    v_path = Path(vocals_wav) if (vocals_wav is not None and Path(vocals_wav).is_file()) else None
+    nv_path = Path(no_vocals_wav) if (no_vocals_wav is not None and Path(no_vocals_wav).is_file()) else None
+
+    needed_pairs: set[tuple[str, str]] = set()
+    slices_by_spk_deliv: dict[tuple[str, str], list[tuple[float, float, Any, int, SubtitleCue]]] = {}
+    solo_cue_cands: list[tuple[float, int, str, str, Any, int]] = []
+
+    for i, cue in enumerate(cues):
+        if i >= len(cue_speakers):
+            continue
+        spk = cue_speakers[i]
+        if spk not in ref_speakers:
+            continue
+        deliv = cue_deliveries[i] if i < len(cue_deliveries) else "normal"
+        if deliv == "normal":
+            continue
+        needed_pairs.add((spk, deliv))
+        if v_path is None or is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 600:
+            continue
+        clip, c_sr = _read_mono_span(v_path, cue.start_ms, min(cue.end_ms, cue.start_ms + 4500))
+        if len(clip) < int(c_sr * 0.55):
+            continue
+        bg_clip = None
+        if nv_path is not None:
+            bg_clip, _ = _read_mono_span(nv_path, cue.start_ms, min(cue.end_ms, cue.start_ms + 4500))
+        ft = _compute_clip_emotion_features(clip, c_sr, bg_clip=bg_clip)
+        snr_db = float(ft.get("snr_db") or 0.0) if ft else 0.0
+        dur_s = len(clip) / float(max(1, c_sr))
+        if snr_db >= 3.0:
+            slices_by_spk_deliv.setdefault((spk, deliv), []).append((snr_db, dur_s, clip, c_sr, cue))
+        if cue.duration_ms >= 1200 and snr_db >= 4.5:
+            solo_cue_cands.append((snr_db, cue.index, spk, deliv, clip, c_sr))
+
+    def _resample_to(samples: Any, src_sr: int, dst_sr: int) -> list[float]:
+        vals = [float(x) for x in samples]
+        if src_sr == dst_sr or len(vals) <= 1:
+            return vals
+        n_out = max(1, int(round(len(vals) * float(dst_sr) / float(src_sr))))
+        if n_out <= 1:
+            return vals[:1]
+        ratio = float(len(vals) - 1) / float(n_out - 1)
+        return [vals[min(len(vals) - 1, int(round(k * ratio)))] for k in range(n_out)]
+
+    base_cache: dict[str, tuple[list[float], int]] = {}
+    for spk, base_wav_str in ref_speakers.items():
+        s_samples, s_sr = _read_wav_mono(Path(base_wav_str))
+        base_cache[spk] = (s_samples, s_sr)
+
+    for spk, deliv in sorted(needed_pairs):
+        base_samples, base_sr = base_cache[spk]
+        prefix = base_samples[: min(len(base_samples), int(round(2.2 * base_sr)))]
+        gap = [0.0] * int(round(0.12 * base_sr))
+        parts: list[float] = list(prefix)
+        matched = sorted(slices_by_spk_deliv.get((spk, deliv), []), key=lambda x: (x[0], x[1]), reverse=True)[:2]
+        if matched:
+            for _snr, _dur, sl_clip, sl_sr, _cue in matched:
+                parts.extend(gap)
+                parts.extend(_resample_to(sl_clip, sl_sr, base_sr)[: int(round(3.5 * base_sr))])
+        else:
+            parts = list(base_samples)
+        shaped = shape_reference_for_delivery(parts, base_sr, deliv)
+        safe_spk = re.sub(r"[^A-Za-z0-9_]+", "_", spk).strip("_") or "actor"
+        out_p = emo_dir / f"actor_{safe_spk}__{deliv}.wav"
+        _write_wav_mono(out_p, shaped, base_sr)
+        actor_emo_bank[(spk, deliv)] = str(out_p)
+
+    for _snr, cue_idx, spk, deliv, sl_clip, sl_sr in sorted(solo_cue_cands, key=lambda x: x[0], reverse=True)[:max_cue_refs]:
+        base_samples, base_sr = base_cache[spk]
+        prefix = base_samples[: min(len(base_samples), int(round(2.0 * base_sr)))]
+        gap = [0.0] * int(round(0.12 * base_sr))
+        hybrid = list(prefix) + gap + _resample_to(sl_clip, sl_sr, base_sr)[: int(round(4.0 * base_sr))]
+        shaped = shape_reference_for_delivery(hybrid, base_sr, deliv)
+        safe_spk = re.sub(r"[^A-Za-z0-9_]+", "_", spk).strip("_") or "actor"
+        cue_p = emo_dir / f"actor_{safe_spk}__cue_{cue_idx:04d}.wav"
+        _write_wav_mono(cue_p, shaped, base_sr)
+        cue_emo_refs[cue_idx] = str(cue_p)
+
+    if actor_emo_bank or cue_emo_refs:
+        log(
+            f"[clone-actor] Prepared {len(actor_emo_bank)} emotion bucket ref(s) "
+            f"and {len(cue_emo_refs)} cue-specific hybrid ref(s)"
+        )
+    return actor_emo_bank, cue_emo_refs
+
+
+def _delivery_gen_params(delivery: str, base_cfg: float) -> tuple[float, float]:
+    """Return (cfg_value, max_tempo) tuned for scene delivery emotion."""
+    deliv = (delivery or "normal").strip().lower()
+    if deliv == "whisper":
+        return max(1.5, float(base_cfg) - 0.15), 1.38
+    if deliv in {"soft", "sad", "scared"}:
+        return float(base_cfg), 1.40
+    if deliv == "angry":
+        return min(2.8, float(base_cfg) + 0.20), 1.52
+    if deliv in {"shout", "urgent"}:
+        return min(2.8, float(base_cfg) + 0.25), 1.56
+    return float(base_cfg), 1.52
+
+
+def apply_scene_delivery_polish(wav: Any, sr: int, delivery: str) -> Any:
+    """Apply subtle scene-matched acoustic dynamics after synthesis."""
+    deliv = (delivery or "normal").strip().lower()
+    try:
+        import numpy as np
+
+        arr = np.asarray(wav, dtype=np.float32).copy()
+        if arr.size == 0:
+            return arr
+        if deliv == "whisper":
+            if arr.size > 1:
+                hp = np.empty_like(arr)
+                hp[0] = arr[0]
+                hp[1:] = arr[1:] - 0.75 * arr[:-1]
+                arr = 0.22 * hp + 0.78 * arr
+            return np.clip(arr * 0.74, -0.65, 0.65).astype(np.float32)
+        if deliv in {"soft", "sad"}:
+            return (arr * 0.84).astype(np.float32)
+        if deliv == "angry":
+            return np.clip(arr * 1.16, -0.98, 0.98).astype(np.float32)
+        if deliv == "shout":
+            return np.clip(arr * 1.24, -0.98, 0.98).astype(np.float32)
+        if deliv == "urgent":
+            return np.clip(arr * 1.14, -0.98, 0.98).astype(np.float32)
+        if deliv == "laugh":
+            return np.clip(arr * 1.06, -0.98, 0.98).astype(np.float32)
+        if deliv == "scared":
+            return np.clip(arr * 1.08, -0.98, 0.98).astype(np.float32)
+        return arr
+    except ImportError:
+        vals = [float(x) for x in wav]
+        if not vals:
+            return []
+        if deliv == "whisper":
+            if len(vals) > 1:
+                vals = [vals[0]] + [0.22 * (vals[i] - 0.75 * vals[i - 1]) + 0.78 * vals[i] for i in range(1, len(vals))]
+            return [max(-0.65, min(0.65, x * 0.74)) for x in vals]
+        if deliv in {"soft", "sad"}:
+            return [x * 0.84 for x in vals]
+        if deliv == "angry":
+            return [max(-0.98, min(0.98, x * 1.16)) for x in vals]
+        if deliv == "shout":
+            return [max(-0.98, min(0.98, x * 1.24)) for x in vals]
+        if deliv == "urgent":
+            return [max(-0.98, min(0.98, x * 1.14)) for x in vals]
+        if deliv == "laugh":
+            return [max(-0.98, min(0.98, x * 1.06)) for x in vals]
+        if deliv == "scared":
+            return [max(-0.98, min(0.98, x * 1.08)) for x in vals]
+        return vals
+
+
+def extract_cue_edge_reaction(
+    vocals_wav: Path,
+    start_ms: int,
+    end_ms: int,
+    *,
+    is_trailing: bool,
+    target_sr: int,
+    max_ms: int = 520,
+    fade_ms: int = 45,
+) -> tuple[Any, int]:
+    """Extract clean leading/trailing actor laugh, sigh, gasp, or sob snippet from vocals_wav."""
+    dur_ms = max(0, int(end_ms) - int(start_ms))
+    if dur_ms < 700 or not Path(vocals_wav).is_file():
+        return None, 0
+    cap = min(max_ms, int(dur_ms * (0.28 if is_trailing else 0.30)))
+    if cap < 180:
+        return None, 0
+    s_ms = max(start_ms, end_ms - cap) if is_trailing else start_ms
+    e_ms = end_ms if is_trailing else min(end_ms, start_ms + cap)
+    clip, v_sr = _read_mono_span(Path(vocals_wav), s_ms, e_ms)
+    if not len(clip):
+        return None, 0
+
+    try:
+        import numpy as np
+
+        arr = np.asarray(clip, dtype=np.float32)
+        if v_sr != target_sr and arr.size > 1:
+            n_out = max(1, int(round(arr.size * float(target_sr) / float(v_sr))))
+            arr = np.interp(np.linspace(0.0, arr.size - 1, n_out), np.arange(arr.size), arr).astype(np.float32)
+        rms = float(np.sqrt(np.mean(arr * arr)))
+        if rms < 0.008:
+            return None, 0
+        if rms > 0.14 or rms < 0.04:
+            arr = np.clip(arr * (0.095 / max(rms, 1e-6)), -0.75, 0.75).astype(np.float32)
+        fade_n = min(int(target_sr * (fade_ms / 1000.0)), arr.size // 3)
+        if fade_n > 1:
+            fi = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fade_n, dtype=np.float32)))
+            arr[:fade_n] *= fi
+            arr[-fade_n:] *= fi[::-1]
+        return arr, int(round((arr.size / float(target_sr)) * 1000.0))
+    except ImportError:
+        vals = [float(x) for x in clip]
+        if v_sr != target_sr and len(vals) > 1:
+            n_out = max(1, int(round(len(vals) * float(target_sr) / float(v_sr))))
+            ratio = float(len(vals) - 1) / float(max(1, n_out - 1))
+            vals = [vals[min(len(vals) - 1, int(round(k * ratio)))] for k in range(n_out)]
+        rms_py = math.sqrt(sum(x * x for x in vals) / max(1, len(vals)))
+        if rms_py < 0.008:
+            return None, 0
+        if rms_py > 0.14 or rms_py < 0.04:
+            scale = 0.095 / max(rms_py, 1e-6)
+            vals = [max(-0.75, min(0.75, x * scale)) for x in vals]
+        fade_n = min(int(target_sr * (fade_ms / 1000.0)), len(vals) // 3)
+        if fade_n > 1:
+            for k in range(fade_n):
+                g = 0.5 * (1.0 - math.cos(math.pi * k / float(fade_n - 1)))
+                vals[k] *= g
+                vals[-1 - k] *= g
+        return vals, int(round((len(vals) / float(target_sr)) * 1000.0))
 
 
 def _default_demucs_chunk_sec() -> int:
@@ -1374,9 +2000,11 @@ def save_drive_cache(drive_tar: Path, local_cache: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Dub video using Khmer SRT + VoxCPM2")
-    parser.add_argument("--video", required=True, help="Input video file or URL")
-    parser.add_argument("--srt", required=True, help="Input Khmer SRT/VTT file")
-    parser.add_argument("--output", required=True, help="Output dubbed video/audio path")
+    parser.add_argument("--video", default="", help="Input video file or URL")
+    parser.add_argument("--srt", default="", help="Input Khmer SRT/VTT file")
+    parser.add_argument("--output", default="", help="Output dubbed video/audio path")
+    parser.add_argument("--extract-wavlm-dir", default="", help="Internal isolated WavLM speaker embedding extractor directory")
+    parser.add_argument("--wavlm-device", default="cuda", help="Device for --extract-wavlm-dir")
     parser.add_argument("--model", default="ravuthz/VoxCPM2-khmer")
     parser.add_argument("--style", default="Warm, clear movie dubbing voice, natural pace")
     parser.add_argument("--reference-wav", default=None)
@@ -1398,6 +2026,12 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true", help="Reuse cached cue WAVs in work-dir")
     parser.add_argument("--work-dir", default="/content/autodub_work")
     args = parser.parse_args()
+    if args.extract_wavlm_dir:
+        embs = extract_wavlm_embeddings_for_dir(Path(args.extract_wavlm_dir), device=args.wavlm_device)
+        print(json.dumps(embs), flush=True)
+        return
+    if not (args.video and args.srt and args.output):
+        parser.error("--video, --srt, and --output are required")
 
     drive_root = Path("/content/drive/MyDrive/autodub_cache")
     drive_mounted = Path("/content/drive/MyDrive").exists()
@@ -1545,6 +2179,14 @@ def main() -> None:
                 actor_clips_no_vocals=ac_no_voc,
                 actor_clips_meta=ac_meta,
             )
+        if vocals_wav is not None:
+            cue_deliveries = refine_deliveries_from_original_audio(
+                cues=cues,
+                cue_speakers=cue_speakers,
+                cue_deliveries=cue_deliveries,
+                vocals_wav=vocals_wav,
+                no_vocals_wav=no_vocals_wav if need_demucs else None,
+            )
         windows = compute_cue_windows(cues, speakers=cue_speakers)
         log(f"[cast] Loaded LLM cast plan ({len(spk_to_arch)} speakers): {spk_to_arch}")
     elif args.cast_diarize and vocals_wav is not None:
@@ -1627,6 +2269,21 @@ def main() -> None:
                 model, sr, cast_requests, work_dir / "cast", trim_silence
             )
 
+    actor_emo_bank: dict[tuple[str, str], str] = {}
+    cue_emo_refs: dict[int, str] = {}
+    if (cast_plan or args.cast_diarize) and spk_to_arch and any(
+        str(v).startswith("ref:") for v in spk_to_arch.values()
+    ):
+        actor_emo_bank, cue_emo_refs = build_actor_emotion_references(
+            cues=cues,
+            cue_speakers=cue_speakers,
+            cue_deliveries=cue_deliveries,
+            spk_to_arch=spk_to_arch,
+            vocals_wav=vocals_wav,
+            no_vocals_wav=no_vocals_wav if need_demucs else None,
+            work_dir=work_dir,
+        )
+
     timeline = np.zeros(int(sr * (total_ms / 1000.0)) + sr, dtype=np.float32)
     dubbed_spans_ms: list[tuple[int, int]] = []
     music_lyric_spans_ms: list[tuple[int, int]] = []
@@ -1636,20 +2293,43 @@ def main() -> None:
         if is_passthrough_vocal_cue(cue.text):
             music_lyric_spans_ms.append((cue.start_ms, cue.end_ms))
             continue
+        using_cast = bool((cast_plan or args.cast_diarize) and spk_to_arch and idx < len(cue_speakers))
+        deliv_now = cue_deliveries[idx] if (using_cast and idx < len(cue_deliveries)) else "normal"
+        rx = extract_inline_reactions(cue.text)
+        lead_arr = None
+        lead_ms = 0
+        if rx["lead"] and vocals_wav is not None and cue.duration_ms >= 900:
+            lead_arr, lead_ms = extract_cue_edge_reaction(
+                vocals_wav,
+                cue.start_ms,
+                cue.end_ms,
+                is_trailing=False,
+                target_sr=sr,
+            )
+        lead_shift_ms = max(0, lead_ms - 60) if lead_ms > 0 else 0
+        trail_reserve_ms = (
+            min(280, int(cue.duration_ms * 0.16))
+            if (rx["trail"] and vocals_wav is not None and cue.duration_ms >= 1100 and (window_ms - lead_shift_ms) >= 1100)
+            else 0
+        )
+        eff_window_ms = max(450, window_ms - lead_shift_ms - trail_reserve_ms)
+
         raw_path = cues_dir / f"cue_{cue.index:04d}_raw.wav"
         fit_path = cues_dir / f"cue_{cue.index:04d}_fit.wav"
         if not (args.resume and fit_path.exists() and fit_path.stat().st_size > 0):
             spoken = normalize_khmer_for_tts(cue.text)
             if not spoken:
                 continue
-            using_cast = bool((cast_plan or args.cast_diarize) and spk_to_arch and idx < len(cue_speakers))
             if using_cast:
                 arch = spk_to_arch[cue_speakers[idx]]
-                deliv = cue_deliveries[idx] if idx < len(cue_deliveries) else "normal"
                 if arch.startswith("ref:"):
-                    p_wav = arch[4:]
+                    p_wav = (
+                        cue_emo_refs.get(cue.index)
+                        or actor_emo_bank.get((cue_speakers[idx], deliv_now))
+                        or arch[4:]
+                    )
                 else:
-                    p_wav, _p_text = cast_bank.get((arch, deliv)) or cast_bank[(arch, "normal")]
+                    p_wav, _p_text = cast_bank.get((arch, deliv_now)) or cast_bank[(arch, "normal")]
                 gen_text = spoken
                 gen_ref = p_wav
             else:
@@ -1658,10 +2338,11 @@ def main() -> None:
                 gen_text = f"({args.style}) {spoken}" if args.style and not ref_wav else spoken
                 gen_ref = ref_wav
 
+            cue_cfg, deliv_max_tempo = _delivery_gen_params(deliv_now, args.cfg)
             wav = tts_cache.generate(
                 text=gen_text,
                 reference_wav_path=gen_ref,
-                cfg_value=args.cfg,
+                cfg_value=cue_cfg,
                 inference_timesteps=args.steps,
             )
             wav = trim_silence(wav, sr)
@@ -1672,7 +2353,7 @@ def main() -> None:
                         tts_cache.generate(
                             text=gen_text,
                             reference_wav_path=gen_ref,
-                            cfg_value=min(3.0, float(args.cfg) + 0.4),
+                            cfg_value=min(3.0, float(cue_cfg) + 0.4),
                             inference_timesteps=args.steps,
                         ),
                         sr,
@@ -1686,23 +2367,46 @@ def main() -> None:
             fitted = fit_cue_audio_array(
                 wav,
                 sr=sr,
-                window_ms=window_ms,
+                window_ms=eff_window_ms,
                 fit_path=fit_path,
                 raw_path=raw_path,
+                max_tempo=deliv_max_tempo,
             )
         else:
             fitted, _ = sf.read(fit_path, dtype="float32")
-        deliv_now = cue_deliveries[idx] if idx < len(cue_deliveries) else "normal"
-        if deliv_now == "urgent":
-            fitted = np.clip(fitted * 1.14, -0.98, 0.98)
-        elif deliv_now == "soft":
-            fitted = fitted * 0.86
-        start_sample = int(sr * (cue.start_ms / 1000.0))
+        fitted = np.asarray(apply_scene_delivery_polish(fitted, sr, deliv_now), dtype=np.float32)
+
+        if lead_arr is not None and lead_ms > 0:
+            lead_s = int(sr * (cue.start_ms / 1000.0))
+            lead_e = min(len(timeline), lead_s + len(lead_arr))
+            if lead_e > lead_s:
+                timeline[lead_s:lead_e] += lead_arr[: lead_e - lead_s]
+
+        tts_start_ms = cue.start_ms + lead_shift_ms
+        start_sample = int(sr * (tts_start_ms / 1000.0))
         end_sample = min(len(timeline), start_sample + len(fitted))
         if end_sample > start_sample:
             timeline[start_sample:end_sample] += fitted[: end_sample - start_sample]
             placed_end_ms = int((end_sample / sr) * 1000.0)
-            dubbed_spans_ms.append((cue.start_ms, max(cue.end_ms, placed_end_ms)))
+            span_end_ms = max(cue.end_ms, placed_end_ms)
+            if rx["trail"] and vocals_wav is not None and cue.duration_ms >= 1100:
+                next_lim_ms = cues[idx + 1].start_ms if idx + 1 < len(cues) else int(total_ms)
+                room_ms = min(cue.end_ms + 220, next_lim_ms) - placed_end_ms
+                if room_ms >= 200:
+                    trail_arr, trail_ms = extract_cue_edge_reaction(
+                        vocals_wav,
+                        cue.start_ms,
+                        cue.end_ms,
+                        is_trailing=True,
+                        target_sr=sr,
+                        max_ms=min(480, room_ms),
+                    )
+                    if trail_arr is not None and trail_ms > 0:
+                        t_e = min(len(timeline), end_sample + len(trail_arr))
+                        if t_e > end_sample:
+                            timeline[end_sample:t_e] += trail_arr[: t_e - end_sample]
+                            span_end_ms = max(span_end_ms, int((t_e / sr) * 1000.0))
+            dubbed_spans_ms.append((cue.start_ms, span_end_ms))
 
         if (idx + 1) % 5 == 0 or idx + 1 == len(cues):
             elapsed = time.perf_counter() - t_synth_start
@@ -1739,7 +2443,7 @@ def main() -> None:
     filter_complex = (
         f"[1:a]volume={bed_gain:.2f}[bed_raw];"
         f"[2:a]aformat=channel_layouts=stereo,volume=1.05,asplit=2[vox][vox_sc];"
-        f"[bed_raw][vox_sc]sidechaincompress=threshold=0.06:ratio=2.2:attack=25:release=250[bed_ducked];"
+        f"[bed_raw][vox_sc]sidechaincompress=threshold=0.05:ratio=2.4:attack=20:release=260[bed_ducked];"
         f"[bed_ducked][vox]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]"
     )
 
