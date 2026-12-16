@@ -120,7 +120,7 @@ class TestColabPool(unittest.TestCase):
             self.assertEqual(len(seen_calls), 3)
             for _, stdin_val, timeout_val in seen_calls:
                 self.assertEqual(stdin_val, subprocess.DEVNULL)
-                self.assertEqual(timeout_val, 150)
+                self.assertEqual(timeout_val, 90)
             # Timed-out default session receives a stop cleanup; aborted expired OAuth acc2 skips stop.
             self.assertEqual(stop_envs, ["default"])
 
@@ -310,12 +310,14 @@ class TestColabPool(unittest.TestCase):
                 self.assertEqual(pro_prof.tier, "paid")
                 self.assertEqual(def_prof.tier, "free")
 
-                seen_calls: list[tuple[str, str]] = []
+                seen_calls: list[tuple[str, str, str, str]] = []
 
                 def fake_run(cmd, env=None, **_kwargs):
                     xdg = (env or {}).get("XDG_DATA_HOME", "default")
                     gpu_flag = cmd[cmd.index("--gpu") + 1]
-                    seen_calls.append((xdg, gpu_flag))
+                    retries = (env or {}).get("COLAB_CLI_ASSIGN_RETRIES", "")
+                    req_to = (env or {}).get("COLAB_CLI_REQUEST_TIMEOUT", "")
+                    seen_calls.append((xdg, gpu_flag, retries, req_to))
                     return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
 
                 with (
@@ -332,11 +334,32 @@ class TestColabPool(unittest.TestCase):
                 self.assertEqual(
                     seen_calls,
                     [
-                        ("default", "T4"),
-                        (str(pro_dir / "data"), "L4"),
-                        (str(pro_dir / "data"), "G4"),
+                        ("default", "T4", "0", "60"),
+                        (str(pro_dir / "data"), "L4", "0", "60"),
+                        (str(pro_dir / "data"), "G4", "0", "60"),
                     ],
                 )
+
+                # Verify G4 falls back automatically to A100 on HTTP 503 capacity error (staying on paid account).
+                fb_calls: list[tuple[str, str]] = []
+
+                def fake_fallback(cmd, env=None, **_kwargs):
+                    if cmd[1] == "stop":
+                        return subprocess.CompletedProcess(cmd, 0, stdout="")
+                    xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                    gpu_flag = cmd[cmd.index("--gpu") + 1]
+                    fb_calls.append((xdg, gpu_flag))
+                    if gpu_flag == "G4":
+                        return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+
+                with (
+                    patch.object(ColabProfile, "is_authenticated", return_value=True),
+                    patch("colab_pool.subprocess.run", side_effect=fake_fallback),
+                ):
+                    picked_fb = pool.allocate_session("colab", "s_fb", gpu="G4", wait_cycles=1)
+                self.assertEqual(picked_fb.name, "pro1")
+                self.assertEqual(fb_calls, [(str(pro_dir / "data"), "G4"), (str(pro_dir / "data"), "A100")])
 
                 pool.set_account_tier("pro1", "free")
                 self.assertEqual(pool.get_profile("pro1").tier, "free")

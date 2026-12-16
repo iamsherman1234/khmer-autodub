@@ -26,6 +26,12 @@ _OAUTH_URL_RE = re.compile(r"(https://accounts\.google\.com/\S+)")
 VALID_GPUS = ("T4", "L4", "A100", "G4", "H100")
 PAID_ONLY_GPUS = frozenset({"L4", "A100", "G4", "H100"})
 KNOWN_PAID_EMAILS = frozenset({"chumlayan95@gmail.com"})
+PAID_GPU_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "G4": ("G4", "A100", "L4"),
+    "H100": ("H100", "G4", "A100", "L4"),
+    "A100": ("A100", "L4"),
+    "L4": ("L4",),
+}
 
 
 def _parse_keyring_credentials(keyring_file: Path) -> dict[str, object] | None:
@@ -620,46 +626,61 @@ class ColabPool:
             + ", ".join(p.name for p in candidates),
             flush=True,
         )
+        gpu_chain = (
+            PAID_GPU_FALLBACKS.get(clean_gpu, (clean_gpu,))
+            if clean_gpu in PAID_ONLY_GPUS
+            else (clean_gpu,)
+        )
         last_err = ""
         cycles = max(1, wait_cycles)
 
         for cycle in range(cycles):
-            for prof in candidates:
-                env = prof.build_env(fallback_proxy=fallback_proxy)
-                cmd = [colab_bin, "new", "-s", session, "--gpu", clean_gpu]
-                try:
-                    res = subprocess.run(
-                        cmd,
-                        env=env,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        timeout=150,
-                    )
-                    rc = res.returncode
-                    out = (res.stdout or "").strip()
-                except subprocess.TimeoutExpired as exc:
-                    rc = 124
-                    partial = exc.stdout or ""
-                    if isinstance(partial, bytes):
-                        partial = partial.decode("utf-8", errors="ignore")
-                    out = (partial + "\ncolab new timed out after 150s").strip()
-                if out:
-                    print(out, flush=True)
-                if rc == 0:
-                    print(f"[pool] Allocated {clean_gpu} runtime on account '{prof.name}'", flush=True)
-                    return prof
+            for target_gpu in gpu_chain:
+                for prof in candidates:
+                    env = prof.build_env(fallback_proxy=fallback_proxy)
+                    env.setdefault("COLAB_CLI_ASSIGN_RETRIES", "0")
+                    env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", "60")
+                    cmd = [colab_bin, "new", "-s", session, "--gpu", target_gpu]
+                    try:
+                        res = subprocess.run(
+                            cmd,
+                            env=env,
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            text=True,
+                            timeout=90,
+                        )
+                        rc = res.returncode
+                        out = (res.stdout or "").strip()
+                    except subprocess.TimeoutExpired as exc:
+                        rc = 124
+                        partial = exc.stdout or ""
+                        if isinstance(partial, bytes):
+                            partial = partial.decode("utf-8", errors="ignore")
+                        out = (partial + "\ncolab new timed out after 90s").strip()
+                    if out:
+                        print(out, flush=True)
+                    if rc == 0:
+                        if target_gpu != clean_gpu:
+                            print(
+                                f"[pool] '{clean_gpu}' capacity unavailable; connected fallback "
+                                f"'{target_gpu}' runtime on '{prof.name}'",
+                                flush=True,
+                            )
+                        else:
+                            print(f"[pool] Allocated {target_gpu} runtime on account '{prof.name}'", flush=True)
+                        return prof
 
-                lines = [l.strip() for l in out.splitlines() if l.strip()]
-                last_err = lines[-1] if lines else f"exit {rc}"
-                print(
-                    f"[pool] Account '{prof.name}' failed to allocate {clean_gpu} ({last_err})",
-                    flush=True,
-                )
-                low_out = out.lower()
-                if not any(tok in low_out for tok in ("invalid_grant", "expired or revoked", "aborted", "authorization")):
-                    safe_stop_colab_session(colab_bin, session, env)
+                    lines = [l.strip() for l in out.splitlines() if l.strip()]
+                    last_err = lines[-1] if lines else f"exit {rc}"
+                    print(
+                        f"[pool] Account '{prof.name}' failed to allocate {target_gpu} ({last_err})",
+                        flush=True,
+                    )
+                    low_out = out.lower()
+                    if not any(tok in low_out for tok in ("invalid_grant", "expired or revoked", "aborted", "authorization")):
+                        safe_stop_colab_session(colab_bin, session, env)
 
             if cycle < cycles - 1 and cooldown_s > 0:
                 print(
