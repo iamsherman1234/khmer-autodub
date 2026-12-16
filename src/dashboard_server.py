@@ -411,6 +411,7 @@ def make_handler(
                     {
                         "name": p.name,
                         "authenticated": p.is_authenticated(),
+                        "email": p.email,
                         "has_proxy": bool(p.proxy_url),
                     }
                     for p in ColabPool().list_profiles()

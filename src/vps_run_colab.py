@@ -891,13 +891,17 @@ def main() -> None:
         for prof in pool.list_profiles():
             print(
                 f"{prof.name:16s} | auth={prof.is_authenticated()} | "
+                f"email={prof.email or '-'} | "
                 f"proxy={prof.proxy_url or colab_proxy or '-'}"
             )
         return
 
     if args.add_colab_account:
         prof = pool.register_account(args.add_colab_account, args.colab_bin, proxy_url=colab_proxy)
-        print(f"Profile '{prof.name}' authenticated={prof.is_authenticated()} ({prof.keyring_path()})")
+        print(
+            f"Profile '{prof.name}' authenticated={prof.is_authenticated()} "
+            f"email={prof.email or '-'} ({prof.keyring_path()})"
+        )
         return
 
     if args.list_autosub is not None:

@@ -1,15 +1,19 @@
 """Unit tests for Multi-Account Colab Pool isolation and 503 failover rotation."""
 
+import base64
+import io
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from colab_pool import ColabPool, ColabProfile
+from colab_pool import ColabPool, ColabProfile, fetch_keyring_email
 
 
 class TestColabPool(unittest.TestCase):
@@ -119,6 +123,99 @@ class TestColabPool(unittest.TestCase):
                 self.assertEqual(timeout_val, 150)
             # Timed-out default session receives a stop cleanup; aborted expired OAuth acc2 skips stop.
             self.assertEqual(stop_envs, ["default"])
+
+    def test_profile_email_resolves_via_refresh_persists_and_survives_token_expiry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            pool_dir = Path(tmp) / "pool"
+            acc2_kr = pool_dir / "acc2" / "data" / "python_keyring" / "keyring_pass.cfg"
+            acc2_kr.parent.mkdir(parents=True)
+            creds_payload = json.dumps(
+                {
+                    "token": "stale_tok",
+                    "refresh_token": "rtok_1",
+                    "client_id": "cid",
+                    "client_secret": "csec",
+                    "token_uri": "https://oauth2.googleapis.com/token",
+                }
+            )
+            encoded = base64.b64encode(creds_payload.encode("utf-8")).decode("ascii")
+            acc2_kr.write_text(f"[google-colab-cli]\noauth = {encoded}\n", encoding="utf-8")
+            expired_marker = acc2_kr.with_name(acc2_kr.name + ".expired")
+            expired_marker.write_text("expired", encoding="utf-8")
+
+            seen_requests: list[tuple[str, str]] = []
+
+            class FakeResp:
+                def __init__(self, body: dict[str, object]) -> None:
+                    self._raw = json.dumps(body).encode("utf-8")
+
+                def read(self) -> bytes:
+                    return self._raw
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+            class FakeOpener:
+                def open(self, req, timeout=None):
+                    url = req.full_url
+                    auth = req.headers.get("Authorization", "")
+                    seen_requests.append((url, auth))
+                    if "userinfo" in url:
+                        if auth == "Bearer stale_tok":
+                            raise urllib.error.HTTPError(
+                                url, 401, "Unauthorized", {}, io.BytesIO(b"")
+                            )
+                        if auth == "Bearer fresh_tok":
+                            return FakeResp({"email": "acc2@example.com"})
+                    if url == "https://oauth2.googleapis.com/token":
+                        return FakeResp({"access_token": "fresh_tok"})
+                    raise AssertionError(f"Unexpected request: {url} {auth}")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch("colab_pool.urllib.request.build_opener", return_value=FakeOpener()),
+                patch(
+                    "colab_pool.subprocess.run",
+                    return_value=subprocess.CompletedProcess(["colab", "usage"], 0, stdout=""),
+                ),
+            ):
+                prof = pool.register_account("acc2", "colab")
+
+            self.assertEqual(prof.email, "acc2@example.com")
+            self.assertEqual(
+                (pool_dir / "acc2" / "email.txt").read_text(encoding="utf-8").strip(),
+                "acc2@example.com",
+            )
+            self.assertFalse(expired_marker.exists())
+            self.assertEqual(len(seen_requests), 3)
+
+            # Simulate later token quarantine/expiry: cached email.txt survives with zero network calls.
+            acc2_kr.rename(expired_marker)
+
+            def fail_opener(*_args, **_kwargs):
+                raise AssertionError("network should not be called when cached email.txt exists")
+
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch("colab_pool.urllib.request.build_opener", side_effect=fail_opener),
+            ):
+                cached_prof = pool.get_profile("acc2")
+                listed = {p.name: p.email for p in pool.list_profiles()}
+
+            self.assertEqual(cached_prof.email, "acc2@example.com")
+            self.assertEqual(listed.get("acc2"), "acc2@example.com")
+
+            # Dummy non-JSON keyring values never attempt network calls and return empty string.
+            dummy_kr = Path(tmp) / "dummy.cfg"
+            dummy_kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+            with patch("colab_pool.urllib.request.build_opener", side_effect=fail_opener):
+                self.assertEqual(fetch_keyring_email(dummy_kr), "")
 
 
 if __name__ == "__main__":
