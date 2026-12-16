@@ -9,7 +9,9 @@
       "source_kind": "human",
       "source_snr_db": 12.3,
       "clips_used": 1,
-      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។"
+      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
+      "zcr_hz": 906.2,
+      "age_group": "adult"
     },
     {
       "archetype": "male_commander",
@@ -20,7 +22,9 @@
       "source_kind": "human",
       "source_snr_db": 24.8,
       "clips_used": 4,
-      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?"
+      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
+      "zcr_hz": 787.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_gruff",
@@ -31,7 +35,9 @@
       "source_kind": "animation",
       "source_snr_db": 24.0,
       "clips_used": 5,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 387.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_gruff",
@@ -42,7 +48,9 @@
       "source_kind": "human",
       "source_snr_db": 12.1,
       "clips_used": 2,
-      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!"
+      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
+      "zcr_hz": 631.2,
+      "age_group": "adult"
     },
     {
       "archetype": "male_gruff",
@@ -53,7 +61,9 @@
       "source_kind": "human",
       "source_snr_db": 41.2,
       "clips_used": 2,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 1006.2,
+      "age_group": "adult"
     },
     {
       "archetype": "male_gruff",
@@ -64,7 +74,9 @@
       "source_kind": "human",
       "source_snr_db": 33.0,
       "clips_used": 3,
-      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។"
+      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
+      "zcr_hz": 2212.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_gruff",
@@ -75,7 +87,9 @@
       "source_kind": "animation",
       "source_snr_db": 45.1,
       "clips_used": 1,
-      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?"
+      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
+      "zcr_hz": 450.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_gruff",
@@ -86,7 +100,9 @@
       "source_kind": "human",
       "source_snr_db": 38.0,
       "clips_used": 5,
-      "spoken_text": "កុំគិតថាឯងអាចរត់រួចពីទីនេះឱ្យសោះ បើហ៊ានបោះជំហានមួយទៀត នឹងដឹងខ្លួនហើយ។"
+      "spoken_text": "កុំគិតថាឯងអាចរត់រួចពីទីនេះឱ្យសោះ បើហ៊ានបោះជំហានមួយទៀត នឹងដឹងខ្លួនហើយ។",
+      "zcr_hz": 487.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_deep",
@@ -97,7 +113,9 @@
       "source_kind": "human",
       "source_snr_db": 25.8,
       "clips_used": 4,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 500.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_deep",
@@ -108,7 +126,9 @@
       "source_kind": "human",
       "source_snr_db": 42.9,
       "clips_used": 4,
-      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!"
+      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
+      "zcr_hz": 662.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_deep",
@@ -119,7 +139,9 @@
       "source_kind": "human",
       "source_snr_db": 43.5,
       "clips_used": 2,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 562.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_deep",
@@ -130,7 +152,9 @@
       "source_kind": "human",
       "source_snr_db": 26.2,
       "clips_used": 2,
-      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!"
+      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
+      "zcr_hz": 875.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -139,7 +163,9 @@
       "f0_hz": 162.6,
       "pixeldrain_url": "https://pixeldrain.com/u/zGtc8VWY",
       "band_dist": 4.6,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 587.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -148,7 +174,9 @@
       "f0_hz": 152.3,
       "pixeldrain_url": "https://pixeldrain.com/u/6TQ26Qyj",
       "band_dist": 0.0,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 875.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -157,7 +185,9 @@
       "f0_hz": 152.4,
       "pixeldrain_url": "https://pixeldrain.com/u/qvDVU565",
       "band_dist": 0.0,
-      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!"
+      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
+      "zcr_hz": 518.8,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -168,7 +198,9 @@
       "source_kind": "human",
       "source_snr_db": 42.7,
       "clips_used": 6,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 412.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -179,7 +211,9 @@
       "source_kind": "human",
       "source_snr_db": 44.9,
       "clips_used": 4,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 487.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -190,7 +224,9 @@
       "source_kind": "human",
       "source_snr_db": 40.9,
       "clips_used": 5,
-      "spoken_text": "កូនស្តាប់ប៉ានិយាយណា ថ្ងៃនេះយើងត្រូវតែប្រុងប្រយ័ត្នឱ្យបានខ្ពស់បំផុត ហើយកុំចូលទៅជិតព្រៃនោះឱ្យសោះ។"
+      "spoken_text": "កូនស្តាប់ប៉ានិយាយណា ថ្ងៃនេះយើងត្រូវតែប្រុងប្រយ័ត្នឱ្យបានខ្ពស់បំផុត ហើយកុំចូលទៅជិតព្រៃនោះឱ្យសោះ។",
+      "zcr_hz": 475.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -201,7 +237,9 @@
       "source_kind": "human",
       "source_snr_db": 11.8,
       "clips_used": 2,
-      "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។"
+      "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។",
+      "zcr_hz": 475.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -212,7 +250,9 @@
       "source_kind": "human",
       "source_snr_db": 41.6,
       "clips_used": 4,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 650.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -223,7 +263,9 @@
       "source_kind": "human",
       "source_snr_db": 32.7,
       "clips_used": 3,
-      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!"
+      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
+      "zcr_hz": 2162.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_adult",
@@ -234,7 +276,9 @@
       "source_kind": "human",
       "source_snr_db": 18.7,
       "clips_used": 3,
-      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?"
+      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
+      "zcr_hz": 406.2,
+      "age_group": "adult"
     },
     {
       "archetype": "male_brisk",
@@ -245,7 +289,9 @@
       "source_kind": "human",
       "source_snr_db": 41.5,
       "clips_used": 4,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 575.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_brisk",
@@ -256,7 +302,9 @@
       "source_kind": "human",
       "source_snr_db": 44.0,
       "clips_used": 2,
-      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!"
+      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
+      "zcr_hz": 612.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_brisk",
@@ -267,7 +315,9 @@
       "source_kind": "human",
       "source_snr_db": 24.6,
       "clips_used": 1,
-      "spoken_text": "កងទ័ពទាំងអស់ត្រៀមខ្លួន! កុំដកថយជាដាច់ខាត យើងត្រូវតែការពារតំបន់នេះឱ្យបាន!"
+      "spoken_text": "កងទ័ពទាំងអស់ត្រៀមខ្លួន! កុំដកថយជាដាច់ខាត យើងត្រូវតែការពារតំបន់នេះឱ្យបាន!",
+      "zcr_hz": 562.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_brisk",
@@ -278,7 +328,9 @@
       "source_kind": "human",
       "source_snr_db": 21.1,
       "clips_used": 1,
-      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!"
+      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
+      "zcr_hz": 1137.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_brisk",
@@ -289,7 +341,9 @@
       "source_kind": "human",
       "source_snr_db": 46.9,
       "clips_used": 1,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 1825.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_brisk",
@@ -300,7 +354,9 @@
       "source_kind": "human",
       "source_snr_db": 42.2,
       "clips_used": 5,
-      "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។"
+      "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។",
+      "zcr_hz": 1087.5,
+      "age_group": "adult"
     },
     {
       "archetype": "male_brisk",
@@ -311,7 +367,9 @@
       "source_kind": "human",
       "source_snr_db": 43.0,
       "clips_used": 4,
-      "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។"
+      "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។",
+      "zcr_hz": 525.0,
+      "age_group": "adult"
     },
     {
       "archetype": "male_young",
@@ -324,7 +382,9 @@
       "local_file": "male_young__cand2.wav",
       "pixeldrain_url": "https://pixeldrain.com/u/1NtzeDbz",
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/1NtzeDbz",
-      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?"
+      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
+      "zcr_hz": 800.0,
+      "age_group": "young"
     },
     {
       "archetype": "male_young",
@@ -335,7 +395,9 @@
       "source_kind": "human",
       "source_snr_db": 44.8,
       "clips_used": 2,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 425.0,
+      "age_group": "young"
     },
     {
       "archetype": "male_young",
@@ -346,7 +408,9 @@
       "source_kind": "human",
       "source_snr_db": 36.4,
       "clips_used": 3,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 1712.5,
+      "age_group": "young"
     },
     {
       "archetype": "male_elder",
@@ -357,7 +421,9 @@
       "source_kind": "human",
       "source_snr_db": 44.9,
       "clips_used": 3,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 637.5,
+      "age_group": "elder"
     },
     {
       "archetype": "male_elder",
@@ -368,7 +434,9 @@
       "source_kind": "human",
       "source_snr_db": 41.1,
       "clips_used": 5,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 412.5,
+      "age_group": "elder"
     },
     {
       "archetype": "male_elder",
@@ -379,7 +447,9 @@
       "source_kind": "human",
       "source_snr_db": 13.6,
       "clips_used": 2,
-      "spoken_text": "កូនស្តាប់ប៉ានិយាយណា ថ្ងៃនេះយើងត្រូវតែប្រុងប្រយ័ត្នឱ្យបានខ្ពស់បំផុត ហើយកុំចូលទៅជិតព្រៃនោះឱ្យសោះ។"
+      "spoken_text": "កូនស្តាប់ប៉ានិយាយណា ថ្ងៃនេះយើងត្រូវតែប្រុងប្រយ័ត្នឱ្យបានខ្ពស់បំផុត ហើយកុំចូលទៅជិតព្រៃនោះឱ្យសោះ។",
+      "zcr_hz": 681.2,
+      "age_group": "elder"
     },
     {
       "archetype": "male_boy",
@@ -392,7 +462,9 @@
       "local_file": "male_boy__cand1.wav",
       "pixeldrain_url": "https://pixeldrain.com/u/89oQJEyM",
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/89oQJEyM",
-      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?"
+      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
+      "zcr_hz": 562.5,
+      "age_group": "child"
     },
     {
       "archetype": "male_boy",
@@ -403,7 +475,9 @@
       "source_kind": "human",
       "source_snr_db": 30.0,
       "clips_used": 4,
-      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។"
+      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
+      "zcr_hz": 1937.5,
+      "age_group": "child"
     },
     {
       "archetype": "male_boy",
@@ -414,7 +488,9 @@
       "source_kind": "human",
       "source_snr_db": 23.8,
       "clips_used": 2,
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 1962.5,
+      "age_group": "child"
     },
     {
       "archetype": "male_boy",
@@ -425,7 +501,9 @@
       "source_kind": "animation",
       "source_snr_db": 15.8,
       "clips_used": 1,
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 543.8,
+      "age_group": "child"
     },
     {
       "archetype": "female_warrior",
@@ -436,7 +514,9 @@
       "source_kind": "human",
       "source_snr_db": 24.4,
       "clips_used": 5,
-      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!"
+      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
+      "zcr_hz": 937.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warrior",
@@ -447,7 +527,9 @@
       "source_kind": "human",
       "source_snr_db": 22.4,
       "clips_used": 4,
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 1100.0,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warrior",
@@ -458,7 +540,9 @@
       "source_kind": "human",
       "source_snr_db": 38.1,
       "clips_used": 4,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 1425.0,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warrior",
@@ -469,7 +553,9 @@
       "source_kind": "animation",
       "source_snr_db": 39.2,
       "clips_used": 5,
-      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។"
+      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
+      "zcr_hz": 537.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warrior",
@@ -480,7 +566,9 @@
       "source_kind": "human",
       "source_snr_db": 46.5,
       "clips_used": 1,
-      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!"
+      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
+      "zcr_hz": 862.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warm",
@@ -491,7 +579,9 @@
       "source_kind": "human",
       "source_snr_db": 32.6,
       "clips_used": 3,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 787.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warm",
@@ -502,7 +592,9 @@
       "source_kind": "human",
       "source_snr_db": 44.1,
       "clips_used": 3,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 775.0,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warm",
@@ -513,7 +605,9 @@
       "source_kind": "human",
       "source_snr_db": 27.5,
       "clips_used": 3,
-      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
+      "zcr_hz": 500.0,
+      "age_group": "adult"
     },
     {
       "archetype": "female_warm",
@@ -524,7 +618,9 @@
       "source_kind": "human",
       "source_snr_db": 45.2,
       "clips_used": 3,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 562.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_soft",
@@ -534,7 +630,9 @@
       "band_dist": 0.0,
       "pixeldrain_url": "https://pixeldrain.com/u/yns9FUZj",
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/yns9FUZj",
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 487.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_soft",
@@ -543,7 +641,9 @@
       "f0_hz": 328.0,
       "pixeldrain_url": "https://pixeldrain.com/u/aa86NbDg",
       "band_dist": 0.0,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 537.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_soft",
@@ -554,7 +654,9 @@
       "source_kind": "human",
       "source_snr_db": 42.8,
       "clips_used": 1,
-      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។"
+      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
+      "zcr_hz": 787.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_soft",
@@ -565,7 +667,9 @@
       "source_kind": "human",
       "source_snr_db": 31.1,
       "clips_used": 4,
-      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។"
+      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
+      "zcr_hz": 662.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_soft",
@@ -576,7 +680,9 @@
       "source_kind": "human",
       "source_snr_db": 35.6,
       "clips_used": 3,
-      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។"
+      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
+      "zcr_hz": 612.5,
+      "age_group": "adult"
     },
     {
       "archetype": "female_young",
@@ -586,7 +692,9 @@
       "band_dist": 0.0,
       "pixeldrain_url": "https://pixeldrain.com/u/X8LWiWBS",
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/X8LWiWBS",
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 618.8,
+      "age_group": "young"
     },
     {
       "archetype": "female_young",
@@ -597,7 +705,9 @@
       "source_kind": "human",
       "source_snr_db": 42.1,
       "clips_used": 5,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 775.0,
+      "age_group": "young"
     },
     {
       "archetype": "female_young",
@@ -608,7 +718,9 @@
       "source_kind": "human",
       "source_snr_db": 37.7,
       "clips_used": 1,
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 950.0,
+      "age_group": "young"
     },
     {
       "archetype": "female_young",
@@ -619,7 +731,9 @@
       "source_kind": "animation",
       "source_snr_db": 32.3,
       "clips_used": 1,
-      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។"
+      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
+      "zcr_hz": 1143.8,
+      "age_group": "young"
     },
     {
       "archetype": "female_young",
@@ -630,7 +744,9 @@
       "source_kind": "animation",
       "source_snr_db": 11.6,
       "clips_used": 1,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 587.5,
+      "age_group": "young"
     },
     {
       "archetype": "female_young",
@@ -641,7 +757,9 @@
       "source_kind": "human",
       "source_snr_db": 40.9,
       "clips_used": 1,
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 537.5,
+      "age_group": "young"
     },
     {
       "archetype": "female_mature",
@@ -652,7 +770,9 @@
       "source_kind": "human",
       "source_snr_db": 47.1,
       "clips_used": 5,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 512.5,
+      "age_group": "elder"
     },
     {
       "archetype": "female_mature",
@@ -663,7 +783,9 @@
       "source_kind": "human",
       "source_snr_db": 19.4,
       "clips_used": 2,
-      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។"
+      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
+      "zcr_hz": 725.0,
+      "age_group": "elder"
     },
     {
       "archetype": "female_mature",
@@ -674,7 +796,9 @@
       "source_kind": "human",
       "source_snr_db": 35.0,
       "clips_used": 2,
-      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។"
+      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
+      "zcr_hz": 775.0,
+      "age_group": "elder"
     },
     {
       "archetype": "female_child",
@@ -684,7 +808,9 @@
       "band_dist": 0.0,
       "pixeldrain_url": "https://pixeldrain.com/u/5ccTZLRw",
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/5ccTZLRw",
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
+      "zcr_hz": 562.5,
+      "age_group": "child"
     },
     {
       "archetype": "female_child",
@@ -695,7 +821,9 @@
       "source_kind": "human",
       "source_snr_db": 44.0,
       "clips_used": 1,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 1087.5,
+      "age_group": "child"
     },
     {
       "archetype": "female_child",
@@ -706,7 +834,9 @@
       "source_kind": "animation",
       "source_snr_db": 18.4,
       "clips_used": 1,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
+      "zcr_hz": 1187.5,
+      "age_group": "child"
     },
     {
       "archetype": "female_child",
@@ -717,7 +847,9 @@
       "source_kind": "human",
       "source_snr_db": 30.2,
       "clips_used": 1,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
+      "zcr_hz": 2125.0,
+      "age_group": "child"
     }
   ]
 }

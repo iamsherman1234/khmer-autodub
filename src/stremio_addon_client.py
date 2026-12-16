@@ -127,25 +127,68 @@ def _resolve_tmdb_api_key(explicit_key: str | None = None) -> str:
     return ""
 
 
+_CHAR_AGE_RE = re.compile(
+    r"\b(\d{1,2})(?:\s*[\u2013\u2014-]\s*(\d{1,2}))?\s*(?:yrs?|years?\s*old)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_character_age(character: str) -> int | None:
+    """Extract age or range midpoint from character labels like 'Boy Tenzing (9 Yrs)'."""
+    m = _CHAR_AGE_RE.search(character or "")
+    if not m:
+        return None
+    lo = int(m.group(1))
+    hi = int(m.group(2)) if m.group(2) else lo
+    mid = (lo + hi) // 2
+    return mid if 1 <= mid <= 105 else None
+
+
 def suggest_archetype_for_credit(
     gender: str,
     character: str = "",
     order: int = 0,
+    age: int | None = None,
 ) -> str:
-    """Pick a distinct default Khmer voice archetype from actor gender and character hints."""
+    """Pick a distinct default Khmer voice archetype from actor gender, age, and character hints."""
     low = (character or "").lower()
-    if any(tok in low for tok in ("boy", "kid", "child", "young ")):
+    tokens = set(re.findall(r"[a-z]+", low))
+    char_age = parse_character_age(character)
+    eff_age = char_age if char_age is not None else age
+
+    if (tokens & {"boy", "kid", "child"}) and (eff_age is None or eff_age <= 15):
         return "female_child" if gender == "female" else "male_boy"
-    if any(tok in low for tok in ("girl", "daughter")):
+    if (tokens & {"girl", "daughter"}) and gender != "male" and (eff_age is None or eff_age <= 14):
         return "female_child"
-    if any(tok in low for tok in ("son",)):
+    if "son" in tokens and gender != "female" and (eff_age is None or eff_age <= 14):
         return "male_boy"
-    if any(tok in low for tok in ("computer", "ai ", "a.i.", "system", "narrator")):
+    if "young" in tokens and eff_age is None:
+        return "female_young" if gender == "female" else "male_young"
+    if (tokens & {"computer", "ai", "system", "narrator"}) or "a.i." in low:
         return "female_warm" if gender == "female" else "male_deep"
-    if any(tok in low for tok in ("commander", "general", "captain", "admiral", "king", "boss", "director")):
-        return "female_warrior" if gender == "female" else "male_commander"
-    if any(tok in low for tok in ("elder", "grandpa", "grandfather", "old ", "professor", "dr.", "doctor")):
+    if tokens & {"elder", "grandpa", "grandfather", "grandma", "grandmother", "old", "professor", "dr", "doctor", "rinpoche"}:
         return "female_mature" if gender == "female" else "male_elder"
+    if (tokens & {"commander", "general", "captain", "admiral", "king", "queen", "boss", "director"}) and (
+        eff_age is None or 16 <= eff_age <= 54
+    ):
+        return "female_warrior" if gender == "female" else "male_commander"
+
+    if eff_age is not None and 1 <= eff_age <= 105:
+        if gender == "female":
+            if eff_age <= 13:
+                return "female_child"
+            if eff_age <= 26:
+                return ("female_young", "female_soft")[order % 2]
+            if eff_age <= 52:
+                return ("female_warm", "female_warrior", "female_soft")[order % 3]
+            return ("female_mature", "female_warm")[order % 2]
+        if eff_age <= 14:
+            return "male_boy"
+        if eff_age <= 25:
+            return ("male_young", "male_brisk")[order % 2]
+        if eff_age <= 54:
+            return ("male_adult", "male_brisk", "male_gruff", "male_deep", "male_commander")[order % 5]
+        return ("male_elder", "male_deep", "male_gruff")[order % 3]
 
     male_cycle = ("male_adult", "male_brisk", "male_gruff", "male_deep", "male_young")
     female_cycle = ("female_warm", "female_warrior", "female_young", "female_soft", "female_mature")
@@ -213,6 +256,7 @@ class StremioAddonClient:
         self.tmdb_base = tmdb_base.rstrip("/")
         self.tmdb_api_key = tmdb_api_key
         self._meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._person_cache: dict[int, dict[str, Any]] = {}
 
     def list_presets(self) -> list[dict[str, str]]:
         return [{"id": a["id"], "name": a["name"], "kind": a["kind"]} for a in self.addons]
@@ -528,21 +572,63 @@ class StremioAddonClient:
                         )
                         cred = _fetch_json(cred_url, timeout=6.0)
                     gmap = {1: "female", 2: "male", 3: "non-binary"}
-                    for idx, c in enumerate((cred.get("cast") or [])[:limit_cast]):
-                        if not isinstance(c, dict):
-                            continue
+                    rel_raw = str(meta.get("releaseInfo") or meta.get("year") or "").strip()[:4]
+                    release_year = int(rel_raw) if rel_raw.isdigit() else 2026
+                    raw_cast = [c for c in (cred.get("cast") or [])[:limit_cast] if isinstance(c, dict)]
+                    pids_to_fetch = list(
+                        {
+                            pid
+                            for c in raw_cast
+                            if isinstance((pid := c.get("id")), int)
+                            and not isinstance(pid, bool)
+                            and pid > 0
+                            and pid not in self._person_cache
+                        }
+                    )
+                    if pids_to_fetch:
+                        def _fetch_person(pid: int) -> tuple[int, dict[str, Any]]:
+                            purl = f"{self.tmdb_base}/person/{pid}?api_key={urllib.parse.quote(tmdb_key, safe='')}"
+                            try:
+                                pdata = _fetch_json(purl, timeout=4.0)
+                                return pid, pdata if isinstance(pdata, dict) else {}
+                            except Exception:
+                                return pid, {}
+
+                        with ThreadPoolExecutor(max_workers=min(6, len(pids_to_fetch))) as pool:
+                            for pid, pinfo in pool.map(_fetch_person, pids_to_fetch):
+                                self._person_cache[pid] = pinfo
+
+                    for idx, c in enumerate(raw_cast):
                         actor = str(c.get("name") or "").strip()
                         character = str(c.get("character") or "").strip()
                         gender = gmap.get(c.get("gender"), "unknown")
+                        pid = c.get("id")
+                        pinfo = (
+                            self._person_cache.get(pid, {})
+                            if isinstance(pid, int) and not isinstance(pid, bool)
+                            else {}
+                        )
+                        if gender == "unknown" and pinfo.get("gender") in gmap:
+                            gender = gmap[pinfo["gender"]]
+                        bday = str(pinfo.get("birthday") or "")[:4]
+                        age: int | None = None
+                        if bday.isdigit():
+                            raw_age = release_year - int(bday)
+                            if 1 <= raw_age <= 105:
+                                age = raw_age
+                        if age is None:
+                            age = parse_character_age(character)
                         prof_path = str(c.get("profile_path") or "").strip()
+                        order_val = int(c.get("order", idx))
                         cast_entries.append(
                             {
                                 "actor": actor,
                                 "character": character,
                                 "gender": gender,
-                                "order": int(c.get("order", idx)),
+                                "age": age,
+                                "order": order_val,
                                 "suggested_archetype": suggest_archetype_for_credit(
-                                    gender, character, int(c.get("order", idx))
+                                    gender, character, order_val, age=age
                                 ),
                                 "profile_url": f"https://image.tmdb.org/t/p/w185{prof_path}" if prof_path else "",
                             }

@@ -105,7 +105,7 @@ class JobStore:
         subtitle_source: str = "autosub",
         audio_lang: str = "eng",
     ) -> dict[str, Any]:
-        if mode not in {"llm-cast", "cast-diarize", "auto-clone"}:
+        if mode not in {"llm-cast", "cast-diarize", "auto-clone", "clone-actors"}:
             raise ValueError(f"Unsupported dubbing mode: {mode}")
         if output_format not in {"mp4", "mkv", "mka"}:
             raise ValueError(f"Unsupported output_format: {output_format}")

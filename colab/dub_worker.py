@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -21,8 +22,12 @@ if str(WORK_DIR) not in sys.path:
 from dataclasses import asdict
 import json
 from diarizer import (
+    CAST_SPECS,
+    VOICE_BANK_DIR,
+    _write_wav_mono,
     build_khmer_cast_bank,
     estimate_voice_f0,
+    estimate_voice_zcr_hz,
     is_cue_f0_out_of_gender,
     select_better_take,
 )
@@ -191,6 +196,463 @@ def reconcile_cast_with_vocal_pitch(
 
     used_spks = set(new_speakers)
     new_map = {k: v for k, v in new_map.items() if k in used_spks}
+    return new_speakers, new_map
+
+
+def _lookup_speaker_age(spk: str, speaker_ages: dict[str, int] | None) -> int | None:
+    if not speaker_ages:
+        return None
+    if spk in speaker_ages and isinstance(speaker_ages[spk], int):
+        return speaker_ages[spk]
+    norm_spk = re.sub(r"[^a-z0-9]+", " ", spk.lower()).strip()
+    if not norm_spk:
+        return None
+    spk_toks = {t for t in norm_spk.split() if len(t) >= 3}
+    for k, age in speaker_ages.items():
+        if not isinstance(age, int):
+            continue
+        nk = re.sub(r"[^a-z0-9]+", " ", str(k).lower()).strip()
+        if nk == norm_spk or (spk_toks and (norm_spk in nk.split() or bool(spk_toks & set(nk.split())))):
+            return age
+    return None
+
+
+def _collect_speaker_slices(
+    cues: list[SubtitleCue],
+    cue_speakers: list[str],
+    vocals_wav: Path | None,
+    no_vocals_wav: Path | None = None,
+    actor_clips_vocals: Path | None = None,
+    actor_clips_no_vocals: Path | None = None,
+    actor_clips_meta: list[dict] | None = None,
+) -> dict[str, list[dict]]:
+    slices_by_spk: dict[str, list[dict]] = {}
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        has_sf = True
+    except ImportError:
+        import array
+        import wave
+
+        has_sf = False
+
+    def _rms_of(vals: list[float]) -> float:
+        return math.sqrt(sum(x * x for x in vals) / len(vals)) if vals else 0.0
+
+    def _add_slice(spk: str, clip_obj: object, v_sr: int, bg_obj: object | None) -> None:
+        if has_sf:
+            clip_np = clip_obj
+            if getattr(clip_np, "ndim", 1) > 1:
+                clip_np = clip_np.mean(axis=1)
+            n_samp = int(clip_np.size)
+            rms = float(np.sqrt(np.mean(clip_np * clip_np))) if n_samp else 0.0
+            if rms < 0.010 or n_samp < int(v_sr * 0.45):
+                return
+            if bg_obj is not None and getattr(bg_obj, "size", 0):
+                bg_np = bg_obj.mean(axis=1) if getattr(bg_obj, "ndim", 1) > 1 else bg_obj
+                bg_rms = float(np.sqrt(np.mean(bg_np * bg_np)))
+                snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
+            else:
+                snr_db = 12.0
+            clip_store: object = clip_np.astype(np.float32)
+        else:
+            clip_py: list[float] = clip_obj  # type: ignore[assignment]
+            n_samp = len(clip_py)
+            rms = _rms_of(clip_py)
+            if rms < 0.010 or n_samp < int(v_sr * 0.45):
+                return
+            if bg_obj:
+                bg_py: list[float] = bg_obj  # type: ignore[assignment]
+                bg_rms = _rms_of(bg_py)
+                snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
+            else:
+                snr_db = 12.0
+            clip_store = clip_py
+
+        f0 = estimate_voice_f0(clip_store, v_sr)
+        zcr = estimate_voice_zcr_hz(clip_store, v_sr)
+        slices_by_spk.setdefault(spk, []).append(
+            {
+                "clip": clip_store,
+                "sr": int(v_sr),
+                "dur_s": float(n_samp) / float(v_sr),
+                "rms": rms,
+                "snr_db": snr_db,
+                "f0": f0,
+                "zcr": zcr,
+            }
+        )
+
+    def _scan_wav_spans(
+        voc_p: Path,
+        nv_p: Path | None,
+        spans: list[tuple[str, int, int]],
+    ) -> None:
+        if not spans:
+            return
+        if has_sf:
+            nv_fh = sf.SoundFile(nv_p) if nv_p is not None and nv_p.is_file() else None
+            try:
+                with sf.SoundFile(voc_p) as v_fh:
+                    v_sr = v_fh.samplerate
+                    total_frames = len(v_fh)
+                    nv_total = len(nv_fh) if nv_fh is not None else 0
+                    for spk, s_ms, e_ms in spans:
+                        s_idx = max(0, int(v_sr * (s_ms / 1000.0)))
+                        e_idx = min(total_frames, int(v_sr * (e_ms / 1000.0)))
+                        frames = e_idx - s_idx
+                        if frames < int(v_sr * 0.45):
+                            continue
+                        v_fh.seek(s_idx)
+                        clip = v_fh.read(frames, dtype="float32")
+                        bg_clip = None
+                        if nv_fh is not None and s_idx + frames <= nv_total:
+                            nv_fh.seek(s_idx)
+                            bg_clip = nv_fh.read(frames, dtype="float32")
+                        _add_slice(spk, clip, v_sr, bg_clip)
+            finally:
+                if nv_fh is not None:
+                    nv_fh.close()
+        else:
+            def _read_wave_mono(wf: wave.Wave_read, start_f: int, frames_n: int) -> list[float]:
+                ch = wf.getnchannels()
+                wf.setpos(start_f)
+                pcm = array.array("h", wf.readframes(frames_n))
+                vals = [x / 32768.0 for x in pcm]
+                if ch > 1:
+                    vals = [sum(vals[k : k + ch]) / ch for k in range(0, len(vals), ch)]
+                return vals
+
+            nv_wf = wave.open(str(nv_p), "rb") if nv_p is not None and nv_p.is_file() else None
+            try:
+                with wave.open(str(voc_p), "rb") as v_wf:
+                    v_sr = v_wf.getframerate()
+                    total_frames = v_wf.getnframes()
+                    nv_total = nv_wf.getnframes() if nv_wf is not None else 0
+                    for spk, s_ms, e_ms in spans:
+                        s_idx = max(0, int(v_sr * (s_ms / 1000.0)))
+                        e_idx = min(total_frames, int(v_sr * (e_ms / 1000.0)))
+                        frames = e_idx - s_idx
+                        if frames < int(v_sr * 0.45):
+                            continue
+                        clip = _read_wave_mono(v_wf, s_idx, frames)
+                        bg_clip = (
+                            _read_wave_mono(nv_wf, s_idx, frames)
+                            if nv_wf is not None and s_idx + frames <= nv_total
+                            else None
+                        )
+                        _add_slice(spk, clip, v_sr, bg_clip)
+            finally:
+                if nv_wf is not None:
+                    nv_wf.close()
+
+    if actor_clips_vocals and Path(actor_clips_vocals).is_file() and actor_clips_meta:
+        ac_spans = [
+            (str(item.get("speaker") or "").strip(), int(item.get("start_ms") or 0), int(item.get("end_ms") or 0))
+            for item in actor_clips_meta
+            if str(item.get("speaker") or "").strip()
+        ]
+        _scan_wav_spans(
+            Path(actor_clips_vocals),
+            Path(actor_clips_no_vocals) if actor_clips_no_vocals else None,
+            ac_spans,
+        )
+
+    if vocals_wav is not None and Path(vocals_wav).is_file():
+        needed_from_shard = {s for s in cue_speakers if s not in slices_by_spk} if actor_clips_meta else None
+        if needed_from_shard is None or needed_from_shard:
+            cue_spans: list[tuple[str, int, int]] = []
+            for i, cue in enumerate(cues):
+                if i >= len(cue_speakers):
+                    break
+                spk = cue_speakers[i]
+                if needed_from_shard is not None and spk not in needed_from_shard:
+                    continue
+                if is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 550:
+                    continue
+                cue_spans.append((spk, cue.start_ms, min(cue.end_ms, cue.start_ms + 7000)))
+            _scan_wav_spans(
+                Path(vocals_wav),
+                Path(no_vocals_wav) if no_vocals_wav is not None else None,
+                cue_spans,
+            )
+
+    return slices_by_spk
+
+
+def resolve_voices_from_original_audio(
+    cues: list[SubtitleCue],
+    cue_speakers: list[str],
+    spk_to_arch: dict[str, str],
+    vocals_wav: Path | None,
+    no_vocals_wav: Path | None = None,
+    work_dir: Path | None = None,
+    locked_speakers: set[str] | list[str] | None = None,
+    speaker_ages: dict[str, int] | None = None,
+    clone_actors: bool = False,
+    voice_profile: str = "human",
+    actor_clips_vocals: Path | None = None,
+    actor_clips_no_vocals: Path | None = None,
+    actor_clips_meta: list[dict] | None = None,
+    voice_bank_dir: Path | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Match unlocked characters to Khmer Voice Bank by original F0/ZCR/age or clone clean actor composites."""
+    try:
+        import numpy as np
+
+        has_np = True
+    except ImportError:
+        has_np = False
+
+    cue_speakers, spk_to_arch = reconcile_cast_with_vocal_pitch(
+        cues=cues,
+        cue_speakers=cue_speakers,
+        spk_to_arch=spk_to_arch,
+        vocals_wav=vocals_wav,
+        locked_speakers=locked_speakers,
+    )
+    new_speakers = list(cue_speakers)
+    new_map = dict(spk_to_arch)
+    locked_set = set(locked_speakers or ())
+
+    slices_by_spk = _collect_speaker_slices(
+        cues=cues,
+        cue_speakers=new_speakers,
+        vocals_wav=vocals_wav,
+        no_vocals_wav=no_vocals_wav,
+        actor_clips_vocals=actor_clips_vocals,
+        actor_clips_no_vocals=actor_clips_no_vocals,
+        actor_clips_meta=actor_clips_meta,
+    )
+
+    used_candidates: set[str] = set()
+    match_queue: list[str] = []
+
+    for spk in sorted(new_map.keys()):
+        cur_val = str(new_map[spk] or "")
+        is_locked = (spk in locked_set) and cur_val not in {"auto_match", "clone_original"}
+        wants_clone = (cur_val == "clone_original") or (clone_actors and not is_locked)
+        if is_locked and not wants_clone:
+            if cur_val.startswith("cand:"):
+                used_candidates.add(Path(cur_val[5:]).name)
+            continue
+
+        if wants_clone:
+            spk_slices = slices_by_spk.get(spk, [])
+            clean_slices = [s for s in spk_slices if s["snr_db"] >= 2.5]
+            if sum(s["dur_s"] for s in clean_slices) < 1.0:
+                clean_slices = [s for s in spk_slices if s["snr_db"] >= 0.0]
+            if sum(s["dur_s"] for s in clean_slices) >= 0.9 and work_dir is not None:
+                ranked = sorted(clean_slices, key=lambda s: (round(s["snr_db"], 1), s["dur_s"]), reverse=True)
+                preferred = [s for s in ranked if s["dur_s"] >= 0.7] or ranked
+                picked: list[dict] = []
+                total_s = 0.0
+                for sl in preferred:
+                    if picked and total_s + sl["dur_s"] > 13.0:
+                        continue
+                    picked.append(sl)
+                    total_s += sl["dur_s"]
+                    if total_s >= 8.0:
+                        break
+                target_sr = picked[0]["sr"]
+                gap_len = int(round(0.15 * target_sr))
+                ref_dir = work_dir / "actor_refs"
+                ref_dir.mkdir(parents=True, exist_ok=True)
+                safe_spk = re.sub(r"[^A-Za-z0-9_]+", "_", spk).strip("_") or "actor"
+                ref_out = ref_dir / f"actor_{safe_spk}.wav"
+                if has_np:
+                    gap_np = np.zeros(gap_len, dtype=np.float32)
+                    parts_np: list[np.ndarray] = []
+                    for sl in picked:
+                        clip = np.asarray(sl["clip"], dtype=np.float32)
+                        if sl["sr"] != target_sr and clip.size > 1:
+                            n_out = max(1, int(round(clip.size * float(target_sr) / float(sl["sr"]))))
+                            clip = np.interp(
+                                np.linspace(0.0, clip.size - 1, n_out),
+                                np.arange(clip.size),
+                                clip,
+                            ).astype(np.float32)
+                        gain = min(0.1 / max(sl["rms"], 1e-6), 8.0)
+                        norm = np.clip(clip * gain, -0.85, 0.85).astype(np.float32)
+                        if parts_np:
+                            parts_np.append(gap_np)
+                        parts_np.append(norm)
+                    _write_wav_mono(ref_out, np.concatenate(parts_np), target_sr)
+                else:
+                    gap_py = [0.0] * gap_len
+                    parts_py: list[float] = []
+                    for sl in picked:
+                        clip_list = list(sl["clip"])
+                        if sl["sr"] != target_sr and len(clip_list) > 1:
+                            n_out = max(1, int(round(len(clip_list) * float(target_sr) / float(sl["sr"]))))
+                            ratio = float(len(clip_list) - 1) / float(max(1, n_out - 1))
+                            clip_list = [clip_list[min(len(clip_list) - 1, int(round(k * ratio)))] for k in range(n_out)]
+                        gain = min(0.1 / max(sl["rms"], 1e-6), 8.0)
+                        norm_py = [max(-0.85, min(0.85, float(x) * gain)) for x in clip_list]
+                        if parts_py:
+                            parts_py.extend(gap_py)
+                        parts_py.extend(norm_py)
+                    _write_wav_mono(ref_out, parts_py, target_sr)
+                mean_snr = float(statistics.mean(s["snr_db"] for s in picked))
+                new_map[spk] = f"ref:{ref_out}"
+                log(
+                    f"[clone-actor] Built clean actor reference for '{spk}' "
+                    f"({total_s:.1f}s from {len(picked)} clip(s), SNR={mean_snr:.1f}dB)"
+                )
+                continue
+            log(f"[clone-actor] '{spk}' has <0.9s clean audio; falling back to Voice Bank auto-match")
+        match_queue.append(spk)
+
+    if not match_queue:
+        return new_speakers, new_map
+
+    bdir = voice_bank_dir or VOICE_BANK_DIR
+    cand_dir = bdir / "candidates"
+    mpath = cand_dir / "manifest.json"
+    candidates: list[dict] = []
+    if mpath.is_file():
+        try:
+            raw_m = json.loads(mpath.read_text(encoding="utf-8"))
+            candidates = [
+                item
+                for item in (raw_m.get("voices") or [])
+                if isinstance(item, dict)
+                and item.get("local_file")
+                and (cand_dir / str(item["local_file"])).is_file()
+            ]
+        except ValueError:
+            candidates = []
+
+    if not candidates:
+        for spk in match_queue:
+            if new_map.get(spk) in {"auto_match", "clone_original"}:
+                obs_f0s = [s["f0"] for s in slices_by_spk.get(spk, []) if s["f0"] is not None]
+                med_f0 = float(statistics.median(obs_f0s)) if obs_f0s else None
+                is_fem = (med_f0 is not None and med_f0 >= 195.0) or any(
+                    t in spk.lower() for t in ("mrs", "ms", "queen", "girl", "mom", "woman")
+                )
+                new_map[spk] = "female_warm" if is_fem else "male_adult"
+        return new_speakers, new_map
+
+    cue_counts: dict[str, int] = {}
+    for s in new_speakers:
+        cue_counts[s] = cue_counts.get(s, 0) + 1
+    match_queue.sort(key=lambda s: (-cue_counts.get(s, 0), s))
+
+    age_order = {"child": 0, "young": 1, "adult": 2, "elder": 3}
+    valid_archs = set(CAST_SPECS.keys())
+
+    for spk in match_queue:
+        cur_val = str(new_map.get(spk) or "")
+        hint_arch = cur_val if cur_val in valid_archs else "male_adult"
+        spk_slices = slices_by_spk.get(spk, [])
+        clean_for_stats = [s for s in spk_slices if s["snr_db"] >= 3.0] or spk_slices
+        f0s = [float(s["f0"]) for s in clean_for_stats if s["f0"] is not None]
+        zcrs = [float(s["zcr"]) for s in clean_for_stats if s["zcr"] is not None]
+        actor_f0 = float(statistics.median(f0s)) if f0s else None
+        actor_zcr = float(statistics.median(zcrs)) if zcrs else None
+        tmdb_age = _lookup_speaker_age(spk, speaker_ages)
+
+        low_spk = spk.lower()
+        spk_toks = set(re.findall(r"[a-z]+", low_spk))
+        explicit_male = bool(
+            spk_toks & {"boy", "dad", "father", "mr", "sir", "king", "prince", "brother", "grandpa", "uncle", "man", "guy", "son"}
+        )
+        explicit_female = bool(
+            spk_toks & {"girl", "mom", "mother", "mrs", "ms", "miss", "queen", "princess", "sister", "grandma", "aunt", "woman", "lady", "daughter"}
+        )
+
+        is_fem = hint_arch.startswith("female_")
+        if cur_val in {"auto_match", "clone_original"}:
+            if explicit_male and not explicit_female:
+                is_fem = False
+            elif explicit_female and not explicit_male:
+                is_fem = True
+            elif actor_f0 is not None:
+                is_fem = actor_f0 >= 185.0
+        elif not is_fem and actor_f0 is not None and actor_f0 >= 205.0 and hint_arch != "male_boy" and not explicit_male and (tmdb_age is None or tmdb_age > 15):
+            is_fem = True
+        elif is_fem and actor_f0 is not None and actor_f0 <= 145.0 and not explicit_female:
+            is_fem = False
+        gender = "female" if is_fem else "male"
+        if (spk_toks & {"boy", "kid", "child", "girl"}) and (tmdb_age is None or tmdb_age <= 15):
+            target_age = "child" if (actor_f0 is None or actor_f0 >= 185.0) else "young"
+        elif "young" in spk_toks and tmdb_age is None:
+            target_age = "young"
+        elif spk_toks & {"elder", "grandpa", "grandfather", "grandma", "grandmother", "rinpoche", "old"}:
+            target_age = "elder"
+        elif tmdb_age is not None:
+            if tmdb_age <= 14:
+                target_age = "child"
+            elif tmdb_age <= 26:
+                target_age = "young"
+            elif tmdb_age >= 55:
+                target_age = "elder"
+            else:
+                target_age = "adult"
+        elif hint_arch in {"male_boy", "female_child"} and (actor_f0 is None or actor_f0 >= 175.0):
+            target_age = "child"
+        elif hint_arch in {"male_elder", "female_mature"} and (actor_f0 is None or actor_f0 <= 245.0):
+            target_age = "elder"
+        elif gender == "male":
+            if actor_f0 is not None and actor_f0 >= 198.0 and (actor_zcr or 600.0) >= 520.0:
+                target_age = "child"
+            elif (actor_f0 is not None and actor_f0 >= 162.0) or hint_arch == "male_young":
+                target_age = "young"
+            else:
+                target_age = "adult"
+        else:
+            if (actor_f0 is not None and actor_f0 >= 272.0) or hint_arch == "female_young":
+                target_age = "young"
+            elif actor_f0 is not None and actor_f0 <= 215.0:
+                target_age = "elder"
+            else:
+                target_age = "adult"
+
+        pool = [c for c in candidates if str(c.get("archetype") or "").startswith(f"{gender}_")]
+        if not pool:
+            pool = list(candidates)
+
+        best_score: tuple[float, str] | None = None
+        best_cand: dict | None = None
+        for c in pool:
+            fn = str(c["local_file"])
+            c_arch = str(c.get("archetype") or "")
+            c_f0 = float(c.get("f0_hz") or (135.0 if gender == "male" else 245.0))
+            c_zcr = float(c.get("zcr_hz") or 500.0)
+            c_age = str(c.get("age_group") or "adult")
+            f0_cost = (
+                abs(c_f0 - actor_f0)
+                if actor_f0 is not None
+                else abs(c_f0 - (135.0 if gender == "male" else 245.0)) * 0.3
+            )
+            zcr_cost = 0.035 * abs(c_zcr - actor_zcr) if (actor_zcr is not None and c.get("zcr_hz")) else 0.0
+            age_diff = abs(age_order.get(c_age, 2) - age_order.get(target_age, 2))
+            age_cost = 0.0 if age_diff == 0 else (24.0 if age_diff == 1 else 85.0)
+            if (c_age == "child") != (target_age == "child"):
+                age_cost += 35.0
+            style_bonus = -14.0 if c_arch == hint_arch else 0.0
+            profile_bonus = -5.0 if c.get("source_kind") == voice_profile else 0.0
+            reuse_penalty = 65.0 if fn in used_candidates else 0.0
+            total_cost = f0_cost + zcr_cost + age_cost + style_bonus + profile_bonus + reuse_penalty
+            key = (round(total_cost, 3), fn)
+            if best_score is None or key < best_score:
+                best_score = key
+                best_cand = c
+
+        assert best_cand is not None
+        chosen_fn = str(best_cand["local_file"])
+        used_candidates.add(chosen_fn)
+        new_map[spk] = f"cand:{chosen_fn}"
+        chosen_f0 = float(best_cand.get("f0_hz") or 0.0)
+        f0_txt = f"{actor_f0:.0f}Hz" if actor_f0 is not None else "n/a"
+        log(
+            f"[cast-match] Matched '{spk}' (gender={gender}, age={tmdb_age or target_age}, F0={f0_txt}) "
+            f"-> cand:{chosen_fn} ({best_cand.get('archetype')}, {chosen_f0:.0f}Hz)"
+        )
+
     return new_speakers, new_map
 
 
@@ -636,7 +1098,7 @@ def build_cue_references(
     vocals_wav: Path,
     cues: list,
     refs_dir: Path,
-    min_ms: int = 2200,
+    min_ms: int = 1200,
     max_ms: int = 9000,
     min_rms: float = 0.012,
 ) -> dict[int, str]:
@@ -646,7 +1108,7 @@ def build_cue_references(
 
     refs_dir.mkdir(parents=True, exist_ok=True)
     per_cue: dict[int, str] = {}
-    best_fallback: tuple[float, str] | None = None
+    ref_times: list[tuple[int, str]] = []
 
     with sf.SoundFile(vocals_wav) as fh:
         v_sr = fh.samplerate
@@ -670,14 +1132,12 @@ def build_cue_references(
             ref_path = refs_dir / f"ref_{cue.index:04d}.wav"
             sf.write(ref_path, clip, v_sr)
             per_cue[cue.index] = str(ref_path)
-            score = min(len(clip) / v_sr, 8.0) * rms
-            if best_fallback is None or score > best_fallback[0]:
-                best_fallback = (score, str(ref_path))
+            ref_times.append((int(cue.start_ms), str(ref_path)))
 
-    if best_fallback is not None:
+    if ref_times:
         for cue in cues:
             if cue.index not in per_cue and not is_passthrough_vocal_cue(cue.text):
-                per_cue[cue.index] = best_fallback[1]
+                per_cue[cue.index] = min(ref_times, key=lambda it: abs(it[0] - int(cue.start_ms)))[1]
     log(f"[clone] Prepared {len(set(per_cue.values()))} vocal reference slice(s) covering {len(per_cue)}/{len(cues)} cues")
     return per_cue
 
@@ -720,6 +1180,10 @@ def main() -> None:
     parser.add_argument("--auto-clone", action="store_true", help="Clone actor voice per cue from separated vocals")
     parser.add_argument("--cast-diarize", action="store_true", help="Diarize speakers and lock native Khmer cast voices")
     parser.add_argument("--cast-plan", default=None, help="Pre-tagged JSON cast plan from LLM tagger")
+    parser.add_argument("--clone-actors", action="store_true", help="Clone each LLM-tagged character's voice from clean composite original vocals")
+    parser.add_argument("--voice-profile", default="human", help="Preferred voice bank source_kind: human or animation")
+    parser.add_argument("--actor-clips-audio", default=None, help="Optional pre-sliced cross-shard solo clips audio file")
+    parser.add_argument("--actor-clips-meta", default=None, help="Optional JSON index for --actor-clips-audio")
     parser.add_argument("--bed-volume", type=float, default=None, help="Background M&E volume (default: 1.30 with --separate, 0.38 without)")
     parser.add_argument("--optimize", action="store_true")
     parser.add_argument("--audio-lang", default="eng", help="Preferred source audio language tag")
@@ -741,7 +1205,7 @@ def main() -> None:
             shutil.rmtree(broken_dir, ignore_errors=True)
         restored_from_drive = restore_drive_cache(drive_tar, local_hf)
 
-    need_demucs = args.separate or args.auto_clone or args.cast_diarize
+    need_demucs = args.separate or args.auto_clone or args.cast_diarize or args.clone_actors
     ensure_deps(need_demucs=need_demucs)
 
     import numpy as np
@@ -830,13 +1294,49 @@ def main() -> None:
         cue_speakers = cast_plan["speakers"]
         cue_deliveries = cast_plan.get("deliveries") or ["normal"] * len(cues)
         spk_to_arch = cast_plan["speaker_to_archetype"]
-        if vocals_wav is not None:
-            cue_speakers, spk_to_arch = reconcile_cast_with_vocal_pitch(
+        ac_voc: Path | None = None
+        ac_no_voc: Path | None = None
+        ac_meta: list[dict] | None = None
+        if (
+            args.actor_clips_audio
+            and Path(args.actor_clips_audio).is_file()
+            and args.actor_clips_meta
+            and Path(args.actor_clips_meta).is_file()
+        ):
+            ac_orig_wav = work_dir / "actor_clips_orig.wav"
+            run_cmd(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    args.actor_clips_audio,
+                    "-vn",
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    str(ac_orig_wav),
+                ]
+            )
+            ac_no_voc, ac_voc = separate_stems(ac_orig_wav, work_dir / "actor_demucs")
+            ac_meta = json.loads(Path(args.actor_clips_meta).read_text(encoding="utf-8"))
+        if vocals_wav is not None or ac_voc is not None:
+            cue_speakers, spk_to_arch = resolve_voices_from_original_audio(
                 cues=cues,
                 cue_speakers=cue_speakers,
                 spk_to_arch=spk_to_arch,
                 vocals_wav=vocals_wav,
+                no_vocals_wav=no_vocals_wav if need_demucs else None,
+                work_dir=work_dir,
                 locked_speakers=cast_plan.get("locked_speakers"),
+                speaker_ages=cast_plan.get("speaker_ages"),
+                clone_actors=bool(args.clone_actors),
+                voice_profile=str(args.voice_profile or "human"),
+                actor_clips_vocals=ac_voc,
+                actor_clips_no_vocals=ac_no_voc,
+                actor_clips_meta=ac_meta,
             )
         windows = compute_cue_windows(cues, speakers=cue_speakers)
         log(f"[cast] Loaded LLM cast plan ({len(spk_to_arch)} speakers): {spk_to_arch}")
@@ -893,10 +1393,12 @@ def main() -> None:
             )
             for i in range(len(cue_speakers))
             if cue_speakers[i] in spk_to_arch
+            and not str(spk_to_arch[cue_speakers[i]]).startswith("ref:")
         }
-        cast_bank = build_khmer_cast_bank(
-            model, sr, cast_requests, work_dir / "cast", trim_silence
-        )
+        if cast_requests:
+            cast_bank = build_khmer_cast_bank(
+                model, sr, cast_requests, work_dir / "cast", trim_silence
+            )
 
     timeline = np.zeros(int(sr * (total_ms / 1000.0)) + sr, dtype=np.float32)
     dubbed_spans_ms: list[tuple[int, int]] = []
@@ -913,11 +1415,14 @@ def main() -> None:
             spoken = normalize_khmer_for_tts(cue.text)
             if not spoken:
                 continue
-            using_cast = bool((cast_plan or args.cast_diarize) and cast_bank and idx < len(cue_speakers))
+            using_cast = bool((cast_plan or args.cast_diarize) and spk_to_arch and idx < len(cue_speakers))
             if using_cast:
                 arch = spk_to_arch[cue_speakers[idx]]
                 deliv = cue_deliveries[idx] if idx < len(cue_deliveries) else "normal"
-                p_wav, _p_text = cast_bank.get((arch, deliv)) or cast_bank[(arch, "normal")]
+                if arch.startswith("ref:"):
+                    p_wav = arch[4:]
+                else:
+                    p_wav, _p_text = cast_bank.get((arch, deliv)) or cast_bank[(arch, "normal")]
                 gen_kwargs = {
                     "text": spoken,
                     "reference_wav_path": p_wav,
@@ -938,7 +1443,7 @@ def main() -> None:
 
             wav = np.asarray(model.generate(**gen_kwargs), dtype=np.float32).squeeze()
             wav = trim_silence(wav, sr)
-            if using_cast and arch and len(wav) >= int(sr * 0.4):
+            if using_cast and arch and not arch.startswith("ref:") and len(wav) >= int(sr * 0.4):
                 cue_f0 = estimate_voice_f0(wav, sr)
                 if is_cue_f0_out_of_gender(arch, cue_f0):
                     retry_kwargs = dict(gen_kwargs)

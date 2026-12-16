@@ -122,6 +122,8 @@ def build_metadata_cast_context(
             desc = f"{canon_key} (character"
         if gender in {"male", "female"}:
             desc += f", {gender}"
+        if isinstance(entry.get("age"), int):
+            desc += f", age {entry['age']}"
         if arch in VALID_ARCHETYPES:
             desc += f" -> prefer {arch}"
         desc += ")"

@@ -178,8 +178,10 @@ class DubQueueWorker:
             effective_cast = dict(job.get("cast_map") or {})
             if is_series_ep:
                 effective_cast = {**self.store.get_series_cast(media_id_str), **effective_cast}
-            if job["mode"] == "llm-cast":
+            if job["mode"] in {"llm-cast", "clone-actors"}:
                 cmd.append("--llm-cast")
+                if job["mode"] == "clone-actors":
+                    cmd.append("--clone-actors")
                 if effective_cast:
                     cmd.extend(["--cast-overrides", json.dumps(effective_cast, ensure_ascii=False)])
             elif job["mode"] == "cast-diarize":

@@ -295,6 +295,63 @@ def estimate_voice_f0(audio: Any, sr: int) -> float | None:
     return float(statistics.median(f0_vals))
 
 
+def estimate_voice_zcr_hz(audio: Any, sr: int) -> float | None:
+    """Estimate median voiced zero-crossing frequency (Hz) as vocal-tract brightness proxy."""
+    import math
+    import statistics
+
+    if sr <= 0:
+        return None
+    try:
+        import numpy as np
+
+        arr_np = np.asarray(audio, dtype=np.float32)
+        if arr_np.ndim > 1:
+            arr_np = arr_np.mean(axis=1)
+        if sr > 16000:
+            step = max(1, sr // 12000)
+            arr_np = arr_np[::step]
+            sr = sr // step
+        n_samples = int(arr_np.size)
+        has_np = True
+    except ImportError:
+        arr_py = [float(x) for x in audio]
+        if sr > 16000:
+            step = max(1, sr // 12000)
+            arr_py = arr_py[::step]
+            sr = sr // step
+        n_samples = len(arr_py)
+        has_np = False
+
+    if sr <= 0 or n_samples < int(sr * 0.12):
+        return None
+    frame_len = max(128, int(sr * 0.04))
+    hop = max(64, int(sr * 0.015))
+    zcrs: list[float] = []
+    if has_np:
+        import numpy as np
+
+        for start in range(0, n_samples - frame_len + 1, hop):
+            frame = arr_np[start : start + frame_len]
+            if float(np.sqrt(np.mean(frame * frame))) < 0.012:
+                continue
+            centered = frame - float(np.mean(frame))
+            crossings = int(np.sum((centered[:-1] >= 0.0) != (centered[1:] >= 0.0)))
+            zcrs.append(crossings * float(sr) / (2.0 * float(frame_len)))
+    else:
+        for start in range(0, n_samples - frame_len + 1, hop):
+            frame = arr_py[start : start + frame_len]
+            if math.sqrt(sum(x * x for x in frame) / frame_len) < 0.012:
+                continue
+            mean_v = sum(frame) / frame_len
+            c = [x - mean_v for x in frame]
+            crossings = sum(1 for i in range(frame_len - 1) if (c[i] >= 0.0) != (c[i + 1] >= 0.0))
+            zcrs.append(crossings * float(sr) / (2.0 * float(frame_len)))
+    if not zcrs:
+        return None
+    return round(float(statistics.median(zcrs)), 1)
+
+
 def resolve_candidate_filename(cand_name: str, bank_dir: Path | None = None) -> str:
     """Resolve legacy renamed candidate filenames through candidates/aliases.json."""
     safe = Path(str(cand_name or "").strip()).name

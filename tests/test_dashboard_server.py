@@ -497,6 +497,42 @@ class TestDashboardServer(unittest.TestCase):
                 with urllib.request.urlopen(alias_sc_req) as ascr:
                     self.assertEqual(ascr.status, 200)
                     self.assertEqual(json.loads(ascr.read().decode())["saved_cast"]["Ye_Wenjie"], "cand:male_boy__cand2.wav")
+
+                clone_job_req = urllib.request.Request(
+                    f"{base}/api/jobs",
+                    data=json.dumps({
+                        "title": "Clone Actors Mode Test",
+                        "media_id": "tt0074030",
+                        "video_url": "https://cdn.example/clone.mp4",
+                        "mode": "clone-actors",
+                        "cast_overrides": {
+                            "Hero": "clone_original",
+                            "Sidekick": "auto_match",
+                        },
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(clone_job_req) as cjr:
+                    self.assertEqual(cjr.status, 201)
+                    cdata = json.loads(cjr.read().decode())
+                    self.assertEqual(cdata["mode"], "clone-actors")
+                    self.assertEqual(cdata["cast_map"], {"Hero": "clone_original", "Sidekick": "auto_match"})
+
+                clone_sc_req = urllib.request.Request(
+                    f"{base}/api/series-cast",
+                    data=json.dumps({
+                        "media_id": "tt13016388:1:3",
+                        "cast_map": {"Saul_Durand": "clone_original", "Auggie": "auto_match"},
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(clone_sc_req) as cscr:
+                    self.assertEqual(cscr.status, 200)
+                    csdata = json.loads(cscr.read().decode())
+                    self.assertEqual(csdata["saved_cast"]["Saul_Durand"], "clone_original")
+                    self.assertEqual(csdata["saved_cast"]["Auggie"], "auto_match")
             finally:
                 server.shutdown()
                 server.server_close()

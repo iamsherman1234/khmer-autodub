@@ -13,9 +13,11 @@ from stremio_addon_client import (
     StremioAddonClient,
     load_configured_addons,
     normalize_addon_base,
+    parse_character_age,
     parse_resolution_p,
     parse_size_gb,
     split_media_base_and_episode,
+    suggest_archetype_for_credit,
 )
 
 
@@ -260,6 +262,73 @@ class TestStremioAddonClient(unittest.TestCase):
         self.assertEqual(series_meta["imdb_id"], "tt12637874")
         self.assertEqual(series_meta["title"], "Fallout")
         self.assertEqual(series_meta["cast"][0]["actor"], "Ella Purnell")
+
+    def test_tmdb_person_age_enrichment_and_age_aware_archetype(self) -> None:
+        client = StremioAddonClient(tmdb_api_key="test_tmdb_key")
+
+        def _fake_fetch(url: str, timeout: float = 7.0):
+            if "v3-cinemeta.strem.io" in url:
+                return {
+                    "meta": {
+                        "id": "tt6262770",
+                        "name": "Tenzing",
+                        "year": "2026",
+                        "moviedb_id": 999111,
+                    }
+                }
+            if "/movie/999111/credits" in url:
+                return {
+                    "cast": [
+                        {"id": 101, "name": "Kid Actor", "character": "Little Climber", "gender": 2, "order": 0},
+                        {"id": 102, "name": "Young Actress", "character": "Daughter", "gender": 1, "order": 1},
+                        {"id": 103, "name": "Teen Actor", "character": "Apprentice", "gender": 2, "order": 2},
+                        {"id": 104, "name": "Senior Actor", "character": "Village Head", "gender": 2, "order": 3},
+                        {"id": 105, "name": "Elder Actress", "character": "Queen Mother", "gender": 1, "order": 4},
+                    ]
+                }
+            if "/person/101" in url:
+                return {"id": 101, "birthday": "2015-03-10", "gender": 2}
+            if "/person/102" in url:
+                return {"id": 102, "birthday": "2005-08-19", "gender": 1}
+            if "/person/103" in url:
+                return {"id": 103, "birthday": "2005-01-12", "gender": 2}
+            if "/person/104" in url:
+                return {"id": 104, "birthday": "1959-04-02", "gender": 2}
+            if "/person/105" in url:
+                return {"id": 105, "birthday": "1956-11-21", "gender": 1}
+            return {}
+
+        with patch("stremio_addon_client._fetch_json", side_effect=_fake_fetch):
+            meta = client.get_media_metadata("tt6262770", "movie")
+        cast = meta["cast"]
+        self.assertEqual([c["age"] for c in cast], [11, 21, 21, 67, 70])
+        self.assertEqual(cast[0]["suggested_archetype"], "male_boy")
+        self.assertEqual(cast[1]["suggested_archetype"], "female_soft")
+        self.assertEqual(cast[2]["suggested_archetype"], "male_young")
+        self.assertEqual(cast[3]["suggested_archetype"], "male_elder")
+        self.assertEqual(cast[4]["suggested_archetype"], "female_mature")
+
+        henderson = suggest_archetype_for_credit("female", "Jill Henderson", order=10, age=47)
+        self.assertTrue(henderson.startswith("female_"))
+        self.assertNotEqual(henderson, "female_child")
+        self.assertEqual(parse_character_age("Boy Tenzing (9 Yrs)"), 9)
+        self.assertEqual(parse_character_age("Young Dawa (19–25 Yrs)"), 22)
+        self.assertEqual(
+            suggest_archetype_for_credit("female", "Young Dawa (19–25 Yrs)", order=0, age=None),
+            "female_young",
+        )
+        self.assertEqual(
+            suggest_archetype_for_credit("female", "Young Dawa (19–25 Yrs)", order=1, age=None),
+            "female_soft",
+        )
+        self.assertEqual(
+            suggest_archetype_for_credit("female", "Young Dawa", order=0, age=None),
+            "female_young",
+        )
+        self.assertEqual(
+            suggest_archetype_for_credit("female", "Daughter", order=0, age=None),
+            "female_child",
+        )
 
 
 if __name__ == "__main__":

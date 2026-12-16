@@ -358,6 +358,110 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
             self.assertEqual(bank[("male_adult", "normal")], bank[("male_adult", "urgent")])
             self.assertEqual(bank[("male_adult", "normal")][1], "ប្រយោគពិត")
 
+    def test_resolve_voices_from_original_audio_auto_match_and_clone_actors(self) -> None:
+        from srt_utils import SubtitleCue
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.2 * sr)
+            child_seg = _synth_tone(235.0, sr=sr, dur_sec=1.2)
+            adult_seg = _synth_tone(132.0, sr=sr, dur_sec=1.2)
+            elder_seg = _synth_tone(95.0, sr=sr, dur_sec=1.2)
+            fem_seg = _synth_tone(255.0, sr=sr, dur_sec=1.2)
+            short_adult_seg = _synth_tone(132.0, sr=sr, dur_sec=0.4)
+
+            samples = (
+                sil
+                + child_seg
+                + sil
+                + adult_seg
+                + sil
+                + elder_seg
+                + sil
+                + fem_seg
+                + sil
+                + short_adult_seg
+                + sil
+            )
+            voc_p = root / "vocals.wav"
+            _write_wav_mono(voc_p, samples, sr)
+
+            bank_dir = root / "voice_bank"
+            cand_dir = bank_dir / "candidates"
+            cand_dir.mkdir(parents=True)
+            for fn in (
+                "male_boy__c1.wav",
+                "male_adult__c2.wav",
+                "male_elder__c3.wav",
+                "female_warm__c4.wav",
+                "female_child__c5.wav",
+            ):
+                _write_wav_mono(cand_dir / fn, _synth_tone(130.0, sr=sr, dur_sec=0.5), sr)
+            (cand_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_boy", "local_file": "male_boy__c1.wav", "f0_hz": 230.0, "zcr_hz": 550.0, "age_group": "child", "source_kind": "human"},
+                            {"archetype": "male_adult", "local_file": "male_adult__c2.wav", "f0_hz": 135.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "male_elder", "local_file": "male_elder__c3.wav", "f0_hz": 96.0, "zcr_hz": 320.0, "age_group": "elder", "source_kind": "human"},
+                            {"archetype": "female_warm", "local_file": "female_warm__c4.wav", "f0_hz": 250.0, "zcr_hz": 600.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "female_child", "local_file": "female_child__c5.wav", "f0_hz": 265.0, "zcr_hz": 650.0, "age_group": "child", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cues = [
+                SubtitleCue(index=1, start_ms=200, end_ms=1400, text="កូន"),
+                SubtitleCue(index=2, start_ms=1600, end_ms=2800, text="បង"),
+                SubtitleCue(index=3, start_ms=3000, end_ms=4200, text="តា"),
+                SubtitleCue(index=4, start_ms=4400, end_ms=5600, text="ម៉ាក់"),
+                SubtitleCue(index=5, start_ms=5800, end_ms=6200, text="បាទ"),
+            ]
+            spks = ["Boy_Hero", "Lead_Man", "Grandpa", "Locked_Mom", "Lead_Man"]
+            s2a = {
+                "Boy_Hero": "auto_match",
+                "Lead_Man": "auto_match",
+                "Grandpa": "auto_match",
+                "Locked_Mom": "cand:female_warm__c4.wav",
+            }
+            _, matched = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=spks,
+                spk_to_arch=s2a,
+                vocals_wav=voc_p,
+                work_dir=root / "work_match",
+                locked_speakers={"Locked_Mom"},
+                speaker_ages={"Boy_Hero": 11, "Lead_Man": 38, "Grandpa": 68},
+                voice_bank_dir=bank_dir,
+            )
+            self.assertEqual(matched["Boy_Hero"], "cand:male_boy__c1.wav")
+            self.assertEqual(matched["Lead_Man"], "cand:male_adult__c2.wav")
+            self.assertEqual(matched["Grandpa"], "cand:male_elder__c3.wav")
+            self.assertEqual(matched["Locked_Mom"], "cand:female_warm__c4.wav")
+            self.assertEqual(len({matched["Boy_Hero"], matched["Lead_Man"], matched["Grandpa"]}), 3)
+
+            new_spks_clone, cloned_map = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=spks,
+                spk_to_arch={"Boy_Hero": "male_boy", "Lead_Man": "male_adult", "Grandpa": "male_elder", "Locked_Mom": "cand:female_warm__c4.wav"},
+                vocals_wav=voc_p,
+                work_dir=root / "work_clone",
+                locked_speakers={"Locked_Mom"},
+                clone_actors=True,
+                voice_bank_dir=bank_dir,
+            )
+            self.assertTrue(cloned_map["Lead_Man"].startswith("ref:"))
+            self.assertTrue(cloned_map["Boy_Hero"].startswith("ref:"))
+            self.assertEqual(cloned_map["Locked_Mom"], "cand:female_warm__c4.wav")
+            ref_samples, _ = _read_wav_mono(Path(cloned_map["Lead_Man"][4:]))
+            rms = math.sqrt(sum(x * x for x in ref_samples) / len(ref_samples))
+            self.assertGreater(rms, 0.05)
+            self.assertLess(rms, 0.16)
+            self.assertEqual(new_spks_clone[1], new_spks_clone[4])
+
 
 if __name__ == "__main__":
     unittest.main()

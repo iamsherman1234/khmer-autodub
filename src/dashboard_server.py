@@ -109,7 +109,7 @@ def make_handler(
 
     def _normalize_cast_choice(raw_val: str) -> str:
         val = str(raw_val or "").strip()
-        if val in VALID_ARCHETYPES:
+        if val in VALID_ARCHETYPES or val in {"auto_match", "clone_original"}:
             return val
         if not val.startswith("cand:"):
             return ""

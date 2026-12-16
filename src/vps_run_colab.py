@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -28,6 +29,7 @@ if str(SRC_DIR) not in sys.path:
 from autosub_client import AutosubClient
 from colab_pool import ColabPool, ColabProfile, find_duplicate_emails, safe_stop_colab_session
 from env_utils import read_env_value
+from khmer_text import is_passthrough_vocal_cue
 from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
 from media_utils import (
     PIXELDRAIN_SAFE_MAX_BYTES,
@@ -524,7 +526,7 @@ def _resolve_cand_alias(cand_name: str, bank_root: Path | None = None) -> str:
 
 
 def _is_valid_cast_target(val: str) -> bool:
-    if val in VALID_ARCHETYPES:
+    if val in VALID_ARCHETYPES or val in {"clone_original", "auto_match"}:
         return True
     if not val.startswith("cand:"):
         return False
@@ -568,6 +570,8 @@ def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None)
                         arch = nv
                         break
         if arch and _is_valid_cast_target(arch):
+            if arch == "auto_match":
+                continue
             locked.add(spk)
             if spk_map[spk] != arch:
                 spk_map[spk] = arch
@@ -645,6 +649,27 @@ def load_or_build_cast_plan(
         for c in (metadata_cast or [])[:12]
         if isinstance(c, dict)
     )
+    speaker_ages: dict[str, int] = {}
+    for entry in (metadata_cast or []):
+        if not isinstance(entry, dict) or not isinstance(entry.get("age"), int):
+            continue
+        ch = re.sub(r"\([^)]*\)", "", str(entry.get("character") or "")).strip() or str(entry.get("actor") or "").strip()
+        key = re.sub(r"\s+", "_", ch)
+        if key:
+            speaker_ages[key] = int(entry["age"])
+
+    def _finalize_cast_out(plan_dict: dict) -> Path:
+        eff = _apply_cast_overrides(plan_dict, cast_overrides)
+        if speaker_ages:
+            eff = dict(eff)
+            eff["speaker_ages"] = speaker_ages
+        print(
+            f"[llm-cast] Cast map ({len(eff['cues'])} merged cues): {eff['speaker_to_archetype']}",
+            flush=True,
+        )
+        out_path.write_text(json.dumps(eff, ensure_ascii=False), encoding="utf-8")
+        return out_path
+
     ver_tag = f"|v2|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else ""
     digest = hashlib.sha256(
         srt_local.read_bytes() + f"|llm-cast|{max_seconds}{ver_tag}".encode("utf-8")
@@ -660,13 +685,7 @@ def load_or_build_cast_plan(
                     f"[llm-cast] Loaded cached cast plan ({len(spk_map)} speakers, {len(cached['cues'])} cues)",
                     flush=True,
                 )
-                effective = _apply_cast_overrides(cached, cast_overrides)
-                print(
-                    f"[llm-cast] Cast map ({len(effective['cues'])} merged cues): {effective['speaker_to_archetype']}",
-                    flush=True,
-                )
-                out_path.write_text(json.dumps(effective, ensure_ascii=False), encoding="utf-8")
-                return out_path
+                return _finalize_cast_out(cached)
         except ValueError:
             pass
 
@@ -679,13 +698,7 @@ def load_or_build_cast_plan(
                 flush=True,
             )
             cache_file.write_text(json.dumps(shared, ensure_ascii=False), encoding="utf-8")
-            effective = _apply_cast_overrides(shared, cast_overrides)
-            print(
-                f"[llm-cast] Cast map ({len(effective['cues'])} merged cues): {effective['speaker_to_archetype']}",
-                flush=True,
-            )
-            out_path.write_text(json.dumps(effective, ensure_ascii=False), encoding="utf-8")
-            return out_path
+            return _finalize_cast_out(shared)
         if shared:
             print("[llm-cast] Ignoring stale shared cast plan without TMDB characters; re-tagging...", flush=True)
 
@@ -721,13 +734,7 @@ def load_or_build_cast_plan(
     cache_file.write_text(json.dumps(plan_obj, ensure_ascii=False), encoding="utf-8")
     if autosub_key and max_seconds is None:
         AutosubClient().save_cast_plan(autosub_key, plan_obj)
-    effective = _apply_cast_overrides(plan_obj, cast_overrides)
-    print(
-        f"[llm-cast] Cast map ({len(effective['cues'])} merged cues): {effective['speaker_to_archetype']}",
-        flush=True,
-    )
-    out_path.write_text(json.dumps(effective, ensure_ascii=False), encoding="utf-8")
-    return out_path
+    return _finalize_cast_out(plan_obj)
 
 
 def _cached_source_path(video_url: str, cache_dir: Path) -> Path:
@@ -875,6 +882,163 @@ def _run_colab_asr(
         safe_stop_colab_session(args.colab_bin, asr_session, colab_env)
 
 
+def build_voice_bank_bundle(voice_bank_dir: Path, bank_root: Path, cache_dir: Path) -> Path | None:
+    """Pack studio anchors and all 66 candidate WAVs/manifests into one cached tar archive."""
+    items: list[tuple[Path, str]] = []
+    if voice_bank_dir.is_dir():
+        for wav_p in sorted(voice_bank_dir.glob("*.wav")):
+            items.append((wav_p, wav_p.name))
+        for fn in ("manifest.json", "active_selections.json"):
+            fp = voice_bank_dir / fn
+            if fp.is_file():
+                items.append((fp, fn))
+    cand_dir = bank_root / "candidates"
+    if cand_dir.is_dir():
+        for wav_p in sorted(cand_dir.glob("*.wav")):
+            items.append((wav_p, f"candidates/{wav_p.name}"))
+        for fn in ("manifest.json", "aliases.json"):
+            fp = cand_dir / fn
+            if fp.is_file():
+                items.append((fp, f"candidates/{fn}"))
+    if not items:
+        return None
+
+    sig = hashlib.sha256()
+    for p, arcname in items:
+        st = p.stat()
+        sig.update(f"{arcname}|{st.st_size}|{st.st_mtime_ns};".encode("utf-8"))
+    bundle_hash = sig.hexdigest()[:14]
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    bundle_path = cache_dir / f"vb_bundle_{bundle_hash}.tar"
+    if bundle_path.is_file() and bundle_path.stat().st_size > 0:
+        return bundle_path
+
+    for old_b in cache_dir.glob("vb_bundle_*.tar"):
+        old_b.unlink(missing_ok=True)
+    tmp_tar = cache_dir / f"vb_bundle_{bundle_hash}.tar.tmp"
+    with tarfile.open(tmp_tar, "w") as tf:
+        for p, arcname in items:
+            tf.add(p, arcname=arcname, recursive=False)
+    tmp_tar.replace(bundle_path)
+    return bundle_path
+
+
+def build_global_actor_clips(
+    audio_m4a: Path,
+    base_cues: list[dict],
+    speakers: list[str],
+    out_m4a: Path,
+    out_json: Path,
+) -> bool:
+    """Stitch up to 6 clean solo vocal windows per character across the whole film for cross-shard consistency."""
+    import wave
+
+    if not audio_m4a.is_file() or not base_cues or not speakers:
+        return False
+    dur_ms = probe_media_duration_ms(audio_m4a)
+    if dur_ms <= 0:
+        return False
+
+    by_spk: dict[str, list[tuple[int, int, int, int]]] = {}
+    n_cues = min(len(base_cues), len(speakers))
+    for i in range(n_cues):
+        c = base_cues[i]
+        spk = str(speakers[i] or "").strip()
+        if not spk or is_passthrough_vocal_cue(str(c.get("text") or "")):
+            continue
+        s_ms = max(0, int(c.get("start_ms") or 0))
+        e_ms = min(dur_ms, int(c.get("end_ms") or 0))
+        c_dur = e_ms - s_ms
+        if c_dur < 800:
+            continue
+        prev_end = int(base_cues[i - 1]["end_ms"]) if i > 0 else 0
+        next_start = int(base_cues[i + 1]["start_ms"]) if i + 1 < len(base_cues) else dur_ms
+        gap = max(0, min(s_ms - prev_end, next_start - e_ms))
+        by_spk.setdefault(spk, []).append((min(c_dur, 5500), gap, s_ms, min(e_ms, s_ms + 6500)))
+
+    if not by_spk:
+        return False
+
+    sr = 24000
+    gap_bytes = b"\x00\x00" * int(round(0.2 * sr))
+    meta_rows: list[dict] = []
+    cur_frames = 0
+
+    with tempfile.TemporaryDirectory(prefix="actor_clips_") as td_str:
+        td = Path(td_str)
+        stitched_wav = td / "actor_clips.wav"
+        with wave.open(str(stitched_wav), "wb") as wf_out:
+            wf_out.setnchannels(1)
+            wf_out.setsampwidth(2)
+            wf_out.setframerate(sr)
+
+            for spk in sorted(by_spk.keys()):
+                cands = sorted(by_spk[spk], key=lambda item: (item[0], item[1]), reverse=True)
+                tot_ms = 0
+                picked = 0
+                for _c_dur, _gap, s_ms, e_ms in cands:
+                    if picked >= 6 or tot_ms >= 22000:
+                        break
+                    seg_wav = td / f"seg_{picked}.wav"
+                    subprocess.check_call(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-ss",
+                            f"{s_ms / 1000.0:.3f}",
+                            "-t",
+                            f"{(e_ms - s_ms) / 1000.0:.3f}",
+                            "-i",
+                            str(audio_m4a),
+                            "-vn",
+                            "-ac",
+                            "1",
+                            "-ar",
+                            str(sr),
+                            "-c:a",
+                            "pcm_s16le",
+                            str(seg_wav),
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    with wave.open(str(seg_wav), "rb") as wf_in:
+                        pcm = wf_in.readframes(wf_in.getnframes())
+                    n_frames = len(pcm) // 2
+                    if n_frames <= 0:
+                        continue
+                    if cur_frames > 0:
+                        wf_out.writeframes(gap_bytes)
+                        cur_frames += len(gap_bytes) // 2
+                    start_out_ms = int(round(cur_frames * 1000.0 / sr))
+                    wf_out.writeframes(pcm)
+                    cur_frames += n_frames
+                    end_out_ms = int(round(cur_frames * 1000.0 / sr))
+                    meta_rows.append({"speaker": spk, "start_ms": start_out_ms, "end_ms": end_out_ms})
+                    tot_ms += (e_ms - s_ms)
+                    picked += 1
+
+        if not meta_rows:
+            return False
+        subprocess.check_call(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(stitched_wav),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                str(out_m4a),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    out_json.write_text(json.dumps(meta_rows, ensure_ascii=False), encoding="utf-8")
+    return out_m4a.is_file() and out_json.is_file()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Khmer AutoDub job on Colab T4 from VPS")
     parser.add_argument("--list-autosub", nargs="?", const="", default=None, help="List cached Khmer tracks from khmer-autosub-addon")
@@ -899,6 +1063,7 @@ def main() -> None:
     parser.add_argument("--auto-clone", action="store_true", help="Auto-clone original speakers per cue from vocals")
     parser.add_argument("--cast-diarize", action="store_true", help="Diarize speakers and lock native Khmer cast voices")
     parser.add_argument("--llm-cast", action="store_true", help="Tag character roles via LLM before synthesis")
+    parser.add_argument("--clone-actors", action="store_true", help="Clone each character's own voice from clean original movie vocals")
     parser.add_argument("--cast-overrides", default=None, help="JSON object overriding speaker -> archetype mappings")
     parser.add_argument("--voice-profile", default="auto", choices=["auto", "animation", "human"], help="Select cloned studio voice bank")
     parser.add_argument("--media-id", default="", help="IMDb/media ID for auto-detecting Animation vs Human voice bank")
@@ -1080,38 +1245,13 @@ def main() -> None:
         bank_root = ROOT_DIR / "colab" / "voice_bank"
         profile_bank = bank_root / resolved_profile
         voice_bank_dir = profile_bank if (profile_bank.is_dir() and any(profile_bank.glob("*.wav"))) else bank_root
-        if voice_bank_dir.is_dir():
-            bank_wavs = sorted(voice_bank_dir.glob("*.wav"))
-            print(f"[cast] Selecting '{resolved_profile}' voice bank ({len(bank_wavs)} anchors)", flush=True)
-            for wav_p in bank_wavs:
-                uploads.append((wav_p, f"{remote_dir}/voice_bank/{wav_p.name}"))
-            sel_json = voice_bank_dir / "active_selections.json"
-            if sel_json.is_file():
-                uploads.append((sel_json, f"{remote_dir}/voice_bank/active_selections.json"))
-            vb_manifest_p = voice_bank_dir / "manifest.json"
-            if vb_manifest_p.is_file():
-                uploads.append((vb_manifest_p, f"{remote_dir}/voice_bank/manifest.json"))
-
-        if cast_plan_local is not None and cast_plan_local.is_file():
-            try:
-                plan_data = json.loads(cast_plan_local.read_text(encoding="utf-8"))
-                cand_names = {
-                    _resolve_cand_alias(Path(str(v)[5:]).name, bank_root)
-                    for v in (plan_data.get("speaker_to_archetype") or {}).values()
-                    if str(v).startswith("cand:")
-                }
-                for cand_name in sorted(cand_names):
-                    cand_p = bank_root / "candidates" / cand_name
-                    if cand_p.is_file():
-                        uploads.append((cand_p, f"{remote_dir}/voice_bank/candidates/{cand_name}"))
-            except ValueError:
-                pass
-        aliases_p = bank_root / "candidates" / "aliases.json"
-        if aliases_p.is_file():
-            uploads.append((aliases_p, f"{remote_dir}/voice_bank/candidates/aliases.json"))
-        cand_manifest_p = bank_root / "candidates" / "manifest.json"
-        if cand_manifest_p.is_file():
-            uploads.append((cand_manifest_p, f"{remote_dir}/voice_bank/candidates/manifest.json"))
+        vb_bundle = build_voice_bank_bundle(voice_bank_dir, bank_root, DEFAULT_CACHE_DIR)
+        if vb_bundle is not None:
+            print(
+                f"[cast] Bundling '{resolved_profile}' voice bank + all candidates ({vb_bundle.stat().st_size / (1024 * 1024):.1f} MB)",
+                flush=True,
+            )
+            uploads.append((vb_bundle, f"{remote_dir}/voice_bank_bundle.tar"))
 
         if use_vps_audio_flow:
             assert local_audio_m4a is not None
@@ -1135,13 +1275,41 @@ def main() -> None:
             )
             global_total_cues = len(base_cues)
             cast_mode_tag = (
-                "llm-cast" if args.llm_cast else ("cast-diarize" if args.cast_diarize else "auto-clone")
+                "clone-actors"
+                if args.clone_actors
+                else ("llm-cast" if args.llm_cast else ("cast-diarize" if args.cast_diarize else "auto-clone"))
             )
+            cast_sig_src = ""
+            if plan_obj_full is not None:
+                cast_sig_src = json.dumps(
+                    {
+                        "map": sorted((plan_obj_full.get("speaker_to_archetype") or {}).items()),
+                        "locked": sorted(plan_obj_full.get("locked_speakers") or []),
+                    },
+                    sort_keys=True,
+                )
             shard_digest = hashlib.sha256(
-                f"{vid_digest}|{cast_mode_tag}|{args.steps}|{args.bed_volume}|{args.separate}|{resolved_profile}|{global_total_cues}".encode(
+                f"{vid_digest}|{cast_mode_tag}|{args.steps}|{args.bed_volume}|{args.separate}|{resolved_profile}|{global_total_cues}|{cast_sig_src}".encode(
                     "utf-8"
                 )
             ).hexdigest()[:12]
+
+            has_actor_clips = False
+            ac_m4a_local = tmp_dir / "actor_clips.m4a"
+            ac_json_local = tmp_dir / "actor_clips.json"
+            if len(shards) > 1 and plan_obj_full is not None and (args.llm_cast or args.clone_actors):
+                has_actor_clips = build_global_actor_clips(
+                    local_audio_m4a,
+                    base_cues,
+                    list(plan_obj_full.get("speakers") or []),
+                    ac_m4a_local,
+                    ac_json_local,
+                )
+                if has_actor_clips:
+                    print(
+                        f"[cast] Built cross-shard actor reference bundle ({ac_m4a_local.stat().st_size / 1024:.0f} KB)",
+                        flush=True,
+                    )
 
             if len(shards) > 1:
                 print(
@@ -1218,6 +1386,9 @@ def main() -> None:
                 ]
                 if shard_plan_p is not None:
                     shard_uploads.append((shard_plan_p, f"{remote_dir}/cast_plan.json"))
+                if has_actor_clips:
+                    shard_uploads.append((ac_m4a_local, f"{remote_dir}/actor_clips.m4a"))
+                    shard_uploads.append((ac_json_local, f"{remote_dir}/actor_clips.json"))
 
                 shard_session = args.session if len(shards) == 1 else f"{args.session}_s{shard_num}"
                 last_shard_exc: Exception | None = None
@@ -1259,6 +1430,8 @@ def main() -> None:
                             str(args.steps),
                             "--audio-lang",
                             stream_audio_lang,
+                            "--voice-profile",
+                            resolved_profile,
                         ]
                         if len(shards) == 1 and args.max_seconds is not None:
                             worker_args.extend(["--max-seconds", str(args.max_seconds)])
@@ -1266,10 +1439,18 @@ def main() -> None:
                             worker_args.extend(["--bed-volume", str(args.bed_volume)])
                         if shard_plan_p is not None:
                             worker_args.extend(["--cast-plan", f"{remote_dir}/cast_plan.json"])
+                        if has_actor_clips:
+                            worker_args.extend([
+                                "--actor-clips-audio",
+                                f"{remote_dir}/actor_clips.m4a",
+                                "--actor-clips-meta",
+                                f"{remote_dir}/actor_clips.json",
+                            ])
                         for flag, enabled in (
                             ("--separate", args.separate),
                             ("--auto-clone", args.auto_clone),
                             ("--cast-diarize", args.cast_diarize),
+                            ("--clone-actors", args.clone_actors),
                             ("--optimize", args.optimize),
                             ("--resume", args.resume),
                         ):
@@ -1284,7 +1465,12 @@ def main() -> None:
                             else ""
                         )
                         runner_code = (
-                            "import os, subprocess, sys\n"
+                            "import os, subprocess, sys, tarfile\n"
+                            f"bundle_p = '{remote_dir}/voice_bank_bundle.tar'\n"
+                            "if os.path.exists(bundle_p):\n"
+                            f"    with tarfile.open(bundle_p, 'r') as tf:\n"
+                            f"        tf.extractall('{remote_dir}/voice_bank')\n"
+                            "    os.remove(bundle_p)\n"
                             "runner_env = os.environ.copy()\n"
                             + hf_env_lines
                             + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
@@ -1414,6 +1600,8 @@ def main() -> None:
                     str(args.steps),
                     "--audio-lang",
                     stream_audio_lang,
+                    "--voice-profile",
+                    resolved_profile,
                 ]
                 if args.max_seconds is not None:
                     worker_args.extend(["--max-seconds", str(args.max_seconds)])
@@ -1425,6 +1613,7 @@ def main() -> None:
                     ("--separate", args.separate),
                     ("--auto-clone", args.auto_clone),
                     ("--cast-diarize", args.cast_diarize),
+                    ("--clone-actors", args.clone_actors),
                     ("--optimize", args.optimize),
                     ("--resume", args.resume),
                 ):
@@ -1439,7 +1628,12 @@ def main() -> None:
                     else ""
                 )
                 runner_code = (
-                    "import os, subprocess, sys\n"
+                    "import os, subprocess, sys, tarfile\n"
+                    f"bundle_p = '{remote_dir}/voice_bank_bundle.tar'\n"
+                    "if os.path.exists(bundle_p):\n"
+                    f"    with tarfile.open(bundle_p, 'r') as tf:\n"
+                    f"        tf.extractall('{remote_dir}/voice_bank')\n"
+                    "    os.remove(bundle_p)\n"
                     "runner_env = os.environ.copy()\n"
                     + hf_env_lines
                     + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
