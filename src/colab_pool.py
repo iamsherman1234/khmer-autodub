@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 DEFAULT_POOL_DIR = Path.home() / ".config" / "colab-pool"
@@ -191,6 +191,8 @@ class ColabProfile:
     proxy_url: str = ""
     email: str = ""
     tier: str = "free"
+    adopted_endpoint: str = ""
+    adopted_gpu: str = ""
 
     def keyring_path(self) -> Path:
         base = self.data_home if self.data_home is not None else (Path.home() / ".local" / "share")
@@ -232,13 +234,94 @@ class ColabProfile:
         return env
 
 
+_ADOPT_SCRIPT = """
+import json, sys
+from colab_cli.common import state
+from colab_cli.state import SessionState
+
+target_session = sys.argv[1]
+target_gpu = sys.argv[2].strip().upper()
+local_sessions, assignments = state.sync_sessions()
+busy = {s.endpoint for n, s in local_sessions.items() if n != target_session and s.endpoint}
+for a in assignments:
+    acc = (a.accelerator.value if hasattr(a.accelerator, "value") else str(a.accelerator)).upper()
+    if acc != target_gpu or a.endpoint in busy:
+        continue
+    info = getattr(a, "runtime_proxy_info", None)
+    if not info or not getattr(info, "url", "") or not getattr(info, "token", ""):
+        continue
+    sess = SessionState(
+        name=target_session,
+        token=info.token,
+        url=info.url,
+        endpoint=a.endpoint,
+        token_expires_at=info.expires_at(),
+        variant=a.variant.name if hasattr(a.variant, "name") else str(a.variant),
+        accelerator=acc,
+        machine_shape=a.machine_shape.name if hasattr(a.machine_shape, "name") else str(a.machine_shape),
+    )
+    state.store.add(sess)
+    print(json.dumps({"adopted": True, "endpoint": a.endpoint, "accelerator": acc}))
+    sys.exit(0)
+sys.exit(1)
+"""
+
+_DETACH_SCRIPT = """
+import contextlib, sys
+from colab_cli.common import state
+from colab_cli.runtime import ColabRuntime
+
+target_session = sys.argv[1]
+s = state.get_session(target_session, ignore_missing_session=True)
+try:
+    if s and s.kernel_id:
+        rt = ColabRuntime(s.url, s.token, kernel_id=s.kernel_id)
+        with contextlib.suppress(Exception):
+            rt.execute_code("import shutil; shutil.rmtree('/content/autodub', ignore_errors=True)", timeout=10.0)
+        with contextlib.suppress(Exception):
+            rt.stop(shutdown_kernel=True)
+finally:
+    state.store.remove(target_session)
+"""
+
+
+def _resolve_colab_python(colab_bin: str) -> str | None:
+    """Return the venv python3 sibling of a real colab binary path, or None for bare names."""
+    if not colab_bin or ("/" not in colab_bin and "\\" not in colab_bin):
+        return None
+    bin_path = Path(colab_bin)
+    if not bin_path.exists():
+        return None
+    py_path = bin_path.resolve().with_name("python3")
+    return str(py_path) if py_path.is_file() else None
+
+
 def safe_stop_colab_session(
     colab_bin: str,
     session: str,
     env: dict[str, str],
     timeout_s: float = 25.0,
+    *,
+    keep_backend: bool = False,
 ) -> None:
-    """Best-effort headless `colab stop` that can never hang on stdin prompts or dead sockets."""
+    """Stop a CLI Colab session, or detach non-destructively when sharing a browser GPU VM."""
+    if keep_backend:
+        py_bin = _resolve_colab_python(colab_bin)
+        if not py_bin:
+            return
+        try:
+            subprocess.run(
+                [py_bin, "-c", _DETACH_SCRIPT, session],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout_s,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return
     try:
         subprocess.run(
             [colab_bin, "stop", "-s", session],
@@ -592,6 +675,46 @@ class ColabPool:
             raise RuntimeError("Google OAuth authorization failed or was rejected")
         return updated
 
+    def _try_adopt_browser_session(
+        self,
+        colab_bin: str,
+        session: str,
+        target_gpu: str,
+        prof: ColabProfile,
+        timeout_s: float = 15.0,
+    ) -> str:
+        """Bind `session` to an existing browser-connected server assignment matching `target_gpu`."""
+        py_bin = _resolve_colab_python(colab_bin)
+        if not py_bin:
+            return ""
+        try:
+            res = subprocess.run(
+                [py_bin, "-c", _ADOPT_SCRIPT, session, target_gpu],
+                env=prof.build_env(include_proxy=False),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return ""
+        if res.returncode != 0:
+            return ""
+        for line in reversed((res.stdout or "").splitlines()):
+            raw = line.strip()
+            if not raw.startswith("{"):
+                continue
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            ep = str(data.get("endpoint") or "").strip()
+            if ep:
+                return ep
+        return ""
+
     def allocate_session(
         self,
         colab_bin: str,
@@ -679,6 +802,22 @@ class ColabPool:
         for cycle in range(cycles):
             for target_gpu in gpu_chain:
                 for prof in candidates:
+                    adopted_ep = self._try_adopt_browser_session(colab_bin, session, target_gpu, prof)
+                    if adopted_ep:
+                        if target_gpu != clean_gpu:
+                            print(
+                                f"[pool] '{clean_gpu}' unavailable; attached to existing browser "
+                                f"'{target_gpu}' runtime ({adopted_ep}) on account '{prof.name}'",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"[pool] Attached to existing browser {target_gpu} runtime "
+                                f"({adopted_ep}) on account '{prof.name}'",
+                                flush=True,
+                            )
+                        return replace(prof, adopted_endpoint=adopted_ep, adopted_gpu=target_gpu)
+
                     has_proxy = bool((prof.proxy_url or fallback_proxy).strip())
                     env = prof.build_env(fallback_proxy=fallback_proxy, include_proxy=True)
                     rc, out = _try_new(target_gpu, env)

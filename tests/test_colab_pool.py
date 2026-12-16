@@ -13,7 +13,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from colab_pool import ColabPool, ColabProfile, fetch_keyring_email, find_duplicate_emails
+from colab_pool import (
+    ColabPool,
+    ColabProfile,
+    fetch_keyring_email,
+    find_duplicate_emails,
+    safe_stop_colab_session,
+)
 
 
 class TestColabPool(unittest.TestCase):
@@ -468,6 +474,78 @@ class TestColabPool(unittest.TestCase):
                 p_cleared = pool.set_account_proxy("pro1", "")
                 self.assertEqual(p_cleared.proxy_url, "")
                 self.assertFalse((pro_dir / "proxy.txt").exists())
+
+    def test_adopt_browser_session_and_keep_backend_on_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            fake_bin = Path(tmp) / "venv" / "bin"
+            fake_bin.mkdir(parents=True)
+            fake_colab = fake_bin / "colab"
+            fake_py = fake_bin / "python3"
+            fake_colab.touch()
+            fake_py.touch()
+
+            pool_dir = Path(tmp) / "pool"
+            pro_dir = pool_dir / "pro1"
+            kr = pro_dir / "data" / "python_keyring" / "keyring_pass.cfg"
+            kr.parent.mkdir(parents=True)
+            kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+            (pro_dir / "email.txt").write_text("chumlayan95@gmail.com\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            recorded: list[tuple[str, str]] = []
+
+            def fake_subproc(cmd, env=None, **_kwargs):
+                if len(cmd) >= 5 and cmd[1] == "-c" and "sync_sessions" in cmd[2]:
+                    target_gpu = cmd[4]
+                    recorded.append(("adopt", target_gpu))
+                    if target_gpu == "A100":
+                        return subprocess.CompletedProcess(
+                            cmd,
+                            0,
+                            stdout='{"adopted": true, "endpoint": "gpu-a100-hm-123", "accelerator": "A100"}\n',
+                        )
+                    return subprocess.CompletedProcess(cmd, 1, stdout="")
+                if len(cmd) >= 4 and cmd[1] == "-c" and "shutdown_kernel=True" in cmd[2]:
+                    recorded.append(("detach", cmd[3]))
+                    self.assertNotIn("unassign", cmd[2])
+                    return subprocess.CompletedProcess(cmd, 0, stdout="")
+                if cmd[1] == "new":
+                    gpu_flag = cmd[cmd.index("--gpu") + 1]
+                    recorded.append(("new", gpu_flag))
+                    return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
+                if cmd[1] == "stop":
+                    recorded.append(("stop", cmd[3]))
+                    return subprocess.CompletedProcess(cmd, 0, stdout="")
+                raise AssertionError(f"Unexpected cmd: {cmd}")
+
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_subproc),
+            ):
+                picked_a100 = pool.allocate_session(str(fake_colab), "s_adopt", gpu="A100", wait_cycles=1)
+                self.assertEqual(picked_a100.name, "pro1")
+                self.assertEqual(picked_a100.adopted_endpoint, "gpu-a100-hm-123")
+                self.assertEqual(picked_a100.adopted_gpu, "A100")
+                self.assertEqual(recorded, [("adopt", "A100")])
+
+                recorded.clear()
+                picked_fb = pool.allocate_session(str(fake_colab), "s_fb", gpu="G4", wait_cycles=1)
+                self.assertEqual(picked_fb.name, "pro1")
+                self.assertEqual(picked_fb.adopted_endpoint, "gpu-a100-hm-123")
+                self.assertEqual(picked_fb.adopted_gpu, "A100")
+                self.assertEqual(
+                    recorded,
+                    [("adopt", "G4"), ("new", "G4"), ("stop", "s_fb"), ("adopt", "A100")],
+                )
+
+                recorded.clear()
+                env = picked_a100.build_env(include_proxy=False)
+                safe_stop_colab_session(str(fake_colab), "s_adopt", env, keep_backend=True)
+                safe_stop_colab_session(str(fake_colab), "s_ephemeral", env, keep_backend=False)
+                self.assertEqual(recorded, [("detach", "s_adopt"), ("stop", "s_ephemeral")])
 
 
 if __name__ == "__main__":

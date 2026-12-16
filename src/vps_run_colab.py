@@ -820,7 +820,11 @@ def _run_colab_asr(
     )
     colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
     try:
-        setup_py = "import os\nos.makedirs('/content/autodub/src', exist_ok=True)\n"
+        setup_py = (
+            "import os, shutil\n"
+            "shutil.rmtree('/content/autodub', ignore_errors=True)\n"
+            "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+        )
         run_colab(args.colab_bin, ["exec", "-s", asr_session], stdin_text=setup_py, env=colab_env)
         for lp, rp in asr_uploads:
             upload_file_chunked(args.colab_bin, asr_session, lp, rp, tmp_dir, env=colab_env)
@@ -879,7 +883,12 @@ def _run_colab_asr(
             diarize_obj = None
         return asr_srt, diarize_obj
     finally:
-        safe_stop_colab_session(args.colab_bin, asr_session, colab_env)
+        safe_stop_colab_session(
+            args.colab_bin,
+            asr_session,
+            colab_env,
+            keep_backend=bool(active_profile.adopted_endpoint),
+        )
 
 
 def build_voice_bank_bundle(voice_bank_dir: Path, bank_root: Path, cache_dir: Path) -> Path | None:
@@ -1422,10 +1431,16 @@ def main() -> None:
                     try:
                         if args.mount_drive:
                             run_colab(args.colab_bin, ["drivemount", "-s", shard_session], env=colab_env)
+                        clean_ws = (
+                            "shutil.rmtree('/content/autodub', ignore_errors=True)\n"
+                            if not args.resume
+                            else ""
+                        )
                         setup_py = (
-                            "import os\n"
-                            "os.makedirs('/content/autodub/src', exist_ok=True)\n"
-                            "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
+                            "import os, shutil\n"
+                            + clean_ws
+                            + "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+                            + "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
                         )
                         run_colab(args.colab_bin, ["exec", "-s", shard_session], stdin_text=setup_py, env=colab_env)
                         for local_p, remote_p in shard_uploads:
@@ -1536,7 +1551,12 @@ def main() -> None:
                             flush=True,
                         )
                     finally:
-                        safe_stop_colab_session(args.colab_bin, shard_session, colab_env)
+                        safe_stop_colab_session(
+                            args.colab_bin,
+                            shard_session,
+                            colab_env,
+                            keep_backend=bool(active_profile.adopted_endpoint),
+                        )
 
                 if last_shard_exc is not None:
                     raise last_shard_exc
@@ -1592,10 +1612,16 @@ def main() -> None:
             try:
                 if args.mount_drive:
                     run_colab(args.colab_bin, ["drivemount", "-s", args.session], env=colab_env)
+                clean_ws = (
+                    "shutil.rmtree('/content/autodub', ignore_errors=True)\n"
+                    if not args.resume
+                    else ""
+                )
                 setup_py = (
-                    "import os\n"
-                    "os.makedirs('/content/autodub/src', exist_ok=True)\n"
-                    "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
+                    "import os, shutil\n"
+                    + clean_ws
+                    + "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+                    + "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
                 )
                 run_colab(args.colab_bin, ["exec", "-s", args.session], stdin_text=setup_py, env=colab_env)
                 for local_p, remote_p in full_uploads:
@@ -1678,7 +1704,12 @@ def main() -> None:
                     env=colab_env,
                 )
             finally:
-                safe_stop_colab_session(args.colab_bin, args.session, colab_env)
+                safe_stop_colab_session(
+                    args.colab_bin,
+                    args.session,
+                    colab_env,
+                    keep_backend=bool(active_profile.adopted_endpoint),
+                )
 
         print(f"Saved dubbed output: {out_local}", flush=True)
 
