@@ -298,6 +298,64 @@ class TestVpsColabMuxOrchestration(unittest.TestCase):
             self.assertEqual(urls_fb, [])
             self.assertIsNone(exp_fb)
 
+    def test_compute_dub_cache_digest_and_cleanup_stale_dub_files(self) -> None:
+        plan = {
+            "speaker_to_archetype": {"Kevin": "male_boy", "Harry": "male_deep"},
+            "locked_speakers": ["Kevin"],
+        }
+        d1 = vps_run_colab.compute_dub_cache_digest(
+            vid_digest="abcd1234",
+            cast_mode_tag="llm-cast",
+            steps=8,
+            bed_volume=1.3,
+            separate=True,
+            resolved_profile="human",
+            global_total_cues=1245,
+            plan_obj_full=plan,
+        )
+        d2 = vps_run_colab.compute_dub_cache_digest(
+            vid_digest="abcd1234",
+            cast_mode_tag="llm-cast",
+            steps=8,
+            bed_volume=1.3,
+            separate=True,
+            resolved_profile="human",
+            global_total_cues=1245,
+            plan_obj_full={
+                "locked_speakers": ["Kevin"],
+                "speaker_to_archetype": {"Harry": "male_deep", "Kevin": "male_boy"},
+            },
+        )
+        d3 = vps_run_colab.compute_dub_cache_digest(
+            vid_digest="abcd1234",
+            cast_mode_tag="llm-cast",
+            steps=6,
+            bed_volume=1.3,
+            separate=True,
+            resolved_profile="human",
+            global_total_cues=1245,
+            plan_obj_full=plan,
+        )
+        self.assertEqual(len(d1), 12)
+        self.assertEqual(d1, d2)
+        self.assertNotEqual(d1, d3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_dir.mkdir()
+            old_dub = cache_dir / "dub_old123.mka"
+            fresh_dub = cache_dir / "dub_fresh456.mka"
+            old_dub.write_bytes(b"old")
+            fresh_dub.write_bytes(b"fresh")
+            now = time.time()
+            os.utime(old_dub, (now - 30 * 3600, now - 30 * 3600))
+            os.utime(fresh_dub, (now - 60, now - 60))
+
+            removed = media_utils.cleanup_stale_files(cache_dir, max_age_hours=24, now=now)
+            self.assertEqual(removed, 1)
+            self.assertFalse(old_dub.exists())
+            self.assertTrue(fresh_dub.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
