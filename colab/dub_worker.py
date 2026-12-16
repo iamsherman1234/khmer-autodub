@@ -917,11 +917,10 @@ def main() -> None:
             if using_cast:
                 arch = spk_to_arch[cue_speakers[idx]]
                 deliv = cue_deliveries[idx] if idx < len(cue_deliveries) else "normal"
-                p_wav, p_text = cast_bank.get((arch, deliv)) or cast_bank[(arch, "normal")]
+                p_wav, _p_text = cast_bank.get((arch, deliv)) or cast_bank[(arch, "normal")]
                 gen_kwargs = {
                     "text": spoken,
-                    "prompt_wav_path": p_wav,
-                    "prompt_text": p_text,
+                    "reference_wav_path": p_wav,
                     "cfg_value": args.cfg,
                     "inference_timesteps": args.steps,
                 }

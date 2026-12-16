@@ -324,6 +324,40 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
             self.assertIn((legacy_arch, "urgent"), urgent_only_bank)
             self.assertNotIn((legacy_arch, "normal"), urgent_only_bank)
 
+    def test_master_voice_bank_reuses_anchor_for_urgent_and_reads_manifest_spoken_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bank_dir = Path(tmp) / "voice_bank"
+            bank_dir.mkdir(parents=True)
+            cast_dir = Path(tmp) / "work_cast"
+            _write_wav_mono(bank_dir / "cast_male_adult__normal.wav", _synth_tone(122.0), 24000)
+            (bank_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {
+                                "archetype": "male_adult",
+                                "file": "cast_male_adult__normal.wav",
+                                "spoken_text": "ប្រយោគពិត",
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            model = _StubModel([])
+            with patch.object(diarizer, "VOICE_BANK_DIR", bank_dir):
+                bank = build_khmer_cast_bank(
+                    model=model,
+                    sr=24000,
+                    cast_requests={("male_adult", "normal"), ("male_adult", "urgent")},
+                    cast_dir=cast_dir,
+                    trim_fn=lambda wav, _sr: wav,
+                )
+            self.assertEqual(len(model.calls), 0)
+            self.assertEqual(bank[("male_adult", "normal")], bank[("male_adult", "urgent")])
+            self.assertEqual(bank[("male_adult", "normal")][1], "ប្រយោគពិត")
+
 
 if __name__ == "__main__":
     unittest.main()

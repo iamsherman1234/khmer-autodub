@@ -1088,6 +1088,9 @@ def main() -> None:
             sel_json = voice_bank_dir / "active_selections.json"
             if sel_json.is_file():
                 uploads.append((sel_json, f"{remote_dir}/voice_bank/active_selections.json"))
+            vb_manifest_p = voice_bank_dir / "manifest.json"
+            if vb_manifest_p.is_file():
+                uploads.append((vb_manifest_p, f"{remote_dir}/voice_bank/manifest.json"))
 
         if cast_plan_local is not None and cast_plan_local.is_file():
             try:
@@ -1106,6 +1109,9 @@ def main() -> None:
         aliases_p = bank_root / "candidates" / "aliases.json"
         if aliases_p.is_file():
             uploads.append((aliases_p, f"{remote_dir}/voice_bank/candidates/aliases.json"))
+        cand_manifest_p = bank_root / "candidates" / "manifest.json"
+        if cand_manifest_p.is_file():
+            uploads.append((cand_manifest_p, f"{remote_dir}/voice_bank/candidates/manifest.json"))
 
         if use_vps_audio_flow:
             assert local_audio_m4a is not None

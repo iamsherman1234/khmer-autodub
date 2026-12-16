@@ -312,6 +312,8 @@ def run_khdiamond_clone(
                         "source_snr_db": item.get("mean_snr_db", item.get("best_snr_db")),
                         "clips_used": item.get("clips_used", 1),
                     }
+                    if item.get("spoken_text"):
+                        entry["spoken_text"] = str(item["spoken_text"])
                     if upload_pd and pd_key:
                         try:
                             pd = upload_pixeldrain(local_wav, pd_key)

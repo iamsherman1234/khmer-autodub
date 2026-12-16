@@ -478,6 +478,7 @@ def stage_clone() -> None:
             row = dict(item)
             row["guessed_archetype"] = guess_arch
             row["clone_file"] = out_name
+            row["spoken_text"] = anchor_text
             row["cloned_f0_hz"] = round(best_f0, 1) if best_f0 else None
             row["band_dist"] = round(float(best_dist), 1)
             cloned_meta[kind].append(row)

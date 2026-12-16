@@ -620,6 +620,27 @@ def diarize_and_classify_cues(
     return final_speakers, speaker_to_archetype
 
 
+def _lookup_manifest_spoken_text(filename: str, bank_dir: Path | None = None) -> str:
+    """Look up recorded spoken transcript for a candidate or studio anchor WAV."""
+    safe = Path(str(filename or "").strip()).name
+    if not safe:
+        return ""
+    bdir = bank_dir or VOICE_BANK_DIR
+    for mpath in (bdir / "candidates" / "manifest.json", bdir / "manifest.json"):
+        if not mpath.is_file():
+            continue
+        try:
+            data = json.loads(mpath.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        for item in data.get("voices") or []:
+            if item.get("local_file") == safe or item.get("file") == safe:
+                txt = str(item.get("spoken_text") or "").strip()
+                if txt:
+                    return txt
+    return ""
+
+
 def build_khmer_cast_bank(
     model: Any,
     sr: int,
@@ -646,6 +667,7 @@ def build_khmer_cast_bank(
     # Ensure base normal prototype exists first so urgent/soft variants preserve verified voice gender/timbre
     needed_normals = {arch for arch, _ in normalized_pairs}
     cand_normals: dict[str, tuple[str, str]] = {}
+    arch_normals: dict[str, tuple[str, str]] = {}
     for arch in sorted(needed_normals):
         if arch.startswith("cand:"):
             cand_name = resolve_candidate_filename(Path(arch[5:]).name, VOICE_BANK_DIR)
@@ -654,6 +676,7 @@ def build_khmer_cast_bank(
             if base_arch not in CAST_SPECS:
                 base_arch = "female_warm"
             _, base_text = CAST_SPECS[base_arch]
+            base_text = _lookup_manifest_spoken_text(cand_name, VOICE_BANK_DIR) or base_text
             norm_wav = cast_dir / f"cast_cand_{cand_src.stem}__normal.wav"
             if cand_src.is_file():
                 shutil.copy2(cand_src, norm_wav)
@@ -686,8 +709,10 @@ def build_khmer_cast_bank(
             out_wav=cast_dir / f"cast_{arch}__normal.wav",
             trim_fn=trim_fn,
         )
+        true_text = _lookup_manifest_spoken_text(f"cast_{arch}__normal.wav", VOICE_BANK_DIR) or base_text
+        arch_normals[arch] = (str(norm_wav), true_text)
         if (arch, "normal") in normalized_pairs:
-            bank[(arch, "normal")] = (str(norm_wav), base_text)
+            bank[(arch, "normal")] = arch_normals[arch]
 
     for arch, deliv in sorted(normalized_pairs):
         if deliv == "normal":
@@ -695,6 +720,9 @@ def build_khmer_cast_bank(
         if arch.startswith("cand:"):
             norm_wav, norm_text = cand_normals[arch]
             bank[(arch, deliv)] = (norm_wav, norm_text)
+            continue
+        if (VOICE_BANK_DIR / f"cast_{arch}__normal.wav").is_file() and arch in arch_normals:
+            bank[(arch, deliv)] = arch_normals[arch]
             continue
         style_desc, _ = CAST_SPECS[arch]
         deliv_desc, deliv_text = DELIVERY_STYLES[deliv]

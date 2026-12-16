@@ -6,98 +6,112 @@
       "file": "cast_male_commander__normal.wav",
       "f0_hz": 121.9,
       "start_s": 0.0,
-      "end_s": 7.29
+      "end_s": 7.29,
+      "spoken_text": "កងទ័ពទាំងអស់ត្រៀមខ្លួន! កុំដកថយជាដាច់ខាត យើងត្រូវតែការពារតំបន់នេះឱ្យបាន!"
     },
     {
       "archetype": "male_gruff",
       "file": "cast_male_gruff__normal.wav",
       "f0_hz": 201.5,
       "start_s": 7.29,
-      "end_s": 13.35
+      "end_s": 13.35,
+      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។"
     },
     {
       "archetype": "male_deep",
       "file": "cast_male_deep__normal.wav",
       "f0_hz": 137.2,
       "start_s": 13.35,
-      "end_s": 19.82
+      "end_s": 19.82,
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
     },
     {
       "archetype": "male_adult",
       "file": "cast_male_adult__normal.wav",
       "f0_hz": 246.4,
       "start_s": 19.82,
-      "end_s": 25.27
+      "end_s": 25.27,
+      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!"
     },
     {
       "archetype": "male_brisk",
       "file": "cast_male_brisk__normal.wav",
       "f0_hz": 117.1,
       "start_s": 25.27,
-      "end_s": 31.12
+      "end_s": 31.12,
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
     },
     {
       "archetype": "male_young",
       "file": "cast_male_young__normal.wav",
       "f0_hz": 192.9,
       "start_s": 31.12,
-      "end_s": 36.94
+      "end_s": 36.94,
+      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!"
     },
     {
       "archetype": "male_elder",
       "file": "cast_male_elder__normal.wav",
       "f0_hz": 182.6,
       "start_s": 36.94,
-      "end_s": 45.28
+      "end_s": 45.28,
+      "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។"
     },
     {
       "archetype": "male_boy",
       "file": "cast_male_boy__normal.wav",
       "f0_hz": 264.8,
       "start_s": 45.28,
-      "end_s": 51.09
+      "end_s": 51.09,
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
     },
     {
       "archetype": "female_warrior",
       "file": "cast_female_warrior__normal.wav",
       "f0_hz": 268.5,
       "start_s": 51.09,
-      "end_s": 57.09
+      "end_s": 57.09,
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
     },
     {
       "archetype": "female_warm",
       "file": "cast_female_warm__normal.wav",
       "f0_hz": 253.5,
       "start_s": 57.09,
-      "end_s": 62.95
+      "end_s": 62.95,
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
     },
     {
       "archetype": "female_soft",
       "file": "cast_female_soft__normal.wav",
       "f0_hz": 231.5,
       "start_s": 62.95,
-      "end_s": 67.74
+      "end_s": 67.74,
+      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។"
     },
     {
       "archetype": "female_young",
       "file": "cast_female_young__normal.wav",
       "f0_hz": 309.1,
       "start_s": 67.74,
-      "end_s": 74.27
+      "end_s": 74.27,
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
     },
     {
       "archetype": "female_mature",
       "file": "cast_female_mature__normal.wav",
       "f0_hz": 259.5,
       "start_s": 74.27,
-      "end_s": 80.27
+      "end_s": 80.27,
+      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។"
     },
     {
       "archetype": "female_child",
       "file": "cast_female_child__normal.wav",
       "f0_hz": 226.0,
       "start_s": 80.27,
-      "end_s": 84.45
+      "end_s": 84.45,
+      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។"
     }
   ]
 }
