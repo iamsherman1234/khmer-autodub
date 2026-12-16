@@ -284,6 +284,54 @@ finally:
     state.store.remove(target_session)
 """
 
+_LIST_SESSIONS_SCRIPT = """
+import json
+from colab_cli.common import state
+
+rows = []
+for a in state.client.list_assignments():
+    acc = (a.accelerator.value if hasattr(a.accelerator, "value") else str(a.accelerator)).upper()
+    rows.append({
+        "endpoint": a.endpoint,
+        "accelerator": acc,
+        "shape": a.machine_shape.name if hasattr(a.machine_shape, "name") else str(a.machine_shape),
+        "variant": a.variant.name if hasattr(a.variant, "name") else str(a.variant),
+    })
+print(json.dumps({"sessions": rows}))
+"""
+
+_DISCONNECT_SCRIPT = """
+import contextlib, json, sys
+from colab_cli.common import state
+from colab_cli.runtime import ColabRuntime
+
+target_ep = (sys.argv[1] if len(sys.argv) > 1 else "").strip()
+local_sessions = state.store.list()
+name_by_ep = {s.endpoint: n for n, s in local_sessions.items() if s.endpoint}
+disconnected = []
+for a in state.client.list_assignments():
+    if target_ep and a.endpoint != target_ep:
+        continue
+    lname = name_by_ep.get(a.endpoint)
+    if lname:
+        s = state.store.get(lname)
+        if s and s.kernel_id:
+            with contextlib.suppress(Exception):
+                ColabRuntime(s.url, s.token, kernel_id=s.kernel_id).stop(shutdown_kernel=True)
+    with contextlib.suppress(Exception):
+        state.client.unassign(a.endpoint)
+        disconnected.append(a.endpoint)
+    for n, s in list(local_sessions.items()):
+        if s.endpoint == a.endpoint:
+            state.store.remove(n)
+print(json.dumps({"disconnected": disconnected}))
+"""
+
+DEFAULT_POOL_SETTINGS: dict[str, bool] = {
+    "auto_disconnect_paid_gpu": True,
+    "fallback_to_free_t4": True,
+}
+
 
 def _resolve_colab_python(colab_bin: str) -> str | None:
     """Return the venv python3 sibling of a real colab binary path, or None for bare names."""
@@ -356,6 +404,41 @@ class ColabPool:
         if name == "default":
             return self.pool_dir / "default_proxy.txt"
         return self.pool_dir / name / "proxy.txt"
+
+    def _settings_file(self) -> Path:
+        return self.pool_dir / "settings.json"
+
+    def get_settings(self) -> dict[str, bool]:
+        """Return persisted paid-GPU automation toggles."""
+        out = dict(DEFAULT_POOL_SETTINGS)
+        sf = self._settings_file()
+        if sf.is_file():
+            try:
+                raw = json.loads(sf.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for key in DEFAULT_POOL_SETTINGS:
+                        if key in raw:
+                            out[key] = bool(raw[key])
+            except ValueError:
+                pass
+        return out
+
+    def update_settings(
+        self,
+        *,
+        auto_disconnect_paid_gpu: bool | None = None,
+        fallback_to_free_t4: bool | None = None,
+    ) -> dict[str, bool]:
+        """Persist updated paid-GPU automation toggles to settings.json."""
+        cur = self.get_settings()
+        if auto_disconnect_paid_gpu is not None:
+            cur["auto_disconnect_paid_gpu"] = bool(auto_disconnect_paid_gpu)
+        if fallback_to_free_t4 is not None:
+            cur["fallback_to_free_t4"] = bool(fallback_to_free_t4)
+        sf = self._settings_file()
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        sf.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
+        return cur
 
     def set_account_proxy(self, name: str, proxy_url: str) -> ColabProfile:
         clean = self._validate_profile_name(name)
@@ -675,21 +758,21 @@ class ColabPool:
             raise RuntimeError("Google OAuth authorization failed or was rejected")
         return updated
 
-    def _try_adopt_browser_session(
+    def _run_colab_json_script(
         self,
         colab_bin: str,
-        session: str,
-        target_gpu: str,
         prof: ColabProfile,
+        script: str,
+        *args: str,
         timeout_s: float = 15.0,
-    ) -> str:
-        """Bind `session` to an existing browser-connected server assignment matching `target_gpu`."""
+    ) -> dict | None:
+        """Run a short helper script under `colab`'s virtualenv python3 and parse its JSON line."""
         py_bin = _resolve_colab_python(colab_bin)
         if not py_bin:
-            return ""
+            return None
         try:
             res = subprocess.run(
-                [py_bin, "-c", _ADOPT_SCRIPT, session, target_gpu],
+                [py_bin, "-c", script, *args],
                 env=prof.build_env(include_proxy=False),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -699,21 +782,100 @@ class ColabPool:
                 check=False,
             )
         except (subprocess.TimeoutExpired, OSError):
-            return ""
+            return None
         if res.returncode != 0:
-            return ""
+            return None
         for line in reversed((res.stdout or "").splitlines()):
             raw = line.strip()
-            if not raw.startswith("{"):
+            if raw.startswith("{"):
+                try:
+                    data = json.loads(raw)
+                    if isinstance(data, dict):
+                        return data
+                except ValueError:
+                    continue
+        return None
+
+    def list_active_sessions(
+        self,
+        name: str,
+        colab_bin: str,
+        timeout_s: float = 10.0,
+    ) -> list[dict[str, str]]:
+        """Query live Colab server assignments for an authenticated profile."""
+        clean = self._validate_profile_name(name)
+        if clean != "default" and not (self.pool_dir / clean).is_dir():
+            raise ValueError(f"Unknown Colab profile: {clean}")
+        prof = self.get_profile(clean, resolve_email=False)
+        if not prof.is_authenticated():
+            return []
+        data = self._run_colab_json_script(
+            colab_bin, prof, _LIST_SESSIONS_SCRIPT, timeout_s=timeout_s
+        )
+        if not data:
+            return []
+        return [
+            {
+                "endpoint": str(row.get("endpoint") or ""),
+                "accelerator": str(row.get("accelerator") or ""),
+                "shape": str(row.get("shape") or ""),
+                "variant": str(row.get("variant") or ""),
+            }
+            for row in (data.get("sessions") or [])
+            if isinstance(row, dict) and row.get("endpoint")
+        ]
+
+    def disconnect_account_sessions(
+        self,
+        name: str,
+        colab_bin: str,
+        endpoint: str = "",
+        timeout_s: float = 20.0,
+    ) -> list[str]:
+        """Unassign one (or all) live Colab runtimes on `name` to stop Compute Unit burn."""
+        clean = self._validate_profile_name(name)
+        if clean != "default" and not (self.pool_dir / clean).is_dir():
+            raise ValueError(f"Unknown Colab profile: {clean}")
+        prof = self.get_profile(clean, resolve_email=False)
+        if not prof.is_authenticated():
+            return []
+        data = self._run_colab_json_script(
+            colab_bin,
+            prof,
+            _DISCONNECT_SCRIPT,
+            (endpoint or "").strip(),
+            timeout_s=timeout_s,
+        )
+        if not data:
+            return []
+        return [str(ep) for ep in (data.get("disconnected") or []) if ep]
+
+    def disconnect_all_paid_sessions(self, colab_bin: str) -> dict[str, list[str]]:
+        """Disconnect live runtimes across all authenticated unique Paid accounts."""
+        auth_profiles = [p for p in self.list_profiles() if p.is_authenticated()]
+        dup_map = find_duplicate_emails(auth_profiles)
+        results: dict[str, list[str]] = {}
+        for prof in auth_profiles:
+            if prof.name in dup_map or prof.tier != "paid":
                 continue
-            try:
-                data = json.loads(raw)
-            except ValueError:
-                continue
-            ep = str(data.get("endpoint") or "").strip()
-            if ep:
-                return ep
-        return ""
+            eps = self.disconnect_account_sessions(prof.name, colab_bin)
+            if eps:
+                results[prof.name] = eps
+        return results
+
+    def _try_adopt_browser_session(
+        self,
+        colab_bin: str,
+        session: str,
+        target_gpu: str,
+        prof: ColabProfile,
+        timeout_s: float = 15.0,
+    ) -> str:
+        """Bind `session` to an existing browser-connected server assignment matching `target_gpu`."""
+        data = self._run_colab_json_script(
+            colab_bin, prof, _ADOPT_SCRIPT, session, target_gpu, timeout_s=timeout_s
+        )
+        return str(data.get("endpoint") or "").strip() if data else ""
 
     def allocate_session(
         self,
@@ -724,6 +886,7 @@ class ColabPool:
         cooldown_s: float = 30.0,
         fallback_proxy: str = "",
         start_offset: int = 0,
+        allow_free_fallback: bool = False,
     ) -> ColabProfile:
         """Try `colab new` across tier-eligible authenticated accounts until one allocates a GPU."""
         clean_gpu = (gpu or "T4").strip().upper() or "T4"
@@ -750,6 +913,21 @@ class ColabPool:
         if clean_gpu in PAID_ONLY_GPUS:
             paid = [p for p in candidates if p.tier == "paid"]
             if not paid:
+                if allow_free_fallback:
+                    print(
+                        f"[pool] Paid {clean_gpu} unavailable; auto-falling back to Free T4 Pool...",
+                        flush=True,
+                    )
+                    return self.allocate_session(
+                        colab_bin=colab_bin,
+                        session=session,
+                        gpu="T4",
+                        wait_cycles=wait_cycles,
+                        cooldown_s=cooldown_s,
+                        fallback_proxy=fallback_proxy,
+                        start_offset=start_offset,
+                        allow_free_fallback=False,
+                    )
                 raise RuntimeError(
                     f"Colab {clean_gpu} requires an authenticated Paid account "
                     f"(e.g. chumlayan95@gmail.com). Connect or mark a Paid account in "
@@ -848,7 +1026,7 @@ class ColabPool:
                             )
                         else:
                             print(f"[pool] Allocated {target_gpu} runtime on account '{prof.name}'", flush=True)
-                        return prof
+                        return replace(prof, adopted_gpu=target_gpu)
 
                     lines = [l.strip() for l in out.splitlines() if l.strip()]
                     last_err = lines[-1] if lines else f"exit {rc}"
@@ -867,6 +1045,22 @@ class ColabPool:
                     flush=True,
                 )
                 time.sleep(cooldown_s)
+
+        if clean_gpu in PAID_ONLY_GPUS and allow_free_fallback:
+            print(
+                f"[pool] Paid {clean_gpu} unavailable; auto-falling back to Free T4 Pool...",
+                flush=True,
+            )
+            return self.allocate_session(
+                colab_bin=colab_bin,
+                session=session,
+                gpu="T4",
+                wait_cycles=wait_cycles,
+                cooldown_s=cooldown_s,
+                fallback_proxy=fallback_proxy,
+                start_offset=start_offset,
+                allow_free_fallback=False,
+            )
 
         raise RuntimeError(
             f"Colab {clean_gpu} unavailable across {len(candidates)} account(s): {last_err}"

@@ -288,6 +288,7 @@ class JobStore:
         allowed = {
             "state",
             "autosub_key",
+            "gpu",
             "progress_cues",
             "total_cues",
             "log_tail",
@@ -330,6 +331,16 @@ class JobStore:
                 (int(time.time()), job_id),
             )
         return self.get(job_id)
+
+    def has_active_or_queued_paid_jobs(self) -> bool:
+        """Return True if any non-terminal job targets a Paid/Pro GPU tier."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM dub_jobs WHERE state IN "
+                "('QUEUED', 'TRANSCRIBING', 'TRANSLATING_SUB', 'TAGGING', 'DUBBING', 'MUXING', 'UPLOADING') "
+                "AND gpu IN ('L4', 'A100', 'G4', 'H100') LIMIT 1"
+            ).fetchone()
+        return row is not None
 
     def list_completed_for_media(self, media_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:

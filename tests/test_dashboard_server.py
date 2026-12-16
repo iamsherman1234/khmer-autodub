@@ -663,9 +663,131 @@ class TestDashboardServer(unittest.TestCase):
                     with self.assertRaises(urllib.error.HTTPError) as ctx:
                         urllib.request.urlopen(bad_gpu_req)
                     self.assertEqual(ctx.exception.code, 400)
+
+                    # Settings GET/POST, live probe (?live=1), and disconnect endpoint
+                    with urllib.request.urlopen(f"{base}/api/colab-pool/settings") as sr:
+                        self.assertEqual(sr.status, 200)
+                        sdata = json.loads(sr.read().decode())
+                        self.assertTrue(sdata["auto_disconnect_paid_gpu"])
+                        self.assertTrue(sdata["fallback_to_free_t4"])
+
+                    set_req = urllib.request.Request(
+                        f"{base}/api/colab-pool/settings",
+                        data=json.dumps({"auto_disconnect_paid_gpu": False, "fallback_to_free_t4": True}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(set_req) as sr2:
+                        self.assertEqual(sr2.status, 200)
+                        self.assertFalse(json.loads(sr2.read().decode())["auto_disconnect_paid_gpu"])
+
+                    with (
+                        patch.object(ColabProfile, "is_authenticated", return_value=True),
+                        patch.object(
+                            ColabPool,
+                            "list_active_sessions",
+                            return_value=[{"endpoint": "ep-live-1", "accelerator": "A100", "shape": "HIGH_RAM", "variant": "GPU"}],
+                        ),
+                    ):
+                        with urllib.request.urlopen(f"{base}/api/colab-pool?live=1") as lr:
+                            self.assertEqual(lr.status, 200)
+                            live_rows = json.loads(lr.read().decode())
+                            self.assertEqual(live_rows[0]["active_sessions"][0]["accelerator"], "A100")
+
+                    with patch.object(ColabPool, "disconnect_account_sessions", return_value=["ep-live-1"]) as mock_disc:
+                        disc_req = urllib.request.Request(
+                            f"{base}/api/colab-pool/disconnect",
+                            data=json.dumps({"name": "default", "endpoint": "ep-live-1"}).encode(),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(disc_req) as dr:
+                            self.assertEqual(dr.status, 200)
+                            self.assertEqual(json.loads(dr.read().decode())["disconnected"], ["ep-live-1"])
+                        mock_disc.assert_called_once_with("default", "colab", endpoint="ep-live-1")
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_worker_paid_gpu_auto_disconnect_and_free_t4_fallback(self) -> None:
+        from dub_queue_worker import DubQueueWorker
+        from job_store import JobStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            store = JobStore(Path(tmp) / "jobs.db")
+            pool = ColabPool(pool_dir=Path(tmp) / "pool")
+            worker = DubQueueWorker(store, autosub=_FakeAutosub(), colab_pool=pool, colab_bin="colab")  # type: ignore[arg-type]
+
+            paid_job = store.enqueue(
+                title="Paid A100 Movie",
+                autosub_key="k1",
+                video_url="https://cdn.example/a.mp4",
+                gpu="A100",
+            )
+            self.assertTrue(store.has_active_or_queued_paid_jobs())
+
+            class _FakePopen:
+                def __init__(self, lines: list[str]) -> None:
+                    self.pid = 99999
+                    self.stdout = lines
+
+                def poll(self):
+                    return 0
+
+                def wait(self):
+                    return 0
+
+            cmds: list[list[str]] = []
+
+            def fake_popen_paid(cmd, **_kw):
+                cmds.append(cmd)
+                return _FakePopen([
+                    "[pool] Attached to existing browser A100 runtime (ep1) on account 'acc12'\n",
+                    "Pixeldrain URL: https://pixeldrain.com/u/PAID1234\n",
+                ])
+
+            claimed1 = store.claim_next_queued()
+            assert claimed1 is not None
+            with (
+                patch("dub_queue_worker.subprocess.Popen", side_effect=fake_popen_paid),
+                patch.object(pool, "disconnect_all_paid_sessions", return_value={"acc12": ["ep1"]}) as mock_disc,
+            ):
+                worker._process_job(claimed1)
+            self.assertIn("--fallback-free-t4", cmds[0])
+            mock_disc.assert_called_once_with("colab")
+            done1 = store.get(paid_job["id"])
+            assert done1 is not None
+            self.assertEqual(done1["state"], "COMPLETED")
+            self.assertIn("auto-disconnected paid GPU runtime(s)", done1["log_tail"])
+            self.assertFalse(store.has_active_or_queued_paid_jobs())
+
+            # Fallback case: paid job falls back to T4 -> updates job.gpu to T4 and skips disconnect_all_paid_sessions
+            fb_job = store.enqueue(
+                title="Fallback Movie",
+                autosub_key="k2",
+                video_url="https://cdn.example/b.mp4",
+                gpu="A100",
+            )
+            claimed2 = store.claim_next_queued()
+            assert claimed2 is not None
+            with (
+                patch(
+                    "dub_queue_worker.subprocess.Popen",
+                    return_value=_FakePopen([
+                        "[pool] Paid A100 unavailable; auto-falling back to Free T4 Pool (safe multi-shard mode)...\n",
+                        "Pixeldrain URL: https://pixeldrain.com/u/T4FB5678\n",
+                    ]),
+                ),
+                patch.object(pool, "disconnect_all_paid_sessions") as mock_disc_skip,
+            ):
+                worker._process_job(claimed2)
+            mock_disc_skip.assert_not_called()
+            done2 = store.get(fb_job["id"])
+            assert done2 is not None
+            self.assertEqual(done2["gpu"], "T4")
+            self.assertEqual(done2["state"], "COMPLETED")
 
 
 if __name__ == "__main__":

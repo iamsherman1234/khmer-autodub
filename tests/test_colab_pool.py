@@ -547,6 +547,118 @@ class TestColabPool(unittest.TestCase):
                 safe_stop_colab_session(str(fake_colab), "s_ephemeral", env, keep_backend=False)
                 self.assertEqual(recorded, [("detach", "s_adopt"), ("stop", "s_ephemeral")])
 
+    def test_settings_live_sessions_disconnect_and_free_t4_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            fake_bin = Path(tmp) / "venv" / "bin"
+            fake_bin.mkdir(parents=True)
+            fake_colab = fake_bin / "colab"
+            fake_py = fake_bin / "python3"
+            fake_colab.touch()
+            fake_py.touch()
+
+            pool_dir = Path(tmp) / "pool"
+            pool_dir.mkdir(parents=True)
+            (pool_dir / "default_email.txt").write_text("free@example.com\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            self.assertEqual(
+                pool.get_settings(),
+                {"auto_disconnect_paid_gpu": True, "fallback_to_free_t4": True},
+            )
+            pool.update_settings(auto_disconnect_paid_gpu=False, fallback_to_free_t4=True)
+            self.assertEqual(
+                ColabPool(pool_dir=pool_dir).get_settings(),
+                {"auto_disconnect_paid_gpu": False, "fallback_to_free_t4": True},
+            )
+
+            # Fallback when NO paid account exists yet -> picks free default T4 account
+            def fake_t4_new(cmd, env=None, **_kwargs):
+                if cmd[1] == "-c":
+                    return subprocess.CompletedProcess(cmd, 1, stdout="")
+                if cmd[1] == "new":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_t4_new),
+            ):
+                picked_nopaid = pool.allocate_session(
+                    str(fake_colab),
+                    "s_nopaid",
+                    gpu="A100",
+                    wait_cycles=1,
+                    allow_free_fallback=True,
+                )
+            self.assertEqual(picked_nopaid.name, "default")
+            self.assertEqual(picked_nopaid.adopted_gpu, "T4")
+
+            # Add paid account whose A100/L4 return 503; verify live sessions, fallback to T4, and disconnect_all_paid
+            pro_dir = pool_dir / "pro1"
+            kr = pro_dir / "data" / "python_keyring" / "keyring_pass.cfg"
+            kr.parent.mkdir(parents=True)
+            kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+            (pro_dir / "email.txt").write_text("chumlayan95@gmail.com\n", encoding="utf-8")
+
+            seen_new: list[tuple[str, str]] = []
+            disc_calls: list[tuple[str, str]] = []
+
+            def fake_subproc(cmd, env=None, **_kwargs):
+                xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                if len(cmd) >= 3 and cmd[1] == "-c":
+                    script = cmd[2]
+                    if "unassign" in script:
+                        disc_calls.append((xdg, cmd[3] if len(cmd) > 3 else ""))
+                        return subprocess.CompletedProcess(cmd, 0, stdout='{"disconnected": ["ep-a100-1"]}\n')
+                    if "list_assignments" in script:
+                        return subprocess.CompletedProcess(
+                            cmd,
+                            0,
+                            stdout='{"sessions": [{"endpoint": "ep-a100-1", "accelerator": "A100", "shape": "HIGH_RAM", "variant": "GPU"}]}\n',
+                        )
+                    return subprocess.CompletedProcess(cmd, 1, stdout="")
+                if cmd[1] == "new":
+                    gpu_flag = cmd[cmd.index("--gpu") + 1]
+                    seen_new.append((xdg, gpu_flag))
+                    if gpu_flag in {"A100", "L4"}:
+                        return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_subproc),
+            ):
+                live = pool.list_active_sessions("pro1", str(fake_colab))
+                self.assertEqual(live[0]["endpoint"], "ep-a100-1")
+                self.assertEqual(live[0]["accelerator"], "A100")
+
+                picked_fb = pool.allocate_session(
+                    str(fake_colab),
+                    "s_fb2",
+                    gpu="A100",
+                    wait_cycles=1,
+                    allow_free_fallback=True,
+                )
+                self.assertEqual(picked_fb.name, "default")
+                self.assertEqual(picked_fb.adopted_gpu, "T4")
+                self.assertEqual(
+                    seen_new,
+                    [
+                        (str(pro_dir / "data"), "A100"),
+                        (str(pro_dir / "data"), "L4"),
+                        ("default", "T4"),
+                    ],
+                )
+
+                disc = pool.disconnect_all_paid_sessions(str(fake_colab))
+                self.assertEqual(disc, {"pro1": ["ep-a100-1"]})
+                self.assertEqual(disc_calls, [(str(pro_dir / "data"), "")])
+
 
 if __name__ == "__main__":
     unittest.main()

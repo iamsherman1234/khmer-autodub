@@ -202,7 +202,7 @@ DASHBOARD_HTML = """<!doctype html>
           </div>
           <div style="display:flex; align-items:flex-end; gap:8px;">
             <button type="button" class="sec" onclick="previewCast()" style="flex:1;">Preview Cast</button>
-            <button type="submit" style="flex:1.4;">Queue Colab T4 Dub</button>
+            <button type="submit" style="flex:1.4;">Queue AutoDub Job</button>
           </div>
         </div>
         <div id="castPreviewBox" class="list" style="max-height:200px; display:none; margin-top:10px;"></div>
@@ -229,11 +229,26 @@ DASHBOARD_HTML = """<!doctype html>
   </section>
 
   <section class="card" style="margin-top:16px;">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
       <h2 style="margin:0;">5. Colab GPU Account Pool (Free T4 Pool + Paid On-Demand)</h2>
-      <button class="sec" onclick="loadColabPool()">Refresh Accounts</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <a class="pill" target="_blank" rel="noopener" href="https://colab.research.google.com/">Open Colab ↗</a>
+        <button class="sec" onclick="loadColabPool(true)">Check Live GPUs</button>
+      </div>
     </div>
-    <div id="colabPoolMsg" class="meta" style="margin-bottom:8px;">Free <strong>T4</strong> jobs rotate only across <code>FREE</code> accounts (0 credits). <strong>L4 / A100 / G4</strong> jobs run exclusively on <code>PAID</code> accounts (e.g. <code>chumlayan95@gmail.com</code>).</div>
+    <div id="colabPoolMsg" class="meta" style="margin-bottom:8px;">Free <strong>T4</strong> jobs rotate only across <code>FREE</code> accounts (0 credits). <strong>L4 / A100 / G4</strong> jobs attach to connected <code>PAID</code> runtimes or auto-fallback when enabled.</div>
+    <div class="job" style="margin-bottom:10px; padding:10px 12px;">
+      <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center;">
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; color:var(--text);">
+          <input id="chkAutoDisconnect" type="checkbox" style="width:auto;" checked onchange="savePoolSettings()" />
+          <span>Auto-disconnect Paid GPU when queue finishes (saves Compute Units)</span>
+        </label>
+        <label style="display:flex; align-items:center; gap:6px; margin:0; cursor:pointer; color:var(--text);">
+          <input id="chkFallbackT4" type="checkbox" style="width:auto;" checked onchange="savePoolSettings()" />
+          <span>Auto-fallback Paid GPU (L4/A100/G4) → Free T4 Pool if no Paid GPU is connected</span>
+        </label>
+      </div>
+    </div>
     <div class="jobs" id="colabPoolList"></div>
     <div class="job" style="margin-top:12px;">
       <strong>Connect Another Google / Paid Colab Account (e.g. <code>chumlayan95@gmail.com</code>)</strong>
@@ -1075,15 +1090,25 @@ loadCatalog(true);
 loadAutosub();
 loadJobs();
 loadVoiceBank();
-loadColabPool();
+loadColabPool(true);
 setInterval(loadJobs, 5000);
 
-async function loadColabPool() {
+async function loadColabPool(live = true) {
   const box = document.getElementById('colabPoolList');
   if (!box) return;
   try {
-    const res = await fetch('/api/colab-pool');
-    const profiles = await res.json();
+    const [poolRes, cfgRes] = await Promise.all([
+      fetch('/api/colab-pool' + (live ? '?live=1' : '')),
+      fetch('/api/colab-pool/settings')
+    ]);
+    const profiles = await poolRes.json();
+    if (cfgRes.ok) {
+      const cfg = await cfgRes.json();
+      const chkDisc = document.getElementById('chkAutoDisconnect');
+      const chkFb = document.getElementById('chkFallbackT4');
+      if (chkDisc && cfg.auto_disconnect_paid_gpu !== undefined) chkDisc.checked = Boolean(cfg.auto_disconnect_paid_gpu);
+      if (chkFb && cfg.fallback_to_free_t4 !== undefined) chkFb.checked = Boolean(cfg.fallback_to_free_t4);
+    }
     if (!Array.isArray(profiles) || !profiles.length) {
       box.innerHTML = '<div class="meta">No Colab accounts registered yet.</div>';
       return;
@@ -1101,14 +1126,26 @@ async function loadColabPool() {
       const proxyLabel = (p.proxy_url || '').includes('7005') ? 'KH Proxy' : 'Proxy';
       const proxyPill = p.has_proxy ? `<span class="pill ok">${proxyLabel}</span>` : '';
       const nextProxy = p.has_proxy ? '' : 'http://127.0.0.1:7005';
+      const activeSess = Array.isArray(p.active_sessions) ? p.active_sessions : [];
+      const livePills = activeSess.map(
+        s => `<span class="pill ok">LIVE: ${esc(s.accelerator)} (${esc(s.shape || 'GPU')})</span>`
+      ).join(' ');
+      const idlePaidPill = (isPaid && live && p.authenticated && !activeSess.length)
+        ? '<span class="pill">No Active Browser GPU</span>'
+        : '';
+      const discEp = activeSess.length === 1 ? (activeSess[0].endpoint || '') : '';
+      const discBtn = activeSess.length
+        ? `<button type="button" class="danger" onclick='disconnectPaidGpu(${JSON.stringify(p.name)}, ${JSON.stringify(discEp)})'>Disconnect GPU</button>`
+        : '';
       return `
         <div class="item" style="flex-wrap:wrap; gap:8px;">
           <div style="flex:1; min-width:210px;">
             <strong>${esc(p.name)}</strong>
             <span class="meta" style="margin-left:6px;">${esc(p.email || '(unknown email)')}</span>
-            <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">${tierPill} ${authPill} ${proxyPill} ${dupTxt}</div>
+            <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">${tierPill} ${authPill} ${livePills} ${idlePaidPill} ${proxyPill} ${dupTxt}</div>
           </div>
           <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            ${discBtn}
             <button type="button" class="sec" onclick='toggleAccountTier(${JSON.stringify(p.name)}, ${JSON.stringify(nextTier)})'>Set ${isPaid ? 'Free' : 'Paid'}</button>
             <button type="button" class="sec" onclick='setAccountProxy(${JSON.stringify(p.name)}, ${JSON.stringify(nextProxy)})'>${p.has_proxy ? 'Direct IP' : 'Use KH Proxy'}</button>
             ${p.name !== 'default' ? `<button type="button" class="danger" onclick='removeColabAccount(${JSON.stringify(p.name)})'>Remove</button>` : ''}
@@ -1119,6 +1156,39 @@ async function loadColabPool() {
   } catch (err) {
     box.innerHTML = '<div class="meta">Pool error: ' + esc(err && err.message ? err.message : err) + '</div>';
   }
+}
+
+async function savePoolSettings() {
+  const msg = document.getElementById('oauthMsg');
+  const chkDisc = document.getElementById('chkAutoDisconnect');
+  const chkFb = document.getElementById('chkFallbackT4');
+  const res = await fetch('/api/colab-pool/settings', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      auto_disconnect_paid_gpu: chkDisc ? chkDisc.checked : true,
+      fallback_to_free_t4: chkFb ? chkFb.checked : true
+    })
+  });
+  const data = await res.json();
+  msg.textContent = res.ok
+    ? `Saved GPU settings: auto-disconnect=${data.auto_disconnect_paid_gpu ? 'ON' : 'OFF'}, T4 fallback=${data.fallback_to_free_t4 ? 'ON' : 'OFF'}.`
+    : ('Settings error: ' + (data.error || res.status));
+}
+
+async function disconnectPaidGpu(name, endpoint = '') {
+  const msg = document.getElementById('oauthMsg');
+  msg.textContent = `Disconnecting runtime on '${name}'...`;
+  const res = await fetch('/api/colab-pool/disconnect', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name, endpoint})
+  });
+  const data = await res.json();
+  msg.textContent = res.ok
+    ? `Disconnected ${Array.isArray(data.disconnected) ? data.disconnected.length : 0} runtime(s) on '${name}'.`
+    : ('Disconnect error: ' + (data.error || res.status));
+  loadColabPool(true);
 }
 
 async function toggleAccountTier(name, tier) {

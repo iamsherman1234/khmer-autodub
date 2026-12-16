@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import hmac
 import json
 import os
@@ -80,7 +81,11 @@ def make_handler(
     oauth_lock = threading.Lock()
     pending_oauth: dict[str, tuple[subprocess.Popen[str], str, float]] = {}
 
-    def _serialize_profile(p: ColabProfile, dup_map: dict[str, str] | None = None) -> dict[str, Any]:
+    def _serialize_profile(
+        p: ColabProfile,
+        dup_map: dict[str, str] | None = None,
+        active_sessions: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
         return {
             "name": p.name,
             "authenticated": p.is_authenticated(),
@@ -89,12 +94,36 @@ def make_handler(
             "has_proxy": bool(p.proxy_url),
             "proxy_url": p.proxy_url,
             "duplicate_of": (dup_map or {}).get(p.name, ""),
+            "active_sessions": list(active_sessions or []),
         }
 
-    def _serialize_pool() -> list[dict[str, Any]]:
+    def _serialize_pool(self_live: bool = False) -> list[dict[str, Any]]:
         raw_profiles = pool.list_profiles()
         dup_map = find_duplicate_emails(raw_profiles)
-        return [_serialize_profile(p, dup_map) for p in raw_profiles]
+        live_map: dict[str, list[dict[str, str]]] = {}
+        if self_live:
+            targets = [
+                p
+                for p in raw_profiles
+                if p.tier == "paid" and p.is_authenticated() and p.name not in dup_map
+            ]
+            if len(targets) == 1:
+                try:
+                    live_map[targets[0].name] = pool.list_active_sessions(targets[0].name, colab_bin)
+                except Exception:
+                    live_map[targets[0].name] = []
+            elif len(targets) > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(targets))) as ex:
+                    fut_map = {
+                        ex.submit(pool.list_active_sessions, p.name, colab_bin): p.name
+                        for p in targets
+                    }
+                    for fut, pname in fut_map.items():
+                        try:
+                            live_map[pname] = fut.result(timeout=12.0)
+                        except Exception:
+                            live_map[pname] = []
+        return [_serialize_profile(p, dup_map, live_map.get(p.name)) for p in raw_profiles]
 
     def _cleanup_pending_oauth(kill_name: str | None = None) -> None:
         now = time.time()
@@ -481,7 +510,13 @@ def make_handler(
             if path == "/api/colab-pool":
                 if not self._require_admin():
                     return
-                return self._send_json(200, _serialize_pool())
+                live = qs.get("live", ["0"])[0].strip().lower() in {"1", "true"}
+                return self._send_json(200, _serialize_pool(live))
+
+            if path == "/api/colab-pool/settings":
+                if not self._require_admin():
+                    return
+                return self._send_json(200, pool.get_settings())
 
             if path == "/api/addon/catalog":
                 if not self._require_admin():
@@ -575,6 +610,40 @@ def make_handler(
                     rows = _serialize_pool()
                     match = next((r for r in rows if r["name"] == updated.name), None)
                     return self._send_json(200, match or _serialize_profile(updated))
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/colab-pool/settings":
+                try:
+                    body = self._read_json()
+                    auto_disc = (
+                        bool(body["auto_disconnect_paid_gpu"])
+                        if "auto_disconnect_paid_gpu" in body and body["auto_disconnect_paid_gpu"] is not None
+                        else None
+                    )
+                    fb_t4 = (
+                        bool(body["fallback_to_free_t4"])
+                        if "fallback_to_free_t4" in body and body["fallback_to_free_t4"] is not None
+                        else None
+                    )
+                    updated = pool.update_settings(
+                        auto_disconnect_paid_gpu=auto_disc,
+                        fallback_to_free_t4=fb_t4,
+                    )
+                    return self._send_json(200, updated)
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/colab-pool/disconnect":
+                try:
+                    body = self._read_json()
+                    name = str(body.get("name", "")).strip()
+                    endpoint = str(body.get("endpoint", "")).strip()
+                    if not name or name == "all":
+                        disc = pool.disconnect_all_paid_sessions(colab_bin)
+                        return self._send_json(200, {"disconnected": disc})
+                    eps = pool.disconnect_account_sessions(name, colab_bin, endpoint=endpoint)
+                    return self._send_json(200, {"name": name, "disconnected": eps})
                 except (KeyError, TypeError, ValueError) as exc:
                     return self._send_json(400, {"error": str(exc)})
 
@@ -892,7 +961,17 @@ def create_server(
         if admin_token is not None
         else read_env_value("AUTODUB_ADMIN_TOKEN", DEFAULT_ENV_PATH)
     )
-    worker = DubQueueWorker(store, autosub=autosub) if start_worker else None
+    pool = colab_pool or ColabPool()
+    worker = (
+        DubQueueWorker(
+            store,
+            autosub=autosub,
+            colab_pool=pool,
+            colab_bin=colab_bin,
+        )
+        if start_worker
+        else None
+    )
     if worker:
         worker.start()
     server = ThreadingHTTPServer(
@@ -905,7 +984,7 @@ def create_server(
             addons=addons,
             cdn=cdn,
             voice_bank_dir=voice_bank_dir,
-            colab_pool=colab_pool,
+            colab_pool=pool,
             colab_bin=colab_bin,
         ),
     )

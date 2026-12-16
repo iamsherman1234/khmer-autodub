@@ -15,8 +15,10 @@ from collections import deque
 from pathlib import Path
 
 from autosub_client import AutosubClient
+from colab_pool import PAID_ONLY_GPUS, ColabPool
 from job_store import JobStore
 from stremio_addon_client import StremioAddonClient, split_media_base_and_episode
+from vps_run_colab import DEFAULT_COLAB_BIN
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT_DIR / "build" / "jobs"
@@ -40,10 +42,14 @@ class DubQueueWorker:
         store: JobStore,
         poll_interval: float = 2.0,
         autosub: AutosubClient | None = None,
+        colab_pool: ColabPool | None = None,
+        colab_bin: str = DEFAULT_COLAB_BIN,
     ) -> None:
         self.store = store
         self.poll_interval = poll_interval
         self.autosub = autosub
+        self.pool = colab_pool or ColabPool()
+        self.colab_bin = colab_bin
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._active_proc: subprocess.Popen[str] | None = None
@@ -145,6 +151,11 @@ class DubQueueWorker:
             if self._stop_event.is_set() or (latest and latest["state"] == "CANCELLED"):
                 return
 
+            requested_gpu = str(job.get("gpu") or "T4").strip().upper() or "T4"
+            requested_paid_gpu = requested_gpu in PAID_ONLY_GPUS
+            ran_on_paid_gpu = requested_paid_gpu
+            pool_settings = self.pool.get_settings()
+
             cmd = [
                 sys.executable,
                 "-u",
@@ -164,9 +175,11 @@ class DubQueueWorker:
                 "--audio-lang",
                 str(job.get("audio_lang") or "eng"),
                 "--gpu",
-                str(job.get("gpu") or "T4"),
+                requested_gpu,
                 "--upload-pixeldrain",
             ]
+            if requested_paid_gpu and pool_settings.get("fallback_to_free_t4", True):
+                cmd.append("--fallback-free-t4")
             if autosub_key and subtitle_source != "transcribe":
                 cmd.extend(["--autosub-key", autosub_key])
             if subtitle_source == "transcribe":
@@ -225,6 +238,7 @@ class DubQueueWorker:
                     or "[tts] Loading" in line
                     or "[shard] Running shard" in line
                     or "[pool] Colab accounts ready" in line
+                    or "[pool] Attached to existing browser" in line
                 ):
                     updates["state"] = "DUBBING"
                 elif "[mux]" in line:
@@ -232,6 +246,10 @@ class DubQueueWorker:
                 elif "Saved dubbed output:" in line:
                     updates["state"] = "UPLOADING"
                     updates["output_path"] = str(out_path)
+
+                if "auto-falling back to Free T4 Pool" in line:
+                    ran_on_paid_gpu = False
+                    updates["gpu"] = "T4"
 
                 m_tts = _TTS_PROGRESS_RE.search(line)
                 if m_tts:
@@ -281,6 +299,8 @@ class DubQueueWorker:
             rc = proc.wait()
             latest = self.store.get(job_id)
             if latest and latest["state"] == "CANCELLED":
+                if requested_paid_gpu and ran_on_paid_gpu and not self._stop_event.is_set():
+                    self._maybe_auto_disconnect_paid(job_id, tail)
                 return
 
             if rc == 0 and pixeldrain_id:
@@ -308,6 +328,8 @@ class DubQueueWorker:
                     error=last_err[:400],
                     log_tail="\n".join(tail),
                 )
+            if requested_paid_gpu and ran_on_paid_gpu and not self._stop_event.is_set():
+                self._maybe_auto_disconnect_paid(job_id, tail)
         except Exception as exc:
             latest = self.store.get(job_id)
             if latest and latest["state"] == "CANCELLED":
@@ -318,3 +340,20 @@ class DubQueueWorker:
                 self._active_proc = None
                 self._active_job_id = None
             time.sleep(0.2)
+
+    def _maybe_auto_disconnect_paid(self, job_id: str, tail: deque[str]) -> None:
+        """Disconnect Paid Colab GPU runtimes when queue empties and auto-disconnect is enabled."""
+        try:
+            if not self.pool.get_settings().get("auto_disconnect_paid_gpu", True):
+                return
+            if self.store.has_active_or_queued_paid_jobs():
+                return
+            disc = self.pool.disconnect_all_paid_sessions(self.colab_bin)
+            if disc:
+                summary = ", ".join(f"{acct} ({len(eps)})" for acct, eps in disc.items())
+                tail.append(
+                    f"[pool] Queue finished — auto-disconnected paid GPU runtime(s) to save Compute Units: {summary}"
+                )
+                self.store.update(job_id, log_tail="\n".join(tail))
+        except Exception:
+            pass

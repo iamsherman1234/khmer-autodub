@@ -817,6 +817,7 @@ def _run_colab_asr(
         session=asr_session,
         gpu=args.gpu,
         fallback_proxy=colab_proxy,
+        allow_free_fallback=bool(args.fallback_free_t4),
     )
     colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
     try:
@@ -1064,6 +1065,7 @@ def main() -> None:
     parser.add_argument("--output", help="Local output file path (.mp4/.mkv/.mka)")
     parser.add_argument("--session", default="autodub", help="Colab session name")
     parser.add_argument("--gpu", default="T4", help="Colab GPU type (default: T4)")
+    parser.add_argument("--fallback-free-t4", action="store_true", help="Auto-fallback Paid GPU (L4/A100/G4) to Free T4 Pool when unavailable")
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--shard-cues", type=int, default=400, help="Auto-split jobs >450 cues or >40m into shards of N cues across Colab pool (0 disables)")
     parser.add_argument("--max-seconds", type=float, default=None, help="Only dub cues within first N seconds")
@@ -1284,285 +1286,328 @@ def main() -> None:
                     base_cues = [c for c in base_cues if int(c["start_ms"]) < cutoff_ms]
 
             total_dur_ms = probe_media_duration_ms(local_audio_m4a)
-            shard_max_cues = args.shard_cues
-            shard_min_cues = 450
-            shard_min_dur_ms = 2_400_000
-            if args.shard_cues == 400:
-                if args.gpu == "L4":
-                    shard_max_cues, shard_min_cues, shard_min_dur_ms = 900, 950, 6_600_000
-                elif args.gpu in {"A100", "G4", "H100"}:
-                    shard_max_cues, shard_min_cues, shard_min_dur_ms = 1400, 1450, 10_800_000
-            shards = plan_dub_shards(
-                base_cues,
-                total_duration_ms=total_dur_ms,
-                max_cues_per_shard=shard_max_cues,
-                min_cues_to_shard=shard_min_cues,
-                min_duration_ms_to_shard=shard_min_dur_ms,
-            )
-            global_total_cues = len(base_cues)
-            cast_mode_tag = (
-                "clone-actors"
-                if args.clone_actors
-                else ("llm-cast" if args.llm_cast else ("cast-diarize" if args.cast_diarize else "auto-clone"))
-            )
-            cast_sig_src = ""
-            if plan_obj_full is not None:
-                cast_sig_src = json.dumps(
-                    {
-                        "map": sorted((plan_obj_full.get("speaker_to_archetype") or {}).items()),
-                        "locked": sorted(plan_obj_full.get("locked_speakers") or []),
-                    },
-                    sort_keys=True,
-                )
-            shard_digest = hashlib.sha256(
-                f"{vid_digest}|{cast_mode_tag}|{args.steps}|{args.bed_volume}|{args.separate}|{resolved_profile}|{global_total_cues}|{cast_sig_src}".encode(
-                    "utf-8"
-                )
-            ).hexdigest()[:12]
-
-            has_actor_clips = False
-            ac_m4a_local = tmp_dir / "actor_clips.m4a"
-            ac_json_local = tmp_dir / "actor_clips.json"
-            if len(shards) > 1 and plan_obj_full is not None and (args.llm_cast or args.clone_actors):
-                has_actor_clips = build_global_actor_clips(
-                    local_audio_m4a,
-                    base_cues,
-                    list(plan_obj_full.get("speakers") or []),
-                    ac_m4a_local,
-                    ac_json_local,
-                )
-                if has_actor_clips:
+            pre_allocated_profile: ColabProfile | None = None
+            effective_gpu = args.gpu
+            if args.gpu in {"L4", "A100", "G4", "H100"}:
+                try:
+                    pre_allocated_profile = pool.allocate_session(
+                        colab_bin=args.colab_bin,
+                        session=args.session,
+                        gpu=args.gpu,
+                        wait_cycles=1,
+                        fallback_proxy=colab_proxy,
+                        allow_free_fallback=False,
+                    )
+                    effective_gpu = pre_allocated_profile.adopted_gpu or args.gpu
+                except RuntimeError:
+                    if not args.fallback_free_t4:
+                        raise
                     print(
-                        f"[cast] Built cross-shard actor reference bundle ({ac_m4a_local.stat().st_size / 1024:.0f} KB)",
+                        f"[pool] Paid {args.gpu} unavailable; auto-falling back to Free T4 Pool (safe multi-shard mode)...",
                         flush=True,
                     )
-
-            if len(shards) > 1:
-                print(
-                    f"[shard] Splitting {global_total_cues} cues across {len(shards)} safe Colab T4 shards "
-                    f"(~{max(1, global_total_cues // len(shards))} cues/shard)",
-                    flush=True,
-                )
+                    args.gpu = "T4"
+                    effective_gpu = "T4"
 
             shard_outputs: list[Path] = []
-            for s_idx, sh in enumerate(shards):
-                shard_num = s_idx + 1
-                shard_cache = (
-                    DEFAULT_CACHE_DIR
-                    / f"shard_{shard_digest}_{shard_num:02d}_of_{len(shards):02d}.mka"
+            try:
+                shard_max_cues = args.shard_cues
+                shard_min_cues = 450
+                shard_min_dur_ms = 2_400_000
+                if args.shard_cues == 400:
+                    if effective_gpu == "L4":
+                        shard_max_cues, shard_min_cues, shard_min_dur_ms = 900, 950, 6_600_000
+                    elif effective_gpu in {"A100", "G4", "H100"}:
+                        shard_max_cues, shard_min_cues, shard_min_dur_ms = 1400, 1450, 10_800_000
+                shards = plan_dub_shards(
+                    base_cues,
+                    total_duration_ms=total_dur_ms,
+                    max_cues_per_shard=shard_max_cues,
+                    min_cues_to_shard=shard_min_cues,
+                    min_duration_ms_to_shard=shard_min_dur_ms,
                 )
-                if len(shards) > 1 and is_complete_media_file(shard_cache):
+                global_total_cues = len(base_cues)
+                cast_mode_tag = (
+                    "clone-actors"
+                    if args.clone_actors
+                    else ("llm-cast" if args.llm_cast else ("cast-diarize" if args.cast_diarize else "auto-clone"))
+                )
+                cast_sig_src = ""
+                if plan_obj_full is not None:
+                    cast_sig_src = json.dumps(
+                        {
+                            "map": sorted((plan_obj_full.get("speaker_to_archetype") or {}).items()),
+                            "locked": sorted(plan_obj_full.get("locked_speakers") or []),
+                        },
+                        sort_keys=True,
+                    )
+                shard_digest = hashlib.sha256(
+                    f"{vid_digest}|{cast_mode_tag}|{args.steps}|{args.bed_volume}|{args.separate}|{resolved_profile}|{global_total_cues}|{cast_sig_src}".encode(
+                        "utf-8"
+                    )
+                ).hexdigest()[:12]
+
+                has_actor_clips = False
+                ac_m4a_local = tmp_dir / "actor_clips.m4a"
+                ac_json_local = tmp_dir / "actor_clips.json"
+                if len(shards) > 1 and plan_obj_full is not None and (args.llm_cast or args.clone_actors):
+                    has_actor_clips = build_global_actor_clips(
+                        local_audio_m4a,
+                        base_cues,
+                        list(plan_obj_full.get("speakers") or []),
+                        ac_m4a_local,
+                        ac_json_local,
+                    )
+                    if has_actor_clips:
+                        print(
+                            f"[cast] Built cross-shard actor reference bundle ({ac_m4a_local.stat().st_size / 1024:.0f} KB)",
+                            flush=True,
+                        )
+
+                if len(shards) > 1:
                     print(
-                        f"[shard] Reusing completed shard {shard_num}/{len(shards)}: {shard_cache.name}",
+                        f"[shard] Splitting {global_total_cues} cues across {len(shards)} safe Colab {effective_gpu} shards "
+                        f"(~{max(1, global_total_cues // len(shards))} cues/shard)",
                         flush=True,
                     )
-                    shard_outputs.append(shard_cache)
-                    continue
 
-                if len(shards) == 1:
-                    shard_audio_p = local_audio_m4a
-                    shard_srt_p = srt_local
-                    shard_plan_p = cast_plan_local
-                    shard_out_p = tmp_dir / "output_dub.mka"
-                else:
-                    sh_start_ms = int(sh["start_ms"])
-                    sh_end_ms = int(sh["end_ms"])
-                    cue_lo = int(sh["cue_start"])
-                    cue_hi = int(sh["cue_end"])
-                    shard_audio_p = tmp_dir / f"shard_audio_{shard_num:02d}.m4a"
-                    slice_audio_segment(
-                        local_audio_m4a,
-                        shard_audio_p,
-                        start_seconds=sh_start_ms / 1000.0,
-                        duration_seconds=(sh_end_ms - sh_start_ms) / 1000.0,
+                for s_idx, sh in enumerate(shards):
+                    shard_num = s_idx + 1
+                    shard_cache = (
+                        DEFAULT_CACHE_DIR
+                        / f"shard_{shard_digest}_{shard_num:02d}_of_{len(shards):02d}.mka"
                     )
-                    shifted_cues = [
-                        {
-                            "index": k + 1,
-                            "start_ms": max(0, int(c["start_ms"]) - sh_start_ms),
-                            "end_ms": max(max(0, int(c["start_ms"]) - sh_start_ms) + 50, int(c["end_ms"]) - sh_start_ms),
-                            "text": c["text"],
-                        }
-                        for k, c in enumerate(base_cues[cue_lo:cue_hi])
+                    if len(shards) > 1 and is_complete_media_file(shard_cache):
+                        print(
+                            f"[shard] Reusing completed shard {shard_num}/{len(shards)}: {shard_cache.name}",
+                            flush=True,
+                        )
+                        shard_outputs.append(shard_cache)
+                        continue
+
+                    if len(shards) == 1:
+                        shard_audio_p = local_audio_m4a
+                        shard_srt_p = srt_local
+                        shard_plan_p = cast_plan_local
+                        shard_out_p = tmp_dir / "output_dub.mka"
+                    else:
+                        sh_start_ms = int(sh["start_ms"])
+                        sh_end_ms = int(sh["end_ms"])
+                        cue_lo = int(sh["cue_start"])
+                        cue_hi = int(sh["cue_end"])
+                        shard_audio_p = tmp_dir / f"shard_audio_{shard_num:02d}.m4a"
+                        slice_audio_segment(
+                            local_audio_m4a,
+                            shard_audio_p,
+                            start_seconds=sh_start_ms / 1000.0,
+                            duration_seconds=(sh_end_ms - sh_start_ms) / 1000.0,
+                        )
+                        shifted_cues = [
+                            {
+                                "index": k + 1,
+                                "start_ms": max(0, int(c["start_ms"]) - sh_start_ms),
+                                "end_ms": max(max(0, int(c["start_ms"]) - sh_start_ms) + 50, int(c["end_ms"]) - sh_start_ms),
+                                "text": c["text"],
+                            }
+                            for k, c in enumerate(base_cues[cue_lo:cue_hi])
+                        ]
+                        shard_srt_p = tmp_dir / f"shard_{shard_num:02d}.srt"
+                        _write_srt_from_cues(shifted_cues, shard_srt_p)
+                        shard_plan_p = None
+                        if plan_obj_full is not None:
+                            shard_plan_p = tmp_dir / f"shard_cast_{shard_num:02d}.json"
+                            shard_plan_p.write_text(
+                                json.dumps(
+                                    {
+                                        "cues": shifted_cues,
+                                        "speakers": (plan_obj_full.get("speakers") or [])[cue_lo:cue_hi],
+                                        "speaker_to_archetype": plan_obj_full.get("speaker_to_archetype") or {},
+                                        "locked_speakers": plan_obj_full.get("locked_speakers") or [],
+                                        "speaker_ages": plan_obj_full.get("speaker_ages") or {},
+                                        "deliveries": (plan_obj_full.get("deliveries") or [])[cue_lo:cue_hi],
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                                encoding="utf-8",
+                            )
+                        shard_out_p = shard_cache
+
+                    shard_uploads = [
+                        *uploads,
+                        (shard_srt_p, remote_srt),
+                        (shard_audio_p, f"{remote_dir}/input_audio.m4a"),
                     ]
-                    shard_srt_p = tmp_dir / f"shard_{shard_num:02d}.srt"
-                    _write_srt_from_cues(shifted_cues, shard_srt_p)
-                    shard_plan_p = None
-                    if plan_obj_full is not None:
-                        shard_plan_p = tmp_dir / f"shard_cast_{shard_num:02d}.json"
-                        shard_plan_p.write_text(
-                            json.dumps(
-                                {
-                                    "cues": shifted_cues,
-                                    "speakers": (plan_obj_full.get("speakers") or [])[cue_lo:cue_hi],
-                                    "speaker_to_archetype": plan_obj_full.get("speaker_to_archetype") or {},
-                                    "locked_speakers": plan_obj_full.get("locked_speakers") or [],
-                                    "speaker_ages": plan_obj_full.get("speaker_ages") or {},
-                                    "deliveries": (plan_obj_full.get("deliveries") or [])[cue_lo:cue_hi],
-                                },
-                                ensure_ascii=False,
-                            ),
-                            encoding="utf-8",
-                        )
-                    shard_out_p = shard_cache
+                    if shard_plan_p is not None:
+                        shard_uploads.append((shard_plan_p, f"{remote_dir}/cast_plan.json"))
+                    if has_actor_clips:
+                        shard_uploads.append((ac_m4a_local, f"{remote_dir}/actor_clips.m4a"))
+                        shard_uploads.append((ac_json_local, f"{remote_dir}/actor_clips.json"))
 
-                shard_uploads = [
-                    *uploads,
-                    (shard_srt_p, remote_srt),
-                    (shard_audio_p, f"{remote_dir}/input_audio.m4a"),
-                ]
-                if shard_plan_p is not None:
-                    shard_uploads.append((shard_plan_p, f"{remote_dir}/cast_plan.json"))
-                if has_actor_clips:
-                    shard_uploads.append((ac_m4a_local, f"{remote_dir}/actor_clips.m4a"))
-                    shard_uploads.append((ac_json_local, f"{remote_dir}/actor_clips.json"))
+                    last_shard_exc: Exception | None = None
+                    for attempt in range(2):
+                        use_pre = attempt == 0 and pre_allocated_profile is not None
+                        shard_session = (
+                            args.session
+                            if (len(shards) == 1 or use_pre)
+                            else f"{args.session}_s{shard_num}"
+                        )
+                        if use_pre:
+                            assert pre_allocated_profile is not None
+                            active_profile: ColabProfile = pre_allocated_profile
+                            pre_allocated_profile = None
+                        else:
+                            active_profile = pool.allocate_session(
+                                colab_bin=args.colab_bin,
+                                session=shard_session,
+                                gpu=args.gpu,
+                                fallback_proxy=colab_proxy,
+                                start_offset=s_idx + attempt,
+                                allow_free_fallback=bool(args.fallback_free_t4),
+                            )
+                        colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
+                        try:
+                            if args.mount_drive:
+                                run_colab(args.colab_bin, ["drivemount", "-s", shard_session], env=colab_env)
+                            clean_ws = (
+                                "shutil.rmtree('/content/autodub', ignore_errors=True)\n"
+                                if not args.resume
+                                else ""
+                            )
+                            setup_py = (
+                                "import os, shutil\n"
+                                + clean_ws
+                                + "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+                                + "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
+                            )
+                            run_colab(args.colab_bin, ["exec", "-s", shard_session], stdin_text=setup_py, env=colab_env)
+                            for local_p, remote_p in shard_uploads:
+                                upload_file_chunked(
+                                    args.colab_bin,
+                                    shard_session,
+                                    local_p,
+                                    remote_p,
+                                    tmp_dir,
+                                    env=colab_env,
+                                )
+                            worker_args = [
+                                "--video",
+                                f"{remote_dir}/input_audio.m4a",
+                                "--srt",
+                                remote_srt,
+                                "--output",
+                                f"{remote_dir}/output_dub.mka",
+                                "--steps",
+                                str(args.steps),
+                                "--audio-lang",
+                                stream_audio_lang,
+                                "--voice-profile",
+                                resolved_profile,
+                            ]
+                            if len(shards) == 1 and args.max_seconds is not None:
+                                worker_args.extend(["--max-seconds", str(args.max_seconds)])
+                            if args.bed_volume is not None:
+                                worker_args.extend(["--bed-volume", str(args.bed_volume)])
+                            if shard_plan_p is not None:
+                                worker_args.extend(["--cast-plan", f"{remote_dir}/cast_plan.json"])
+                            if has_actor_clips:
+                                worker_args.extend([
+                                    "--actor-clips-audio",
+                                    f"{remote_dir}/actor_clips.m4a",
+                                    "--actor-clips-meta",
+                                    f"{remote_dir}/actor_clips.json",
+                                ])
+                            for flag, enabled in (
+                                ("--separate", args.separate),
+                                ("--auto-clone", args.auto_clone),
+                                ("--cast-diarize", args.cast_diarize),
+                                ("--clone-actors", args.clone_actors),
+                                ("--optimize", args.optimize),
+                                ("--resume", args.resume),
+                            ):
+                                if enabled:
+                                    worker_args.append(flag)
 
-                shard_session = args.session if len(shards) == 1 else f"{args.session}_s{shard_num}"
-                last_shard_exc: Exception | None = None
-                for attempt in range(2):
-                    active_profile: ColabProfile = pool.allocate_session(
-                        colab_bin=args.colab_bin,
-                        session=shard_session,
-                        gpu=args.gpu,
-                        fallback_proxy=colab_proxy,
-                        start_offset=s_idx + attempt,
-                    )
-                    colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
-                    try:
-                        if args.mount_drive:
-                            run_colab(args.colab_bin, ["drivemount", "-s", shard_session], env=colab_env)
-                        clean_ws = (
-                            "shutil.rmtree('/content/autodub', ignore_errors=True)\n"
-                            if not args.resume
-                            else ""
-                        )
-                        setup_py = (
-                            "import os, shutil\n"
-                            + clean_ws
-                            + "os.makedirs('/content/autodub/src', exist_ok=True)\n"
-                            + "os.makedirs('/content/autodub/voice_bank/candidates', exist_ok=True)\n"
-                        )
-                        run_colab(args.colab_bin, ["exec", "-s", shard_session], stdin_text=setup_py, env=colab_env)
-                        for local_p, remote_p in shard_uploads:
-                            upload_file_chunked(
+                            hf_token = (os.environ.get("HF_TOKEN") or read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or "").strip()
+                            hf_env_lines = (
+                                f"runner_env['HF_TOKEN'] = {hf_token!r}\n"
+                                f"runner_env['HUGGINGFACE_HUB_TOKEN'] = {hf_token!r}\n"
+                                if hf_token
+                                else ""
+                            )
+                            runner_code = (
+                                "import os, subprocess, sys, tarfile\n"
+                                f"bundle_p = '{remote_dir}/voice_bank_bundle.tar'\n"
+                                "if os.path.exists(bundle_p):\n"
+                                f"    with tarfile.open(bundle_p, 'r') as tf:\n"
+                                f"        tf.extractall('{remote_dir}/voice_bank')\n"
+                                "    os.remove(bundle_p)\n"
+                                "runner_env = os.environ.copy()\n"
+                                + hf_env_lines
+                                + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
+                                "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
+                                "assert proc.stdout is not None\n"
+                                "for line in proc.stdout:\n"
+                                "    print(line, end='', flush=True)\n"
+                                "rc = proc.wait()\n"
+                                "if rc != 0:\n"
+                                "    raise SystemExit(rc)\n"
+                            )
+                            if len(shards) > 1:
+                                print(
+                                    f"[shard] Running shard {shard_num}/{len(shards)} "
+                                    f"(cues {int(sh['cue_start']) + 1}..{int(sh['cue_end'])} / {global_total_cues}) "
+                                    f"on '{active_profile.name}'...",
+                                    flush=True,
+                                )
+                            run_colab_stream(
+                                args.colab_bin,
+                                ["exec", "-s", shard_session, "--timeout", "3600"],
+                                stdin_text=runner_code,
+                                env=colab_env,
+                                cue_offset=int(sh["cue_start"]),
+                                global_total_cues=global_total_cues if len(shards) > 1 else None,
+                            )
+                            dl_tmp = tmp_dir / f"dl_shard_{shard_num:02d}.mka"
+                            download_file_chunked(
                                 args.colab_bin,
                                 shard_session,
-                                local_p,
-                                remote_p,
+                                f"{remote_dir}/output_dub.mka",
+                                dl_tmp,
                                 tmp_dir,
                                 env=colab_env,
                             )
-                        worker_args = [
-                            "--video",
-                            f"{remote_dir}/input_audio.m4a",
-                            "--srt",
-                            remote_srt,
-                            "--output",
-                            f"{remote_dir}/output_dub.mka",
-                            "--steps",
-                            str(args.steps),
-                            "--audio-lang",
-                            stream_audio_lang,
-                            "--voice-profile",
-                            resolved_profile,
-                        ]
-                        if len(shards) == 1 and args.max_seconds is not None:
-                            worker_args.extend(["--max-seconds", str(args.max_seconds)])
-                        if args.bed_volume is not None:
-                            worker_args.extend(["--bed-volume", str(args.bed_volume)])
-                        if shard_plan_p is not None:
-                            worker_args.extend(["--cast-plan", f"{remote_dir}/cast_plan.json"])
-                        if has_actor_clips:
-                            worker_args.extend([
-                                "--actor-clips-audio",
-                                f"{remote_dir}/actor_clips.m4a",
-                                "--actor-clips-meta",
-                                f"{remote_dir}/actor_clips.json",
-                            ])
-                        for flag, enabled in (
-                            ("--separate", args.separate),
-                            ("--auto-clone", args.auto_clone),
-                            ("--cast-diarize", args.cast_diarize),
-                            ("--clone-actors", args.clone_actors),
-                            ("--optimize", args.optimize),
-                            ("--resume", args.resume),
-                        ):
-                            if enabled:
-                                worker_args.append(flag)
-
-                        hf_token = (os.environ.get("HF_TOKEN") or read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or "").strip()
-                        hf_env_lines = (
-                            f"runner_env['HF_TOKEN'] = {hf_token!r}\n"
-                            f"runner_env['HUGGINGFACE_HUB_TOKEN'] = {hf_token!r}\n"
-                            if hf_token
-                            else ""
-                        )
-                        runner_code = (
-                            "import os, subprocess, sys, tarfile\n"
-                            f"bundle_p = '{remote_dir}/voice_bank_bundle.tar'\n"
-                            "if os.path.exists(bundle_p):\n"
-                            f"    with tarfile.open(bundle_p, 'r') as tf:\n"
-                            f"        tf.extractall('{remote_dir}/voice_bank')\n"
-                            "    os.remove(bundle_p)\n"
-                            "runner_env = os.environ.copy()\n"
-                            + hf_env_lines
-                            + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
-                            "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
-                            "assert proc.stdout is not None\n"
-                            "for line in proc.stdout:\n"
-                            "    print(line, end='', flush=True)\n"
-                            "rc = proc.wait()\n"
-                            "if rc != 0:\n"
-                            "    raise SystemExit(rc)\n"
-                        )
-                        if len(shards) > 1:
+                            shard_out_p.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(dl_tmp), str(shard_out_p))
+                            last_shard_exc = None
+                            break
+                        except Exception as exc:
+                            last_shard_exc = exc
                             print(
-                                f"[shard] Running shard {shard_num}/{len(shards)} "
-                                f"(cues {int(sh['cue_start']) + 1}..{int(sh['cue_end'])} / {global_total_cues}) "
-                                f"on '{active_profile.name}'...",
+                                f"[shard] Shard {shard_num}/{len(shards)} attempt {attempt + 1}/2 failed ({exc}); "
+                                + ("rotating to next Colab account..." if attempt == 0 else "aborting."),
                                 flush=True,
                             )
-                        run_colab_stream(
-                            args.colab_bin,
-                            ["exec", "-s", shard_session, "--timeout", "3600"],
-                            stdin_text=runner_code,
-                            env=colab_env,
-                            cue_offset=int(sh["cue_start"]),
-                            global_total_cues=global_total_cues if len(shards) > 1 else None,
-                        )
-                        dl_tmp = tmp_dir / f"dl_shard_{shard_num:02d}.mka"
-                        download_file_chunked(
-                            args.colab_bin,
-                            shard_session,
-                            f"{remote_dir}/output_dub.mka",
-                            dl_tmp,
-                            tmp_dir,
-                            env=colab_env,
-                        )
-                        shard_out_p.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(dl_tmp), str(shard_out_p))
-                        last_shard_exc = None
-                        break
-                    except Exception as exc:
-                        last_shard_exc = exc
-                        print(
-                            f"[shard] Shard {shard_num}/{len(shards)} attempt {attempt + 1}/2 failed ({exc}); "
-                            + ("rotating to next Colab account..." if attempt == 0 else "aborting."),
-                            flush=True,
-                        )
-                    finally:
-                        safe_stop_colab_session(
-                            args.colab_bin,
-                            shard_session,
-                            colab_env,
-                            keep_backend=bool(active_profile.adopted_endpoint),
-                        )
+                        finally:
+                            safe_stop_colab_session(
+                                args.colab_bin,
+                                shard_session,
+                                colab_env,
+                                keep_backend=bool(active_profile.adopted_endpoint),
+                            )
 
-                if last_shard_exc is not None:
-                    raise last_shard_exc
-                shard_outputs.append(shard_out_p)
-                if len(shards) > 1:
-                    shard_audio_p.unlink(missing_ok=True)
+                    if last_shard_exc is not None:
+                        raise last_shard_exc
+                    shard_outputs.append(shard_out_p)
+                    if len(shards) > 1:
+                        shard_audio_p.unlink(missing_ok=True)
+            finally:
+                if pre_allocated_profile is not None:
+                    safe_stop_colab_session(
+                        args.colab_bin,
+                        args.session,
+                        pre_allocated_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False),
+                        keep_backend=bool(pre_allocated_profile.adopted_endpoint),
+                    )
 
             colab_download_target = tmp_dir / "output_dub.mka"
             if len(shard_outputs) > 1:
@@ -1607,6 +1652,7 @@ def main() -> None:
                 session=args.session,
                 gpu=args.gpu,
                 fallback_proxy=colab_proxy,
+                allow_free_fallback=bool(args.fallback_free_t4),
             )
             colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
             try:
