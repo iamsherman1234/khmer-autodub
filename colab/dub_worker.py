@@ -740,6 +740,29 @@ def resolve_voices_from_original_audio(
         pool = [c for c in candidates if str(c.get("archetype") or "").startswith(f"{gender}_")]
         if not pool:
             pool = list(candidates)
+        if target_age == "child":
+            age_pool = [c for c in pool if str(c.get("age_group") or "adult") in {"child", "young"}]
+            if age_pool:
+                pool = age_pool
+        elif target_age in {"adult", "elder"}:
+            age_pool = [c for c in pool if str(c.get("age_group") or "adult") != "child"]
+            if age_pool:
+                pool = age_pool
+
+        eff_actor_f0 = (
+            None
+            if (target_age == "child" and actor_f0 is not None and actor_f0 < 165.0)
+            else actor_f0
+        )
+        default_target_f0 = (
+            235.0
+            if (target_age == "child" and gender == "male")
+            else 255.0
+            if target_age == "child"
+            else 135.0
+            if gender == "male"
+            else 245.0
+        )
 
         best_score: tuple[float, str] | None = None
         best_cand: dict | None = None
@@ -750,9 +773,9 @@ def resolve_voices_from_original_audio(
             c_zcr = float(c.get("zcr_hz") or 500.0)
             c_age = str(c.get("age_group") or "adult")
             f0_cost = (
-                abs(c_f0 - actor_f0)
-                if actor_f0 is not None
-                else abs(c_f0 - (135.0 if gender == "male" else 245.0)) * 0.3
+                abs(c_f0 - eff_actor_f0)
+                if eff_actor_f0 is not None
+                else abs(c_f0 - default_target_f0) * 0.3
             )
             zcr_cost = 0.035 * abs(c_zcr - actor_zcr) if (actor_zcr is not None and c.get("zcr_hz")) else 0.0
             age_diff = abs(age_order.get(c_age, 2) - age_order.get(target_age, 2))

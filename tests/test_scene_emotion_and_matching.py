@@ -252,6 +252,43 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
             ang_pol = dub_worker.apply_scene_delivery_polish(_synth_tone(130.0, sr=sr, dur_sec=0.3, amp=0.2), sr, "angry")
             self.assertLess(max(abs(float(x)) for x in wh_pol), max(abs(float(x)) for x in ang_pol))
 
+    def test_child_speaker_ignores_subharmonic_rumble_f0(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            rumble = _synth_tone(92.0, sr=sr, dur_sec=1.2, amp=0.16)
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + rumble + sil, sr)
+
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            for fn in ("male_deep__bass.wav", "male_boy__kid.wav"):
+                diarizer._write_wav_mono(cdir / fn, _synth_tone(130.0, sr=sr, dur_sec=0.8), sr)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_deep", "local_file": "male_deep__bass.wav", "f0_hz": 86.7, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "male_boy", "local_file": "male_boy__kid.wav", "f0_hz": 240.0, "zcr_hz": 560.0, "age_group": "child", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cues = [SubtitleCue(1, 100, 1300, "ម៉ាក់!")]
+            _, spk_map = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=["Kevin"],
+                spk_to_arch={"Kevin": "male_boy"},
+                vocals_wav=voc_p,
+                speaker_ages={"Kevin": 10},
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work",
+            )
+            self.assertEqual(spk_map["Kevin"], "cand:male_boy__kid.wav")
+
 
 if __name__ == "__main__":
     unittest.main()
