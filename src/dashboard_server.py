@@ -73,13 +73,23 @@ def make_handler(
     preview_lock = threading.Lock()
     preview_tasks: dict[str, dict[str, Any]] = {}
 
-    def _is_valid_cast_choice(raw_val: str) -> bool:
-        val = str(raw_val or "").strip()
-        if val in VALID_ARCHETYPES:
-            return True
-        if not val.startswith("cand:"):
-            return False
-        raw_name = val[5:]
+    def _load_candidate_aliases() -> dict[str, str]:
+        aliases_path = bank_dir / "candidates" / "aliases.json"
+        if not aliases_path.is_file():
+            return {}
+        try:
+            raw = json.loads(aliases_path.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k): str(v)
+            for k, v in raw.items()
+            if isinstance(k, str) and isinstance(v, str)
+        }
+
+    def _resolve_candidate_name(raw_name: str) -> str:
         safe_name = Path(raw_name).name
         if (
             not raw_name
@@ -88,8 +98,26 @@ def make_handler(
             or "\\" in raw_name
             or not safe_name.endswith(".wav")
         ):
-            return False
-        return (bank_dir / "candidates" / safe_name).is_file()
+            return ""
+        cand_dir = bank_dir / "candidates"
+        if (cand_dir / safe_name).is_file():
+            return safe_name
+        mapped = Path(_load_candidate_aliases().get(safe_name, "")).name
+        if mapped and (cand_dir / mapped).is_file():
+            return mapped
+        return ""
+
+    def _normalize_cast_choice(raw_val: str) -> str:
+        val = str(raw_val or "").strip()
+        if val in VALID_ARCHETYPES:
+            return val
+        if not val.startswith("cand:"):
+            return ""
+        resolved = _resolve_candidate_name(val[5:])
+        return f"cand:{resolved}" if resolved else ""
+
+    def _is_valid_cast_choice(raw_val: str) -> bool:
+        return bool(_normalize_cast_choice(raw_val))
 
     def _load_active_selections() -> dict[str, str]:
         sel_path = bank_dir / "active_selections.json"
@@ -101,7 +129,11 @@ def make_handler(
             return {}
         if not isinstance(raw, dict):
             return {}
-        return {str(k): str(v) for k, v in raw.items() if str(k) in VALID_ARCHETYPES and str(v).endswith(".wav")}
+        return {
+            str(k): (_resolve_candidate_name(str(v)) or str(v))
+            for k, v in raw.items()
+            if str(k) in VALID_ARCHETYPES and str(v).endswith(".wav")
+        }
 
     def _save_active_selections(selections: dict[str, str]) -> None:
         bank_dir.mkdir(parents=True, exist_ok=True)
@@ -187,6 +219,10 @@ def make_handler(
         target = bank_dir / safe_name
         if not target.is_file():
             target = bank_dir / "candidates" / safe_name
+        if not target.is_file():
+            aliased = _resolve_candidate_name(safe_name)
+            if aliased:
+                target = bank_dir / "candidates" / aliased
         if not target.is_file():
             return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
 
@@ -450,7 +486,10 @@ def make_handler(
                     payload = addon_client.get_media_metadata(media_id=mid, media_type=mtype)
                     payload["archetypes"] = list(VALID_ARCHETYPES)
                     payload["candidates"] = _build_voice_bank_payload()["all_candidates"]
-                    payload["saved_cast"] = store.get_series_cast(mid)
+                    raw_saved = store.get_series_cast(mid)
+                    payload["saved_cast"] = {
+                        k: (_normalize_cast_choice(v) or v) for k, v in raw_saved.items()
+                    }
                     return self._send_json(200, payload)
                 except ValueError as exc:
                     return self._send_json(400, {"error": str(exc)})
@@ -502,9 +541,9 @@ def make_handler(
                     if not isinstance(raw_cast, dict):
                         raise ValueError("cast_map must be an object")
                     clean_cast = {
-                        str(k).strip(): str(v).strip()
+                        str(k).strip(): norm
                         for k, v in raw_cast.items()
-                        if str(k).strip() and _is_valid_cast_choice(str(v))
+                        if str(k).strip() and (norm := _normalize_cast_choice(str(v)))
                     }
                     saved = store.save_series_cast(mid, clean_cast, merge=bool(body.get("merge", True)))
                     return self._send_json(200, {"series_id": store.base_series_id(mid), "saved_cast": saved})
@@ -521,18 +560,19 @@ def make_handler(
                         raise ValueError(f"Invalid archetype: {arch}")
                     if not raw_cand or cand != raw_cand or "/" in raw_cand or "\\" in raw_cand or not cand.endswith(".wav"):
                         raise ValueError(f"Invalid candidate filename: {raw_cand}")
-                    src = bank_dir / "candidates" / cand
-                    if not src.is_file():
+                    resolved_cand = _resolve_candidate_name(cand)
+                    if not resolved_cand:
                         return self._send_json(404, {"error": "candidate_not_found"})
+                    src = bank_dir / "candidates" / resolved_cand
                     bank_dir.mkdir(parents=True, exist_ok=True)
                     dest = bank_dir / f"cast_{arch}__normal.wav"
                     shutil.copy2(src, dest)
                     selections = _load_active_selections()
-                    selections[arch] = cand
+                    selections[arch] = resolved_cand
                     _save_active_selections(selections)
                     return self._send_json(
                         200,
-                        {"selected": arch, "candidate": cand, "active_file": dest.name},
+                        {"selected": arch, "candidate": resolved_cand, "active_file": dest.name},
                     )
                 except (KeyError, TypeError, ValueError) as exc:
                     return self._send_json(400, {"error": str(exc)})
@@ -675,9 +715,9 @@ def make_handler(
                     cast_overrides: dict[str, str] = {}
                     if isinstance(raw_ov, dict):
                         cast_overrides = {
-                            str(k): str(v).strip()
+                            str(k): norm
                             for k, v in raw_ov.items()
-                            if _is_valid_cast_choice(str(v))
+                            if (norm := _normalize_cast_choice(str(v)))
                         }
                     job = store.enqueue(
                         title=str(body["title"]),

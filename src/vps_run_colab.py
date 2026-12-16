@@ -504,6 +504,25 @@ def resolve_voice_profile(
     return "animation" if any(h in lower_title for h in anim_hints) else "human"
 
 
+def _resolve_cand_alias(cand_name: str, bank_root: Path | None = None) -> str:
+    safe = Path(str(cand_name or "").strip()).name
+    if not safe or not safe.endswith(".wav"):
+        return safe
+    bdir = bank_root or (ROOT_DIR / "colab" / "voice_bank")
+    cand_dir = bdir / "candidates"
+    if (cand_dir / safe).is_file():
+        return safe
+    aliases_path = cand_dir / "aliases.json"
+    if aliases_path.is_file():
+        try:
+            aliases = json.loads(aliases_path.read_text(encoding="utf-8"))
+        except ValueError:
+            aliases = {}
+        if isinstance(aliases, dict) and safe in aliases:
+            return Path(str(aliases[safe])).name
+    return safe
+
+
 def _is_valid_cast_target(val: str) -> bool:
     if val in VALID_ARCHETYPES:
         return True
@@ -514,21 +533,31 @@ def _is_valid_cast_target(val: str) -> bool:
     return bool(raw) and safe == raw and "/" not in raw and "\\" not in raw and safe.endswith(".wav")
 
 
+def _normalize_cast_target(val: str) -> str:
+    s = str(val or "").strip()
+    if s.startswith("cand:") and _is_valid_cast_target(s):
+        return f"cand:{_resolve_cand_alias(s[5:])}"
+    return s
+
+
 def _apply_cast_overrides(plan_obj: dict, cast_overrides: dict[str, str] | None) -> dict:
     if not cast_overrides:
         return plan_obj
     spk_map = dict(plan_obj.get("speaker_to_archetype") or {})
     norm_overrides: dict[str, str] = {}
+    clean_overrides: dict[str, str] = {}
     for k, v in cast_overrides.items():
         if not _is_valid_cast_target(v):
             continue
+        norm_v = _normalize_cast_target(v)
+        clean_overrides[str(k)] = norm_v
         nk = re.sub(r"[^a-z0-9]+", " ", str(k).lower()).strip()
         if nk:
-            norm_overrides[nk] = v
+            norm_overrides[nk] = norm_v
     changed: dict[str, str] = {}
     locked: set[str] = set()
     for spk in list(spk_map.keys()):
-        arch = cast_overrides.get(spk)
+        arch = clean_overrides.get(spk)
         if not _is_valid_cast_target(str(arch or "")):
             norm_spk = re.sub(r"[^a-z0-9]+", " ", spk.lower()).strip()
             arch = norm_overrides.get(norm_spk)
@@ -1064,7 +1093,7 @@ def main() -> None:
             try:
                 plan_data = json.loads(cast_plan_local.read_text(encoding="utf-8"))
                 cand_names = {
-                    Path(str(v)[5:]).name
+                    _resolve_cand_alias(Path(str(v)[5:]).name, bank_root)
                     for v in (plan_data.get("speaker_to_archetype") or {}).values()
                     if str(v).startswith("cand:")
                 }
@@ -1074,6 +1103,9 @@ def main() -> None:
                         uploads.append((cand_p, f"{remote_dir}/voice_bank/candidates/{cand_name}"))
             except ValueError:
                 pass
+        aliases_p = bank_root / "candidates" / "aliases.json"
+        if aliases_p.is_file():
+            uploads.append((aliases_p, f"{remote_dir}/voice_bank/candidates/aliases.json"))
 
         if use_vps_audio_flow:
             assert local_audio_m4a is not None

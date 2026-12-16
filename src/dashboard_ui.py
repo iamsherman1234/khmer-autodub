@@ -293,13 +293,27 @@ function _buildCastOptions(archs, selectedVal) {
   ).join('');
   const cands = vbAllCandidates || [];
   if (!cands.length) return roleOpts;
-  const candOpts = cands.map(c => {
+  const order = (archs && archs.length)
+    ? archs
+    : [...new Set(cands.map(c => c.guessed_archetype).filter(Boolean))];
+  const orderSet = new Set(order);
+  const candOpt = (c) => {
     const val = 'cand:' + c.name;
     const f0 = c.f0_hz != null ? ` (${c.f0_hz} Hz)` : '';
-    const tag = c.guessed_archetype ? ` · ${c.guessed_archetype}` : '';
-    return `<option value="${esc(val)}" ${val === selectedVal ? 'selected' : ''}>${esc((c.label || c.name) + f0 + tag)}</option>`;
-  }).join('');
-  return `<optgroup label="14 Actor Roles">${roleOpts}</optgroup><optgroup label="Harvested Candidates (${cands.length})">${candOpts}</optgroup>`;
+    return `<option value="${esc(val)}" ${val === selectedVal ? 'selected' : ''}>${esc((c.label || c.name) + f0)}</option>`;
+  };
+  let candGroups = '';
+  for (const a of order) {
+    const grp = cands.filter(c => c.guessed_archetype === a);
+    if (grp.length) {
+      candGroups += `<optgroup label="Candidates · ${esc(a)} (${grp.length})">${grp.map(candOpt).join('')}</optgroup>`;
+    }
+  }
+  const other = cands.filter(c => !c.guessed_archetype || !orderSet.has(c.guessed_archetype));
+  if (other.length) {
+    candGroups += `<optgroup label="Candidates · Other (${other.length})">${other.map(candOpt).join('')}</optgroup>`;
+  }
+  return `<optgroup label="14 Actor Roles">${roleOpts}</optgroup>${candGroups}`;
 }
 
 function _normRole(s) {
@@ -848,15 +862,31 @@ async function loadVoiceBank() {
     return `${c.label || c.name}${f0}${tag}`;
   };
 
+  const archSet = new Set(archetypes);
   const actorCards = archetypes.map((arch, idx) => {
     const v = voiceByArch[arch] || {archetype: arch, active_file: '', active_url: '', active_candidate: '', candidates: []};
     const f0 = v.f0_hz != null ? ` · ${v.f0_hz} Hz` : '';
     const activeSrc = v.active_candidate ? ` · Using: ${v.active_candidate}` : '';
     const pickId = 'vbPick_' + idx;
-    const allOpts = allCandidates.map(c => {
+    const makePickOpt = (c) => {
       const sel = c.name === v.active_candidate ? ' selected' : '';
       return `<option value="${esc(c.name)}"${sel}>${esc(candidateLabel(c))}</option>`;
-    }).join('');
+    };
+    const ownCands = allCandidates.filter(c => c.guessed_archetype === arch);
+    let allOpts = ownCands.length
+      ? `<optgroup label="Matched · ${esc(arch)} (${ownCands.length})">${ownCands.map(makePickOpt).join('')}</optgroup>`
+      : '';
+    for (const otherArch of archetypes) {
+      if (otherArch === arch) continue;
+      const grp = allCandidates.filter(c => c.guessed_archetype === otherArch);
+      if (grp.length) {
+        allOpts += `<optgroup label="${esc(otherArch)} (${grp.length})">${grp.map(makePickOpt).join('')}</optgroup>`;
+      }
+    }
+    const uncat = allCandidates.filter(c => !c.guessed_archetype || !archSet.has(c.guessed_archetype));
+    if (uncat.length) {
+      allOpts += `<optgroup label="Other (${uncat.length})">${uncat.map(makePickOpt).join('')}</optgroup>`;
+    }
     const pickerRow = allCandidates.length ? `
       <div style="display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap;">
         <span class="meta">Pick any candidate:</span>

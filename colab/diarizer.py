@@ -163,78 +163,156 @@ def _write_wav_mono(wav_path: Path, samples: Any, sr: int) -> None:
 
 
 def estimate_voice_f0(audio: Any, sr: int) -> float | None:
-    """Estimate median voiced fundamental frequency (Hz) via normalized autocorrelation."""
+    """Estimate median voiced fundamental frequency (Hz) via McLeod NSDF pitch detection."""
     import math
     import statistics
 
     try:
         import numpy as np
 
-        arr = np.asarray(audio, dtype=np.float32)
-        if arr.ndim > 1:
-            arr = arr.mean(axis=1)
-        samples_len = arr.size
-        has_np = True
-    except ImportError:
-        arr = [float(x) for x in audio]
+        arr_np = np.asarray(audio, dtype=np.float32)
+        if arr_np.ndim > 1:
+            arr_np = arr_np.mean(axis=1)
         if sr > 16000:
             step = max(1, sr // 12000)
-            arr = arr[::step]
+            arr_np = arr_np[::step]
             sr = sr // step
-        samples_len = len(arr)
+        samples_len = int(arr_np.size)
+        has_np = True
+    except ImportError:
+        arr_py = [float(x) for x in audio]
+        if sr > 16000:
+            step = max(1, sr // 12000)
+            arr_py = arr_py[::step]
+            sr = sr // step
+        samples_len = len(arr_py)
         has_np = False
 
     if sr <= 0 or samples_len < int(sr * 0.12):
         return None
 
-    frame_len = max(256, int(sr * 0.04))
+    frame_len = max(256, int(sr * 0.05))
     hop = max(128, int(sr * 0.015))
     min_lag = max(2, int(sr / 390.0))
-    max_lag = min(frame_len - 2, int(sr / 60.0))
+    max_lag = min(frame_len - 3, int(sr / 60.0))
     if max_lag <= min_lag:
         return None
+
+    def _pick_nsdf_lag(nsdf: list[float]) -> float | None:
+        peaks: list[tuple[int, float]] = []
+        in_pos = nsdf[0] > 0.0
+        best_i = 0 if in_pos else -1
+        best_v = nsdf[0] if in_pos else -1.0
+        last_idx = len(nsdf) - 1
+        for i in range(1, last_idx):
+            v = nsdf[i]
+            if v > 0.0:
+                if not in_pos:
+                    in_pos = True
+                    best_i = i
+                    best_v = v
+                elif v > best_v:
+                    best_i = i
+                    best_v = v
+            else:
+                if in_pos and best_i >= 0:
+                    if not (best_i == 0 and nsdf[0] > nsdf[1]):
+                        peaks.append((best_i, best_v))
+                in_pos = False
+                best_i = -1
+                best_v = -1.0
+        if in_pos and best_i >= 0:
+            if not (best_i == 0 and nsdf[0] > nsdf[1]) and (
+                best_i < last_idx - 1 or nsdf[best_i] >= nsdf[last_idx]
+            ):
+                peaks.append((best_i, best_v))
+        if not peaks:
+            return None
+        max_peak = max(v for _, v in peaks)
+        if max_peak < 0.45:
+            return None
+        thresh = 0.88 * max_peak
+        chosen_i = next(i for i, v in peaks if v >= thresh)
+        if 0 < chosen_i < last_idx:
+            s0, s1, s2 = nsdf[chosen_i - 1], nsdf[chosen_i], nsdf[chosen_i + 1]
+            denom = s0 - 2.0 * s1 + s2
+            shift = max(-0.5, min(0.5, (s0 - s2) / (2.0 * denom))) if abs(denom) > 1e-12 else 0.0
+            return float(min_lag + chosen_i) + shift
+        return float(min_lag + chosen_i)
 
     f0_vals: list[float] = []
     if has_np:
         import numpy as np
 
         for start in range(0, samples_len - frame_len + 1, hop):
-            frame = arr[start : start + frame_len]
+            frame = arr_np[start : start + frame_len]
             if float(np.sqrt(np.mean(frame * frame))) < 0.012:
                 continue
             centered = frame - float(np.mean(frame))
-            energy = float(np.dot(centered, centered))
-            if energy <= 1e-9:
+            sq = centered * centered
+            total_e = float(np.sum(sq, dtype=np.float64))
+            if total_e <= 1e-9:
                 continue
-            ac = np.correlate(centered, centered, mode="full")[frame_len - 1 :]
-            window = ac[min_lag : max_lag + 1] / energy
-            best_rel = int(np.argmax(window))
-            if float(window[best_rel]) >= 0.42:
-                f0_vals.append(float(sr) / float(min_lag + best_rel))
+            ac = np.correlate(centered, centered, mode="full")[frame_len - 1 : frame_len + max_lag + 2]
+            m = 2.0 * total_e
+            for k in range(1, min_lag):
+                m -= float(sq[frame_len - k]) + float(sq[k - 1])
+            nsdf: list[float] = [0.0] * (max_lag - min_lag + 2)
+            for idx, lag in enumerate(range(min_lag, max_lag + 2)):
+                m -= float(sq[frame_len - lag]) + float(sq[lag - 1])
+                if m > 1e-12:
+                    nsdf[idx] = 2.0 * float(ac[lag]) / m
+            lag_f = _pick_nsdf_lag(nsdf)
+            if lag_f is not None and lag_f > 0.0:
+                f0_vals.append(float(sr) / lag_f)
     else:
         for start in range(0, samples_len - frame_len + 1, hop):
-            frame = arr[start : start + frame_len]
+            frame = arr_py[start : start + frame_len]
             rms = math.sqrt(sum(x * x for x in frame) / frame_len)
             if rms < 0.012:
                 continue
             mean_v = sum(frame) / frame_len
             c = [x - mean_v for x in frame]
-            energy = sum(x * x for x in c)
-            if energy <= 1e-9:
+            sq = [x * x for x in c]
+            total_e = sum(sq)
+            if total_e <= 1e-9:
                 continue
-            best_corr = -1.0
-            best_lag = min_lag
-            for lag in range(min_lag, max_lag + 1):
-                corr = sum(c[i] * c[i + lag] for i in range(frame_len - lag)) / energy
-                if corr > best_corr:
-                    best_corr = corr
-                    best_lag = lag
-            if best_corr >= 0.42:
-                f0_vals.append(float(sr) / float(best_lag))
+            m = 2.0 * total_e
+            for k in range(1, min_lag):
+                m -= sq[frame_len - k] + sq[k - 1]
+            nsdf = [0.0] * (max_lag - min_lag + 2)
+            for idx, lag in enumerate(range(min_lag, max_lag + 2)):
+                m -= sq[frame_len - lag] + sq[lag - 1]
+                if m > 1e-12:
+                    ac = sum(c[i] * c[i + lag] for i in range(frame_len - lag))
+                    nsdf[idx] = 2.0 * ac / m
+            lag_f = _pick_nsdf_lag(nsdf)
+            if lag_f is not None and lag_f > 0.0:
+                f0_vals.append(float(sr) / lag_f)
 
     if not f0_vals:
         return None
     return float(statistics.median(f0_vals))
+
+
+def resolve_candidate_filename(cand_name: str, bank_dir: Path | None = None) -> str:
+    """Resolve legacy renamed candidate filenames through candidates/aliases.json."""
+    safe = Path(str(cand_name or "").strip()).name
+    if not safe or not safe.endswith(".wav"):
+        return safe
+    bdir = bank_dir or VOICE_BANK_DIR
+    cand_dir = bdir / "candidates"
+    if (cand_dir / safe).is_file():
+        return safe
+    aliases_path = cand_dir / "aliases.json"
+    if aliases_path.is_file():
+        try:
+            aliases = json.loads(aliases_path.read_text(encoding="utf-8"))
+        except ValueError:
+            aliases = {}
+        if isinstance(aliases, dict) and safe in aliases:
+            return Path(str(aliases[safe])).name
+    return safe
 
 
 def _f0_band_distance(arch: str, f0: float | None) -> float:
@@ -567,9 +645,10 @@ def build_khmer_cast_bank(
 
     # Ensure base normal prototype exists first so urgent/soft variants preserve verified voice gender/timbre
     needed_normals = {arch for arch, _ in normalized_pairs}
+    cand_normals: dict[str, tuple[str, str]] = {}
     for arch in sorted(needed_normals):
         if arch.startswith("cand:"):
-            cand_name = Path(arch[5:]).name
+            cand_name = resolve_candidate_filename(Path(arch[5:]).name, VOICE_BANK_DIR)
             cand_src = VOICE_BANK_DIR / "candidates" / cand_name
             base_arch = cand_name[:-4].partition("__")[0]
             if base_arch not in CAST_SPECS:
@@ -591,8 +670,9 @@ def build_khmer_cast_bank(
                     out_wav=norm_wav,
                     trim_fn=trim_fn,
                 )
+            cand_normals[arch] = (str(norm_wav), base_text)
             if (arch, "normal") in normalized_pairs:
-                bank[(arch, "normal")] = (str(norm_wav), base_text)
+                bank[(arch, "normal")] = cand_normals[arch]
             continue
 
         style_desc, base_text = CAST_SPECS[arch]
@@ -613,7 +693,7 @@ def build_khmer_cast_bank(
         if deliv == "normal":
             continue
         if arch.startswith("cand:"):
-            norm_wav, norm_text = bank[(arch, "normal")]
+            norm_wav, norm_text = cand_normals[arch]
             bank[(arch, deliv)] = (norm_wav, norm_text)
             continue
         style_desc, _ = CAST_SPECS[arch]

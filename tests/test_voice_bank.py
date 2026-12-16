@@ -160,11 +160,13 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
             self.assertFalse(is_cue_f0_out_of_gender(cand_arch, 215.0))
 
         sys.path.insert(0, str(ROOT_DIR / "src"))
-        from vps_run_colab import _apply_cast_overrides
-        merged_plan = _apply_cast_overrides(
-            {"speaker_to_archetype": {"Rowlf": "male_commander"}, "cues": []},
-            {"Rowlf_the_Dog_/_Dr._Teeth": "cand:male_boy__cand2.wav"},
-        )
+        import vps_run_colab
+        with tempfile.TemporaryDirectory() as tmp_ov:
+            with patch.object(vps_run_colab, "ROOT_DIR", Path(tmp_ov)):
+                merged_plan = vps_run_colab._apply_cast_overrides(
+                    {"speaker_to_archetype": {"Rowlf": "male_commander"}, "cues": []},
+                    {"Rowlf_the_Dog_/_Dr._Teeth": "cand:male_boy__cand2.wav"},
+                )
         self.assertEqual(merged_plan["speaker_to_archetype"]["Rowlf"], "cand:male_boy__cand2.wav")
 
         self.assertTrue(is_cue_f0_out_of_gender("male_adult", 215.0))
@@ -269,6 +271,58 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
         self.assertEqual(new_map["Red_Guard_Leader"], "female_warrior")
         # User-locked character keeps explicit override untouched
         self.assertEqual(new_map["Locked_Role"], "male_adult")
+
+    def test_estimate_voice_f0_resists_strong_second_harmonic_octave_doubling(self) -> None:
+        sr = 24000
+        n = int(sr * 0.5)
+        two_pi = 2.0 * math.pi
+        sig = [
+            0.30 * math.sin(two_pi * 120.0 * (i / sr))
+            + 0.65 * math.sin(two_pi * 240.0 * (i / sr))
+            for i in range(n)
+        ]
+        f0 = estimate_voice_f0(sig, sr)
+        self.assertIsNotNone(f0)
+        assert f0 is not None
+        self.assertGreaterEqual(f0, 115.0)
+        self.assertLessEqual(f0, 125.0)
+
+    def test_build_cast_bank_resolves_candidate_aliases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bank_dir = Path(tmp) / "voice_bank"
+            cand_dir = bank_dir / "candidates"
+            cand_dir.mkdir(parents=True)
+            cast_dir = Path(tmp) / "work_cast"
+            _write_wav_mono(cand_dir / "male_adult__khdv7_human7.wav", _synth_tone(125.0), 24000)
+            (cand_dir / "aliases.json").write_text(
+                json.dumps({"female_warrior__khdv7_human7.wav": "male_adult__khdv7_human7.wav"}),
+                encoding="utf-8",
+            )
+            model = _StubModel([])
+            legacy_arch = "cand:female_warrior__khdv7_human7.wav"
+            with patch.object(diarizer, "VOICE_BANK_DIR", bank_dir):
+                bank = build_khmer_cast_bank(
+                    model=model,
+                    sr=24000,
+                    cast_requests={(legacy_arch, "normal")},
+                    cast_dir=cast_dir,
+                    trim_fn=lambda wav, _sr: wav,
+                )
+            self.assertEqual(len(model.calls), 0)
+            wav_path, _ = bank[(legacy_arch, "normal")]
+            data, sr = _read_wav_mono(Path(wav_path))
+            self.assertLess(estimate_voice_f0(data, sr) or 999.0, 140.0)
+
+            with patch.object(diarizer, "VOICE_BANK_DIR", bank_dir):
+                urgent_only_bank = build_khmer_cast_bank(
+                    model=model,
+                    sr=24000,
+                    cast_requests={(legacy_arch, "urgent")},
+                    cast_dir=Path(tmp) / "work_cast_urgent",
+                    trim_fn=lambda wav, _sr: wav,
+                )
+            self.assertIn((legacy_arch, "urgent"), urgent_only_bank)
+            self.assertNotIn((legacy_arch, "normal"), urgent_only_bank)
 
 
 if __name__ == "__main__":

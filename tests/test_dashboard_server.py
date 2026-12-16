@@ -451,6 +451,52 @@ class TestDashboardServer(unittest.TestCase):
                     with urllib.request.urlopen(f"{base}/api/addon/meta?type=series&id=tt13016388") as mr2:
                         m2 = json.loads(mr2.read().decode())
                         self.assertEqual(m2["saved_cast"]["Ye_Wenjie"], "cand:male_boy__cand2.wav")
+
+                (cand_dir / "aliases.json").write_text(
+                    json.dumps({"old_female__cand2.wav": "male_boy__cand2.wav"}),
+                    encoding="utf-8",
+                )
+                with urllib.request.urlopen(f"{base}/api/voice-bank/file/old_female__cand2.wav") as ar:
+                    self.assertEqual(ar.status, 200)
+                    self.assertEqual(ar.read(), b"RIFFnewboy")
+
+                alias_sel_req = urllib.request.Request(
+                    f"{base}/api/voice-bank/select",
+                    data=json.dumps({"archetype": "male_boy", "candidate": "old_female__cand2.wav"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(alias_sel_req) as asr:
+                    self.assertEqual(asr.status, 200)
+                    self.assertEqual(json.loads(asr.read().decode())["candidate"], "male_boy__cand2.wav")
+
+                alias_job_req = urllib.request.Request(
+                    f"{base}/api/jobs",
+                    data=json.dumps({
+                        "title": "Alias Job Test",
+                        "media_id": "tt0074029",
+                        "video_url": "https://cdn.example/alias.mp4",
+                        "cast_overrides": {"Rowlf": "cand:old_female__cand2.wav"},
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(alias_job_req) as ajr:
+                    self.assertEqual(ajr.status, 201)
+                    self.assertEqual(json.loads(ajr.read().decode())["cast_map"], {"Rowlf": "cand:male_boy__cand2.wav"})
+
+                alias_sc_req = urllib.request.Request(
+                    f"{base}/api/series-cast",
+                    data=json.dumps({
+                        "media_id": "tt13016388:1:2",
+                        "cast_map": {"Ye_Wenjie": "cand:old_female__cand2.wav"},
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(alias_sc_req) as ascr:
+                    self.assertEqual(ascr.status, 200)
+                    self.assertEqual(json.loads(ascr.read().decode())["saved_cast"]["Ye_Wenjie"], "cand:male_boy__cand2.wav")
             finally:
                 server.shutdown()
                 server.server_close()

@@ -1,10 +1,356 @@
 {
   "voices": [
     {
+      "archetype": "male_commander",
+      "candidate": "khdv5_human10",
+      "local_file": "male_commander__khdv5_human10.wav",
+      "f0_hz": 264.7,
+      "band_dist": 112.7,
+      "source_kind": "human",
+      "source_snr_db": 12.3,
+      "clips_used": 1
+    },
+    {
+      "archetype": "male_commander",
+      "candidate": "khdv6_human6",
+      "local_file": "male_commander__khdv6_human6.wav",
+      "f0_hz": 208.1,
+      "band_dist": 56.1,
+      "source_kind": "human",
+      "source_snr_db": 24.8,
+      "clips_used": 4
+    },
+    {
+      "archetype": "male_gruff",
+      "candidate": "khdv4_animation1",
+      "local_file": "male_gruff__khdv4_animation1.wav",
+      "f0_hz": 142.3,
+      "band_dist": 0.0,
+      "source_kind": "animation",
+      "source_snr_db": 24.0,
+      "clips_used": 5
+    },
+    {
+      "archetype": "male_gruff",
+      "candidate": "khdv5_human6",
+      "local_file": "male_gruff__khdv5_human6.wav",
+      "f0_hz": 168.1,
+      "band_dist": 16.1,
+      "source_kind": "human",
+      "source_snr_db": 12.1,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_gruff",
+      "candidate": "khdv6_human2",
+      "local_file": "male_gruff__khdv6_human2.wav",
+      "f0_hz": 218.8,
+      "band_dist": 66.8,
+      "source_kind": "human",
+      "source_snr_db": 41.2,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_gruff",
+      "candidate": "khdv7_human5",
+      "local_file": "male_gruff__khdv7_human5.wav",
+      "f0_hz": 201.5,
+      "band_dist": 49.5,
+      "source_kind": "human",
+      "source_snr_db": 33.0,
+      "clips_used": 3
+    },
+    {
+      "archetype": "male_gruff",
+      "candidate": "khdv8_animation2",
+      "local_file": "male_gruff__khdv8_animation2.wav",
+      "f0_hz": 176.5,
+      "band_dist": 24.5,
+      "source_kind": "animation",
+      "source_snr_db": 45.1,
+      "clips_used": 1
+    },
+    {
+      "archetype": "male_gruff",
+      "candidate": "khdv8_human3",
+      "local_file": "male_gruff__khdv8_human3.wav",
+      "f0_hz": 120.4,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 38.0,
+      "clips_used": 5
+    },
+    {
+      "archetype": "male_deep",
+      "candidate": "khdv2_human1",
+      "local_file": "male_deep__khdv2_human1.wav",
+      "f0_hz": 86.7,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 25.8,
+      "clips_used": 4
+    },
+    {
+      "archetype": "male_deep",
+      "candidate": "khdv6_human3",
+      "local_file": "male_deep__khdv6_human3.wav",
+      "f0_hz": 116.6,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 42.9,
+      "clips_used": 4
+    },
+    {
+      "archetype": "male_deep",
+      "candidate": "khdv7_human4",
+      "local_file": "male_deep__khdv7_human4.wav",
+      "f0_hz": 137.2,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 43.5,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_deep",
+      "candidate": "khdv8_human2",
+      "local_file": "male_deep__khdv8_human2.wav",
+      "f0_hz": 131.8,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 26.2,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khd_anim1",
+      "local_file": "male_adult__khd_anim1.wav",
+      "f0_hz": 162.6,
+      "pixeldrain_url": "https://pixeldrain.com/u/zGtc8VWY",
+      "band_dist": 4.6
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khd_anim3",
+      "local_file": "male_adult__khd_anim3.wav",
+      "f0_hz": 152.3,
+      "pixeldrain_url": "https://pixeldrain.com/u/6TQ26Qyj",
+      "band_dist": 0.0
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khd_human1",
+      "local_file": "male_adult__khd_human1.wav",
+      "f0_hz": 152.4,
+      "pixeldrain_url": "https://pixeldrain.com/u/qvDVU565",
+      "band_dist": 0.0
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv3_human2",
+      "local_file": "male_adult__khdv3_human2.wav",
+      "f0_hz": 151.2,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 42.7,
+      "clips_used": 6
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv5_human1",
+      "local_file": "male_adult__khdv5_human1.wav",
+      "f0_hz": 140.9,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 44.9,
+      "clips_used": 4
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv5_human4",
+      "local_file": "male_adult__khdv5_human4.wav",
+      "f0_hz": 124.4,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 40.9,
+      "clips_used": 5
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv5_human5",
+      "local_file": "male_adult__khdv5_human5.wav",
+      "f0_hz": 157.9,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 11.8,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv6_human5",
+      "local_file": "male_adult__khdv6_human5.wav",
+      "f0_hz": 117.1,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 41.6,
+      "clips_used": 4
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv7_human7",
+      "local_file": "male_adult__khdv7_human7.wav",
+      "f0_hz": 246.4,
+      "band_dist": 88.4,
+      "source_kind": "human",
+      "source_snr_db": 32.7,
+      "clips_used": 3
+    },
+    {
+      "archetype": "male_adult",
+      "candidate": "khdv8_human5",
+      "local_file": "male_adult__khdv8_human5.wav",
+      "f0_hz": 166.3,
+      "band_dist": 8.3,
+      "source_kind": "human",
+      "source_snr_db": 18.7,
+      "clips_used": 3
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khdv3_human1",
+      "local_file": "male_brisk__khdv3_human1.wav",
+      "f0_hz": 213.5,
+      "band_dist": 53.5,
+      "source_kind": "human",
+      "source_snr_db": 41.5,
+      "clips_used": 4
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khdv4_human5",
+      "local_file": "male_brisk__khdv4_human5.wav",
+      "f0_hz": 274.9,
+      "band_dist": 114.9,
+      "source_kind": "human",
+      "source_snr_db": 44.0,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khdv5_human8",
+      "local_file": "male_brisk__khdv5_human8.wav",
+      "f0_hz": 150.4,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 24.6,
+      "clips_used": 1
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khdv5_human9",
+      "local_file": "male_brisk__khdv5_human9.wav",
+      "f0_hz": 261.6,
+      "band_dist": 101.6,
+      "source_kind": "human",
+      "source_snr_db": 21.1,
+      "clips_used": 1
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khdv7_human10",
+      "local_file": "male_brisk__khdv7_human10.wav",
+      "f0_hz": 228.4,
+      "band_dist": 68.4,
+      "source_kind": "human",
+      "source_snr_db": 46.9,
+      "clips_used": 1
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khdv7_human2",
+      "local_file": "male_brisk__khdv7_human2.wav",
+      "f0_hz": 154.0,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 42.2,
+      "clips_used": 5
+    },
+    {
+      "archetype": "male_brisk",
+      "candidate": "khdv8_human1",
+      "local_file": "male_brisk__khdv8_human1.wav",
+      "f0_hz": 160.4,
+      "band_dist": 0.4,
+      "source_kind": "human",
+      "source_snr_db": 43.0,
+      "clips_used": 4
+    },
+    {
+      "archetype": "male_young",
+      "candidate": 2,
+      "file": "cast_male_young__cand2.wav",
+      "f0_hz": 172.1,
+      "band_dist": 0.0,
+      "start_s": 5.29,
+      "end_s": 9.63,
+      "local_file": "male_young__cand2.wav",
+      "pixeldrain_url": "https://pixeldrain.com/u/1NtzeDbz",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/1NtzeDbz"
+    },
+    {
+      "archetype": "male_young",
+      "candidate": "khdv5_human3",
+      "local_file": "male_young__khdv5_human3.wav",
+      "f0_hz": 195.4,
+      "band_dist": 0.4,
+      "source_kind": "human",
+      "source_snr_db": 44.8,
+      "clips_used": 2
+    },
+    {
+      "archetype": "male_young",
+      "candidate": "khdv7_human3",
+      "local_file": "male_young__khdv7_human3.wav",
+      "f0_hz": 215.9,
+      "band_dist": 20.9,
+      "source_kind": "human",
+      "source_snr_db": 36.4,
+      "clips_used": 3
+    },
+    {
+      "archetype": "male_elder",
+      "candidate": "khdv4_human3",
+      "local_file": "male_elder__khdv4_human3.wav",
+      "f0_hz": 182.6,
+      "band_dist": 27.6,
+      "source_kind": "human",
+      "source_snr_db": 44.9,
+      "clips_used": 3
+    },
+    {
+      "archetype": "male_elder",
+      "candidate": "khdv4_human6",
+      "local_file": "male_elder__khdv4_human6.wav",
+      "f0_hz": 124.2,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 41.1,
+      "clips_used": 5
+    },
+    {
+      "archetype": "male_elder",
+      "candidate": "khdv7_human9",
+      "local_file": "male_elder__khdv7_human9.wav",
+      "f0_hz": 150.4,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 13.6,
+      "clips_used": 2
+    },
+    {
       "archetype": "male_boy",
       "candidate": 1,
       "file": "cast_male_boy__cand1.wav",
-      "f0_hz": 211.9,
+      "f0_hz": 212.0,
       "band_dist": 0.0,
       "start_s": 0.0,
       "end_s": 5.29,
@@ -14,93 +360,89 @@
     },
     {
       "archetype": "male_boy",
-      "candidate": 2,
-      "file": "cast_male_boy__cand2.wav",
-      "f0_hz": 171.4,
-      "band_dist": 0.0,
-      "start_s": 5.29,
-      "end_s": 9.63,
-      "local_file": "male_boy__cand2.wav",
-      "pixeldrain_url": "https://pixeldrain.com/u/1NtzeDbz",
-      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/1NtzeDbz"
+      "candidate": "khdv7_human6",
+      "local_file": "male_boy__khdv7_human6.wav",
+      "f0_hz": 261.2,
+      "band_dist": 26.2,
+      "source_kind": "human",
+      "source_snr_db": 30.0,
+      "clips_used": 4
     },
     {
-      "archetype": "female_child",
-      "candidate": 1,
-      "local_file": "female_child__cand1.wav",
-      "f0_hz": 242.4,
-      "band_dist": 0.0,
-      "pixeldrain_url": "https://pixeldrain.com/u/X8LWiWBS",
-      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/X8LWiWBS"
+      "archetype": "male_boy",
+      "candidate": "khdv7_human8",
+      "local_file": "male_boy__khdv7_human8.wav",
+      "f0_hz": 264.8,
+      "band_dist": 29.8,
+      "source_kind": "human",
+      "source_snr_db": 23.8,
+      "clips_used": 2
     },
     {
-      "archetype": "female_child",
-      "candidate": 2,
-      "local_file": "female_child__cand2.wav",
-      "f0_hz": 230.8,
-      "band_dist": 0.0,
-      "pixeldrain_url": "https://pixeldrain.com/u/yns9FUZj",
-      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/yns9FUZj"
+      "archetype": "male_boy",
+      "candidate": "khdv8_animation4",
+      "local_file": "male_boy__khdv8_animation4.wav",
+      "f0_hz": 261.3,
+      "band_dist": 26.3,
+      "source_kind": "animation",
+      "source_snr_db": 15.8,
+      "clips_used": 1
     },
     {
-      "archetype": "female_child",
-      "candidate": 3,
-      "local_file": "female_child__cand3.wav",
-      "f0_hz": 260.9,
-      "band_dist": 0.0,
-      "pixeldrain_url": "https://pixeldrain.com/u/5ccTZLRw",
-      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/5ccTZLRw"
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khd_human1",
-      "local_file": "male_adult__khd_human1.wav",
-      "f0_hz": 152.4,
-      "pixeldrain_url": "https://pixeldrain.com/u/qvDVU565"
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khd_human1",
-      "local_file": "male_young__khd_human1.wav",
-      "f0_hz": 152.4,
-      "pixeldrain_url": "https://pixeldrain.com/u/qvDVU565"
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khd_human2",
-      "local_file": "female_young__khd_human2.wav",
-      "f0_hz": 328.8,
-      "pixeldrain_url": "https://pixeldrain.com/u/aa86NbDg"
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khd_anim3",
-      "local_file": "male_adult__khd_anim3.wav",
-      "f0_hz": 151.9,
-      "pixeldrain_url": "https://pixeldrain.com/u/6TQ26Qyj"
-    },
-    {
-      "archetype": "male_brisk",
-      "candidate": "khd_anim1",
-      "local_file": "male_brisk__khd_anim1.wav",
-      "f0_hz": 162.4,
-      "pixeldrain_url": "https://pixeldrain.com/u/zGtc8VWY"
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv2_human1",
-      "local_file": "male_adult__khdv2_human1.wav",
-      "f0_hz": 89.2,
+      "archetype": "female_warrior",
+      "candidate": "khdv6_human7",
+      "local_file": "female_warrior__khdv6_human7.wav",
+      "f0_hz": 256.8,
       "band_dist": 0.0,
       "source_kind": "human",
-      "source_snr_db": 25.8,
+      "source_snr_db": 24.4,
+      "clips_used": 5
+    },
+    {
+      "archetype": "female_warrior",
+      "candidate": "khdv6_human9",
+      "local_file": "female_warrior__khdv6_human9.wav",
+      "f0_hz": 268.5,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 22.4,
       "clips_used": 4
+    },
+    {
+      "archetype": "female_warrior",
+      "candidate": "khdv7_human1",
+      "local_file": "female_warrior__khdv7_human1.wav",
+      "f0_hz": 317.8,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 38.1,
+      "clips_used": 4
+    },
+    {
+      "archetype": "female_warrior",
+      "candidate": "khdv8_animation1",
+      "local_file": "female_warrior__khdv8_animation1.wav",
+      "f0_hz": 222.5,
+      "band_dist": 0.0,
+      "source_kind": "animation",
+      "source_snr_db": 39.2,
+      "clips_used": 5
+    },
+    {
+      "archetype": "female_warrior",
+      "candidate": "khdv8_human7",
+      "local_file": "female_warrior__khdv8_human7.wav",
+      "f0_hz": 302.9,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 46.5,
+      "clips_used": 1
     },
     {
       "archetype": "female_warm",
       "candidate": "khdv2_human2",
       "local_file": "female_warm__khdv2_human2.wav",
-      "f0_hz": 263.7,
+      "f0_hz": 259.5,
       "band_dist": 0.0,
       "source_kind": "human",
       "source_snr_db": 32.6,
@@ -108,59 +450,95 @@
     },
     {
       "archetype": "female_warm",
-      "candidate": "khdv3_human1",
-      "local_file": "female_warm__khdv3_human1.wav",
-      "f0_hz": 213.8,
+      "candidate": "khdv4_human2",
+      "local_file": "female_warm__khdv4_human2.wav",
+      "f0_hz": 313.6,
       "band_dist": 0.0,
       "source_kind": "human",
-      "source_snr_db": 41.5,
-      "clips_used": 4
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv3_human2",
-      "local_file": "male_adult__khdv3_human2.wav",
-      "f0_hz": 151.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 42.7,
-      "clips_used": 6
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khdv3_human3",
-      "local_file": "female_young__khdv3_human3.wav",
-      "f0_hz": 227.0,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 44.0,
-      "clips_used": 1
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv4_animation1",
-      "local_file": "male_adult__khdv4_animation1.wav",
-      "f0_hz": 140.4,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 24.0,
-      "clips_used": 5
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khdv4_animation2",
-      "local_file": "female_young__khdv4_animation2.wav",
-      "f0_hz": 226.4,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 18.4,
-      "clips_used": 1
+      "source_snr_db": 44.1,
+      "clips_used": 3
     },
     {
       "archetype": "female_warm",
+      "candidate": "khdv4_human4",
+      "local_file": "female_warm__khdv4_human4.wav",
+      "f0_hz": 210.6,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 27.5,
+      "clips_used": 3
+    },
+    {
+      "archetype": "female_warm",
+      "candidate": "khdv5_human2",
+      "local_file": "female_warm__khdv5_human2.wav",
+      "f0_hz": 209.4,
+      "band_dist": 0.6,
+      "source_kind": "human",
+      "source_snr_db": 45.2,
+      "clips_used": 3
+    },
+    {
+      "archetype": "female_soft",
+      "candidate": 2,
+      "local_file": "female_soft__cand2.wav",
+      "f0_hz": 231.5,
+      "band_dist": 0.0,
+      "pixeldrain_url": "https://pixeldrain.com/u/yns9FUZj",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/yns9FUZj"
+    },
+    {
+      "archetype": "female_soft",
+      "candidate": "khd_human2",
+      "local_file": "female_soft__khd_human2.wav",
+      "f0_hz": 328.0,
+      "pixeldrain_url": "https://pixeldrain.com/u/aa86NbDg",
+      "band_dist": 0.0
+    },
+    {
+      "archetype": "female_soft",
+      "candidate": "khdv5_human7",
+      "local_file": "female_soft__khdv5_human7.wav",
+      "f0_hz": 271.9,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 42.8,
+      "clips_used": 1
+    },
+    {
+      "archetype": "female_soft",
+      "candidate": "khdv6_human4",
+      "local_file": "female_soft__khdv6_human4.wav",
+      "f0_hz": 299.2,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 31.1,
+      "clips_used": 4
+    },
+    {
+      "archetype": "female_soft",
+      "candidate": "khdv8_human4",
+      "local_file": "female_soft__khdv8_human4.wav",
+      "f0_hz": 297.0,
+      "band_dist": 0.0,
+      "source_kind": "human",
+      "source_snr_db": 35.6,
+      "clips_used": 3
+    },
+    {
+      "archetype": "female_young",
+      "candidate": 1,
+      "local_file": "female_young__cand1.wav",
+      "f0_hz": 242.0,
+      "band_dist": 0.0,
+      "pixeldrain_url": "https://pixeldrain.com/u/X8LWiWBS",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/X8LWiWBS"
+    },
+    {
+      "archetype": "female_young",
       "candidate": "khdv4_human1",
-      "local_file": "female_warm__khdv4_human1.wav",
-      "f0_hz": 324.3,
+      "local_file": "female_young__khdv4_human1.wav",
+      "f0_hz": 305.9,
       "band_dist": 0.0,
       "source_kind": "human",
       "source_snr_db": 42.1,
@@ -168,492 +546,111 @@
     },
     {
       "archetype": "female_young",
-      "candidate": "khdv4_human2",
-      "local_file": "female_young__khdv4_human2.wav",
-      "f0_hz": 316.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 44.1,
-      "clips_used": 3
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv4_human3",
-      "local_file": "male_adult__khdv4_human3.wav",
-      "f0_hz": 180.8,
-      "band_dist": 24.2,
-      "source_kind": "human",
-      "source_snr_db": 44.9,
-      "clips_used": 3
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv4_human4",
-      "local_file": "male_adult__khdv4_human4.wav",
-      "f0_hz": 210.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 27.5,
-      "clips_used": 3
-    },
-    {
-      "archetype": "female_warrior",
-      "candidate": "khdv4_human5",
-      "local_file": "female_warrior__khdv4_human5.wav",
-      "f0_hz": 272.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 44.0,
-      "clips_used": 2
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv4_human6",
-      "local_file": "male_adult__khdv4_human6.wav",
-      "f0_hz": 126.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 41.1,
-      "clips_used": 5
-    },
-    {
-      "archetype": "female_child",
       "candidate": "khdv4_human7",
-      "local_file": "female_child__khdv4_human7.wav",
-      "f0_hz": 285.7,
-      "band_dist": 13.7,
+      "local_file": "female_young__khdv4_human7.wav",
+      "f0_hz": 285.1,
+      "band_dist": 0.0,
       "source_kind": "human",
       "source_snr_db": 37.7,
       "clips_used": 1
     },
     {
-      "archetype": "male_adult",
-      "candidate": "khdv5_human1",
-      "local_file": "male_adult__khdv5_human1.wav",
-      "f0_hz": 141.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 44.9,
-      "clips_used": 4
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khdv5_human2",
-      "local_file": "female_warm__khdv5_human2.wav",
-      "f0_hz": 210.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 45.2,
-      "clips_used": 3
-    },
-    {
       "archetype": "female_young",
-      "candidate": "khdv5_human3",
-      "local_file": "female_young__khdv5_human3.wav",
-      "f0_hz": 197.5,
-      "band_dist": 12.5,
-      "source_kind": "human",
-      "source_snr_db": 44.8,
-      "clips_used": 2
-    },
-    {
-      "archetype": "male_deep",
-      "candidate": "khdv5_human4",
-      "local_file": "male_deep__khdv5_human4.wav",
-      "f0_hz": 131.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 40.9,
-      "clips_used": 5
-    },
-    {
-      "archetype": "male_brisk",
-      "candidate": "khdv5_human5",
-      "local_file": "male_brisk__khdv5_human5.wav",
-      "f0_hz": 156.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 11.8,
-      "clips_used": 2
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khdv5_human6",
-      "local_file": "male_young__khdv5_human6.wav",
-      "f0_hz": 168.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 12.1,
-      "clips_used": 2
-    },
-    {
-      "archetype": "female_soft",
-      "candidate": "khdv5_human7",
-      "local_file": "female_soft__khdv5_human7.wav",
-      "f0_hz": 274.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 42.8,
-      "clips_used": 1
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khdv5_human8",
-      "local_file": "male_commander__khdv5_human8.wav",
-      "f0_hz": 152.9,
-      "band_dist": 0.9,
-      "source_kind": "human",
-      "source_snr_db": 24.6,
-      "clips_used": 1
-    },
-    {
-      "archetype": "female_warrior",
-      "candidate": "khdv5_human9",
-      "local_file": "female_warrior__khdv5_human9.wav",
-      "f0_hz": 263.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 21.1,
-      "clips_used": 1
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khdv5_human10",
-      "local_file": "female_mature__khdv5_human10.wav",
-      "f0_hz": 263.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 12.3,
-      "clips_used": 1
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khdv6_human1",
-      "local_file": "female_warm__khdv6_human1.wav",
-      "f0_hz": 220.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 47.1,
-      "clips_used": 5
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khdv6_human2",
-      "local_file": "female_young__khdv6_human2.wav",
-      "f0_hz": 213.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 41.2,
-      "clips_used": 2
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khdv6_human3",
-      "local_file": "male_young__khdv6_human3.wav",
-      "f0_hz": 126.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 42.9,
-      "clips_used": 4
-    },
-    {
-      "archetype": "female_soft",
-      "candidate": "khdv6_human4",
-      "local_file": "female_soft__khdv6_human4.wav",
-      "f0_hz": 310.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 31.1,
-      "clips_used": 4
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv6_human5",
-      "local_file": "male_adult__khdv6_human5.wav",
-      "f0_hz": 118.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 41.6,
-      "clips_used": 4
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khdv6_human6",
-      "local_file": "male_boy__khdv6_human6.wav",
-      "f0_hz": 204.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 24.8,
-      "clips_used": 4
-    },
-    {
-      "archetype": "female_warrior",
-      "candidate": "khdv6_human7",
-      "local_file": "female_warrior__khdv6_human7.wav",
-      "f0_hz": 263.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 24.4,
-      "clips_used": 5
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khdv6_human8",
-      "local_file": "female_mature__khdv6_human8.wav",
-      "f0_hz": 287.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 19.4,
-      "clips_used": 2
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khdv6_human9",
-      "local_file": "female_child__khdv6_human9.wav",
-      "f0_hz": 269.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 22.4,
-      "clips_used": 4
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khdv6_human10",
-      "local_file": "female_warm__khdv6_human10.wav",
-      "f0_hz": 307.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 30.2,
-      "clips_used": 1
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khdv7_human1",
-      "local_file": "female_warm__khdv7_human1.wav",
-      "f0_hz": 320.0,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 38.1,
-      "clips_used": 4
-    },
-    {
-      "archetype": "male_brisk",
-      "candidate": "khdv7_human2",
-      "local_file": "male_brisk__khdv7_human2.wav",
-      "f0_hz": 155.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 42.2,
-      "clips_used": 5
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khdv7_human3",
-      "local_file": "female_young__khdv7_human3.wav",
-      "f0_hz": 217.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 36.4,
-      "clips_used": 3
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khdv7_human4",
-      "local_file": "male_adult__khdv7_human4.wav",
-      "f0_hz": 141.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 43.5,
-      "clips_used": 2
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khdv7_human5",
-      "local_file": "female_mature__khdv7_human5.wav",
-      "f0_hz": 204.3,
-      "band_dist": 0.7,
-      "source_kind": "human",
-      "source_snr_db": 33.0,
-      "clips_used": 3
-    },
-    {
-      "archetype": "female_soft",
-      "candidate": "khdv7_human6",
-      "local_file": "female_soft__khdv7_human6.wav",
-      "f0_hz": 260.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 30.0,
-      "clips_used": 4
-    },
-    {
-      "archetype": "female_warrior",
-      "candidate": "khdv7_human7",
-      "local_file": "female_warrior__khdv7_human7.wav",
-      "f0_hz": 244.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 32.7,
-      "clips_used": 3
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khdv7_human8",
-      "local_file": "female_child__khdv7_human8.wav",
-      "f0_hz": 263.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 23.8,
-      "clips_used": 2
-    },
-    {
-      "archetype": "male_deep",
-      "candidate": "khdv7_human9",
-      "local_file": "male_deep__khdv7_human9.wav",
-      "f0_hz": 150.0,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 13.6,
-      "clips_used": 2
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khdv7_human10",
-      "local_file": "female_warm__khdv7_human10.wav",
-      "f0_hz": 229.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 46.9,
-      "clips_used": 1
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khdv8_animation1",
-      "local_file": "female_mature__khdv8_animation1.wav",
-      "f0_hz": 221.2,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 39.2,
-      "clips_used": 5
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khdv8_animation2",
-      "local_file": "male_boy__khdv8_animation2.wav",
-      "f0_hz": 176.5,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 45.1,
-      "clips_used": 1
-    },
-    {
-      "archetype": "female_soft",
       "candidate": "khdv8_animation3",
-      "local_file": "female_soft__khdv8_animation3.wav",
-      "f0_hz": 274.3,
+      "local_file": "female_young__khdv8_animation3.wav",
+      "f0_hz": 270.9,
       "band_dist": 0.0,
       "source_kind": "animation",
       "source_snr_db": 32.3,
       "clips_used": 1
     },
     {
-      "archetype": "female_child",
-      "candidate": "khdv8_animation4",
-      "local_file": "female_child__khdv8_animation4.wav",
-      "f0_hz": 262.3,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 15.8,
-      "clips_used": 1
-    },
-    {
       "archetype": "female_young",
       "candidate": "khdv8_animation5",
       "local_file": "female_young__khdv8_animation5.wav",
-      "f0_hz": 317.9,
+      "f0_hz": 316.8,
       "band_dist": 0.0,
       "source_kind": "animation",
       "source_snr_db": 11.6,
       "clips_used": 1
     },
     {
-      "archetype": "male_brisk",
-      "candidate": "khdv8_human1",
-      "local_file": "male_brisk__khdv8_human1.wav",
-      "f0_hz": 161.1,
-      "band_dist": 1.1,
-      "source_kind": "human",
-      "source_snr_db": 43.0,
-      "clips_used": 4
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khdv8_human2",
-      "local_file": "male_young__khdv8_human2.wav",
-      "f0_hz": 131.9,
+      "archetype": "female_young",
+      "candidate": "khdv8_human8",
+      "local_file": "female_young__khdv8_human8.wav",
+      "f0_hz": 226.1,
       "band_dist": 0.0,
       "source_kind": "human",
-      "source_snr_db": 26.2,
-      "clips_used": 2
+      "source_snr_db": 40.9,
+      "clips_used": 1
     },
     {
-      "archetype": "male_gruff",
-      "candidate": "khdv8_human3",
-      "local_file": "male_gruff__khdv8_human3.wav",
-      "f0_hz": 123.4,
+      "archetype": "female_mature",
+      "candidate": "khdv6_human1",
+      "local_file": "female_mature__khdv6_human1.wav",
+      "f0_hz": 218.4,
       "band_dist": 0.0,
       "source_kind": "human",
-      "source_snr_db": 38.0,
+      "source_snr_db": 47.1,
       "clips_used": 5
     },
     {
-      "archetype": "female_soft",
-      "candidate": "khdv8_human4",
-      "local_file": "female_soft__khdv8_human4.wav",
-      "f0_hz": 300.0,
+      "archetype": "female_mature",
+      "candidate": "khdv6_human8",
+      "local_file": "female_mature__khdv6_human8.wav",
+      "f0_hz": 286.6,
       "band_dist": 0.0,
       "source_kind": "human",
-      "source_snr_db": 35.6,
-      "clips_used": 3
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khdv8_human5",
-      "local_file": "male_boy__khdv8_human5.wav",
-      "f0_hz": 165.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 18.7,
-      "clips_used": 3
+      "source_snr_db": 19.4,
+      "clips_used": 2
     },
     {
       "archetype": "female_mature",
       "candidate": "khdv8_human6",
       "local_file": "female_mature__khdv8_human6.wav",
-      "f0_hz": 252.6,
+      "f0_hz": 248.6,
       "band_dist": 0.0,
       "source_kind": "human",
       "source_snr_db": 35.0,
       "clips_used": 2
     },
     {
-      "archetype": "female_warrior",
-      "candidate": "khdv8_human7",
-      "local_file": "female_warrior__khdv8_human7.wav",
-      "f0_hz": 305.7,
+      "archetype": "female_child",
+      "candidate": 3,
+      "local_file": "female_child__cand3.wav",
+      "f0_hz": 261.3,
+      "band_dist": 0.0,
+      "pixeldrain_url": "https://pixeldrain.com/u/5ccTZLRw",
+      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/5ccTZLRw"
+    },
+    {
+      "archetype": "female_child",
+      "candidate": "khdv3_human3",
+      "local_file": "female_child__khdv3_human3.wav",
+      "f0_hz": 226.0,
       "band_dist": 0.0,
       "source_kind": "human",
-      "source_snr_db": 46.5,
+      "source_snr_db": 44.0,
       "clips_used": 1
     },
     {
       "archetype": "female_child",
-      "candidate": "khdv8_human8",
-      "local_file": "female_child__khdv8_human8.wav",
-      "f0_hz": 225.4,
+      "candidate": "khdv4_animation2",
+      "local_file": "female_child__khdv4_animation2.wav",
+      "f0_hz": 223.0,
       "band_dist": 0.0,
+      "source_kind": "animation",
+      "source_snr_db": 18.4,
+      "clips_used": 1
+    },
+    {
+      "archetype": "female_child",
+      "candidate": "khdv6_human10",
+      "local_file": "female_child__khdv6_human10.wav",
+      "f0_hz": 306.0,
+      "band_dist": 34.0,
       "source_kind": "human",
-      "source_snr_db": 40.9,
+      "source_snr_db": 30.2,
       "clips_used": 1
     }
   ]
