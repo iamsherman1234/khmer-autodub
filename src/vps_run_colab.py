@@ -37,10 +37,16 @@ from media_utils import (
     concat_audio_segments,
     download_with_resume,
     extract_audio_flac,
+    get_or_create_mux_stage_secret,
     is_complete_media_file,
+    is_direct_public_media_url,
+    is_valid_mux_stage_filename,
     mux_dubbed_media,
+    needs_video_reencode,
     probe_media_duration_ms,
+    probe_redirect_manifest,
     resolve_source_language_codes,
+    sign_mux_stage_token,
     slice_audio_segment,
 )
 from srt_utils import load_subtitles
@@ -50,7 +56,9 @@ DEFAULT_COLAB_BIN = "/home/ubuntu/sandbox/colab-cli-test/bin/colab"
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
 DEFAULT_PIXELDRAIN_ENV = Path("/home/ubuntu/apps/bridges/pixeldrain-worker/scripts/.env")
 DEFAULT_CACHE_DIR = ROOT_DIR / "build" / "cache"
+DEFAULT_PUBLIC_URL = "https://autodub.sudolocal.qzz.io"
 COLAB_TRANSFER_CHUNK_BYTES = 24 * 1024 * 1024
+COLAB_MUX_DIRECT_UPLOAD_MAX_BYTES = 48 * 1024 * 1024
 
 
 def _format_srt_ts(ms: int) -> str:
@@ -1049,6 +1057,254 @@ def build_global_actor_clips(
     return out_m4a.is_file() and out_json.is_file()
 
 
+def _resolve_pixeldrain_api_key() -> str:
+    return (
+        read_env_value("PIXELDRAIN_API_KEY", DEFAULT_PIXELDRAIN_ENV)
+        or read_env_value("PIXELDRAIN_API_KEY", DEFAULT_ENV_PATH)
+        or os.environ.get("PIXELDRAIN_API_KEY")
+        or ""
+    ).strip()
+
+
+def _probe_stage_url_ok(url: str) -> bool:
+    try:
+        res = subprocess.run(
+            [
+                "curl",
+                "-fsSIL",
+                "-A",
+                "KhmerAutoDub/1.1",
+                "--max-time",
+                "6",
+                url,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10.0,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _build_colab_mux_video_urls(
+    local_source_vid: Path,
+    raw_video_arg: str,
+    cache_dir: Path,
+) -> tuple[list[str], int | None]:
+    """Build ordered reachable video URLs and expected size for Colab GPU muxing."""
+    urls: list[str] = []
+    expected_size: int | None = None
+
+    public_base = (
+        os.environ.get("AUTODUB_PUBLIC_URL")
+        or read_env_value("AUTODUB_PUBLIC_URL", DEFAULT_ENV_PATH)
+        or DEFAULT_PUBLIC_URL
+    ).strip().rstrip("/")
+    if (
+        public_base
+        and local_source_vid.is_file()
+        and local_source_vid.parent.resolve() == cache_dir.resolve()
+        and is_valid_mux_stage_filename(local_source_vid.name)
+    ):
+        admin_tok = read_env_value("AUTODUB_ADMIN_TOKEN", DEFAULT_ENV_PATH)
+        sec = get_or_create_mux_stage_secret(cache_dir, admin_tok)
+        exp, sig = sign_mux_stage_token(local_source_vid.name, sec)
+        q_name = urllib.parse.quote(local_source_vid.name, safe="")
+        stage_url = f"{public_base}/api/mux-stage/{q_name}?exp={exp}&sig={sig}"
+        if _probe_stage_url_ok(stage_url):
+            urls.append(stage_url)
+            expected_size = local_source_vid.stat().st_size
+
+    raw_url = str(raw_video_arg or "").strip()
+    if is_direct_public_media_url(raw_url) and not probe_redirect_manifest(raw_url):
+        if raw_url not in urls:
+            urls.append(raw_url)
+
+    return urls, expected_size
+
+
+def _try_colab_gpu_mux(
+    *,
+    local_source_vid: Path,
+    raw_video_arg: str,
+    dub_audio_path: Path,
+    out_local: Path,
+    pool: ColabPool,
+    colab_bin: str,
+    session_base: str,
+    colab_proxy: str,
+    tmp_dir: Path,
+    cache_dir: Path,
+    max_seconds: float | None = None,
+    max_bytes: int | None = None,
+    upload_to_pixeldrain: bool = False,
+    keep_output: bool = False,
+) -> dict[str, str] | None:
+    """Mux re-encoded MP4 on a Free Colab T4 GPU (NVENC) and optionally upload directly to Pixeldrain."""
+    direct_upload_video = (
+        local_source_vid.is_file()
+        and local_source_vid.stat().st_size <= COLAB_MUX_DIRECT_UPLOAD_MAX_BYTES
+    )
+    video_urls: list[str] = []
+    expected_size: int | None = None
+    if not direct_upload_video:
+        video_urls, expected_size = _build_colab_mux_video_urls(
+            local_source_vid, raw_video_arg, cache_dir
+        )
+        if not video_urls:
+            raise RuntimeError("No Colab-reachable staging or direct URL available")
+
+    pd_key = ""
+    if upload_to_pixeldrain:
+        pd_key = _resolve_pixeldrain_api_key()
+        if not pd_key:
+            raise RuntimeError("PIXELDRAIN_API_KEY not found")
+
+    mux_session = f"{session_base}_mux"
+    mux_profile = pool.allocate_session(
+        colab_bin=colab_bin,
+        session=mux_session,
+        gpu="T4",
+        fallback_proxy=colab_proxy,
+        allow_free_fallback=True,
+    )
+    colab_env = mux_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
+    remote_dir = "/content/autodub_mux"
+    try:
+        setup_py = (
+            "import os, shutil\n"
+            f"shutil.rmtree({remote_dir!r}, ignore_errors=True)\n"
+            f"os.makedirs({remote_dir!r}, exist_ok=True)\n"
+        )
+        run_colab(colab_bin, ["exec", "-s", mux_session], stdin_text=setup_py, env=colab_env)
+        upload_file_chunked(
+            colab_bin,
+            mux_session,
+            ROOT_DIR / "colab" / "mux_worker.py",
+            f"{remote_dir}/mux_worker.py",
+            tmp_dir,
+            env=colab_env,
+        )
+        upload_file_chunked(
+            colab_bin,
+            mux_session,
+            dub_audio_path,
+            f"{remote_dir}/output_dub.mka",
+            tmp_dir,
+            env=colab_env,
+        )
+        mux_args = [
+            "--dub-audio",
+            f"{remote_dir}/output_dub.mka",
+            "--output",
+            f"{remote_dir}/output_mux.mp4",
+            "--result-json",
+            f"{remote_dir}/mux_result.json",
+        ]
+        if direct_upload_video:
+            remote_vid = f"{remote_dir}/input_src.media"
+            upload_file_chunked(
+                colab_bin,
+                mux_session,
+                local_source_vid,
+                remote_vid,
+                tmp_dir,
+                env=colab_env,
+            )
+            mux_args.extend(["--video-file", remote_vid])
+        else:
+            for vu in video_urls:
+                mux_args.extend(["--video-url", vu])
+            if expected_size is not None:
+                mux_args.extend(["--expected-size", str(expected_size)])
+        if max_seconds is not None:
+            mux_args.extend(["--max-seconds", str(max_seconds)])
+        if max_bytes is not None:
+            mux_args.extend(["--max-bytes", str(max_bytes)])
+        if upload_to_pixeldrain:
+            mux_args.extend(
+                [
+                    "--upload-pixeldrain",
+                    "--upload-name",
+                    out_local.name,
+                    "--delete-after-upload",
+                ]
+            )
+
+        pd_env_line = f"runner_env['PIXELDRAIN_API_KEY'] = {pd_key!r}\n" if pd_key else ""
+        runner_code = (
+            "import os, subprocess, sys\n"
+            "runner_env = os.environ.copy()\n"
+            + pd_env_line
+            + f"cmd = [sys.executable, '{remote_dir}/mux_worker.py', *{mux_args!r}]\n"
+            "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=runner_env)\n"
+            "assert proc.stdout is not None\n"
+            "for line in proc.stdout:\n"
+            "    print(line, end='', flush=True)\n"
+            "rc = proc.wait()\n"
+            "if rc != 0:\n"
+            "    raise SystemExit(rc)\n"
+        )
+        run_colab_stream(
+            colab_bin,
+            ["exec", "-s", mux_session, "--timeout", "2400"],
+            stdin_text=runner_code,
+            env=colab_env,
+        )
+
+        res_local = tmp_dir / "mux_result.json"
+        download_file_chunked(
+            colab_bin,
+            mux_session,
+            f"{remote_dir}/mux_result.json",
+            res_local,
+            tmp_dir,
+            env=colab_env,
+        )
+        res_obj = json.loads(res_local.read_text(encoding="utf-8"))
+        enc_used = res_obj.get("encoder") or "unknown"
+        out_bytes = int(res_obj.get("size_bytes") or 0)
+        print(
+            f"[mux] Colab mux complete ({enc_used}, {out_bytes / (1024 * 1024):.1f} MB)",
+            flush=True,
+        )
+
+        if upload_to_pixeldrain and isinstance(res_obj.get("pixeldrain"), dict):
+            pd_info = dict(res_obj["pixeldrain"])
+            if keep_output and pd_info.get("id"):
+                out_local.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.check_call(
+                    [
+                        "curl",
+                        "-fsSL",
+                        "-u",
+                        f":{pd_key}",
+                        "-o",
+                        str(out_local),
+                        f"https://pixeldrain.com/api/file/{pd_info['id']}",
+                    ]
+                )
+            return pd_info
+
+        download_file_chunked(
+            colab_bin,
+            mux_session,
+            f"{remote_dir}/output_mux.mp4",
+            out_local,
+            tmp_dir,
+            env=colab_env,
+        )
+        return None
+    finally:
+        safe_stop_colab_session(
+            colab_bin,
+            mux_session,
+            colab_env,
+            keep_backend=bool(mux_profile.adopted_endpoint),
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Khmer AutoDub job on Colab T4 from VPS")
     parser.add_argument("--list-autosub", nargs="?", const="", default=None, help="List cached Khmer tracks from khmer-autosub-addon")
@@ -1080,6 +1336,7 @@ def main() -> None:
     parser.add_argument("--voice-profile", default="auto", choices=["auto", "animation", "human"], help="Select cloned studio voice bank")
     parser.add_argument("--media-id", default="", help="IMDb/media ID for auto-detecting Animation vs Human voice bank")
     parser.add_argument("--colab-full-video", action="store_true", help="Transfer/download full video inside Colab instead of VPS audio extraction")
+    parser.add_argument("--no-colab-mux", action="store_true", help="Disable offloading video re-encode muxing to Free Colab T4 NVENC")
     parser.add_argument("--mount-drive", action="store_true", help="Mount Google Drive in Colab for HF/Demucs caching")
     parser.add_argument("--optimize", action="store_true", help="Enable torch.compile optimization in VoxCPM2")
     parser.add_argument("--resume", action="store_true", help="Reuse cached cue WAVs in remote work-dir")
@@ -1619,20 +1876,60 @@ def main() -> None:
                 colab_download_target = shard_outputs[0]
 
             assert local_source_vid is not None
-            print(f"[mux] Muxing dubbed audio with source video -> {out_local}", flush=True)
-            mux_dubbed_media(
-                video_path=local_source_vid,
+            max_pd_bytes = PIXELDRAIN_SAFE_MAX_BYTES if args.upload_pixeldrain else None
+            need_reencode, mux_reason = needs_video_reencode(
+                local_source_vid,
+                out_local,
                 dub_audio_path=colab_download_target,
-                out_path=out_local,
-                max_seconds=args.max_seconds,
-                max_bytes=PIXELDRAIN_SAFE_MAX_BYTES if args.upload_pixeldrain else None,
+                max_bytes=max_pd_bytes,
             )
+            pre_uploaded_pd: dict[str, str] | None = None
+            muxed_remotely = False
+            if need_reencode and not args.no_colab_mux:
+                print(
+                    f"[mux] Video re-encode required ({mux_reason}); offloading to Free Colab T4 NVENC...",
+                    flush=True,
+                )
+                try:
+                    pre_uploaded_pd = _try_colab_gpu_mux(
+                        local_source_vid=local_source_vid,
+                        raw_video_arg=args.video,
+                        dub_audio_path=colab_download_target,
+                        out_local=out_local,
+                        pool=pool,
+                        colab_bin=args.colab_bin,
+                        session_base=args.session,
+                        colab_proxy=colab_proxy,
+                        tmp_dir=tmp_dir,
+                        cache_dir=DEFAULT_CACHE_DIR,
+                        max_seconds=args.max_seconds,
+                        max_bytes=max_pd_bytes,
+                        upload_to_pixeldrain=bool(args.upload_pixeldrain),
+                        keep_output=bool(args.keep_output),
+                    )
+                    muxed_remotely = True
+                except Exception as exc:
+                    print(
+                        f"[mux] Colab GPU mux unavailable ({exc}); falling back to local VPS FFmpeg mux...",
+                        flush=True,
+                    )
+
+            if not muxed_remotely:
+                print(f"[mux] Muxing dubbed audio with source video -> {out_local}", flush=True)
+                mux_dubbed_media(
+                    video_path=local_source_vid,
+                    dub_audio_path=colab_download_target,
+                    out_path=out_local,
+                    max_seconds=args.max_seconds,
+                    max_bytes=max_pd_bytes,
+                )
             cached_audio_m4a.unlink(missing_ok=True)
             if downloaded_source_temp:
                 local_source_vid.unlink(missing_ok=True)
             (DEFAULT_CACHE_DIR / f"asr_{vid_digest}.srt").unlink(missing_ok=True)
             (DEFAULT_CACHE_DIR / f"asr_diarize_{vid_digest}.json").unlink(missing_ok=True)
         else:
+            pre_uploaded_pd = None
             is_local_video = Path(args.video).exists()
             remote_video = (
                 f"{remote_dir}/input{Path(args.video).suffix}"
@@ -1760,13 +2057,16 @@ def main() -> None:
         print(f"Saved dubbed output: {out_local}", flush=True)
 
         if args.upload_pixeldrain:
-            key = read_env_value("PIXELDRAIN_API_KEY", DEFAULT_PIXELDRAIN_ENV)
-            if not key:
-                raise RuntimeError("PIXELDRAIN_API_KEY not found")
-            info = upload_pixeldrain(out_local, key)
+            if pre_uploaded_pd is not None:
+                info = pre_uploaded_pd
+            else:
+                key = _resolve_pixeldrain_api_key()
+                if not key:
+                    raise RuntimeError("PIXELDRAIN_API_KEY not found")
+                info = upload_pixeldrain(out_local, key)
             print(f"Pixeldrain URL: {info['url']}", flush=True)
             print(f"Pixeldrain CDN: {info['cdn']}", flush=True)
-            if not args.keep_output:
+            if not args.keep_output and out_local.exists():
                 out_local.unlink(missing_ok=True)
                 print(f"[cleanup] Removed local output after upload: {out_local.name}", flush=True)
 

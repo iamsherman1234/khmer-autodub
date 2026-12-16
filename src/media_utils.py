@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import ipaddress
 import json
+import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -593,6 +598,156 @@ def mux_dubbed_media(
         )
         compact_tmp.replace(out_path)
     return out_path
+
+
+_STAGE_NAME_RE = re.compile(r"^src_[A-Za-z0-9_.-]+$")
+
+
+def needs_video_reencode(
+    video_path: Path,
+    out_path: Path,
+    dub_audio_path: Path | None = None,
+    max_bytes: int | None = None,
+) -> tuple[bool, str]:
+    """Return (requires_reencode, reason) for muxing source video with dubbed audio."""
+    suffix = out_path.suffix.lower()
+    if suffix in AUDIO_ONLY_SUFFIXES:
+        return False, "audio_only"
+
+    is_mp4 = suffix == ".mp4"
+    src_codec = probe_video_codec(str(video_path))
+    if is_mp4 and src_codec not in {"h264", ""}:
+        return True, f"mp4_codec:{src_codec}"
+
+    est_bytes = (
+        (video_path.stat().st_size if video_path.exists() else 0)
+        + (dub_audio_path.stat().st_size if dub_audio_path and dub_audio_path.exists() else 0)
+    )
+    if max_bytes is not None and est_bytes > max_bytes:
+        return True, f"exceeds_cap:{est_bytes}"
+
+    return False, f"stream_copy:{src_codec or 'unknown'}"
+
+
+def is_valid_mux_stage_filename(filename: str) -> bool:
+    """Validate that filename is a flat cached source file safe for staging."""
+    return (
+        bool(filename)
+        and Path(filename).name == filename
+        and "/" not in filename
+        and "\\" not in filename
+        and ".." not in filename
+        and bool(_STAGE_NAME_RE.match(filename))
+    )
+
+
+def get_or_create_mux_stage_secret(cache_dir: Path, admin_token: str = "") -> str:
+    """Return signing secret for temporary Colab mux staging URLs."""
+    clean_admin = str(admin_token or "").strip()
+    if clean_admin:
+        return clean_admin
+
+    sec_path = cache_dir / ".mux_stage_secret"
+    if sec_path.is_file():
+        existing = sec_path.read_text(encoding="utf-8").strip()
+        if len(existing) >= 32:
+            return existing
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    generated = secrets.token_hex(32)
+    tmp_path = cache_dir / f".mux_stage_secret.{os.getpid()}.tmp"
+    tmp_path.write_text(generated, encoding="utf-8")
+    os.chmod(tmp_path, 0o600)
+    tmp_path.replace(sec_path)
+    return generated
+
+
+def sign_mux_stage_token(
+    filename: str,
+    secret: str,
+    ttl_seconds: int = 7200,
+    now: float | None = None,
+) -> tuple[int, str]:
+    """Create (exp, hmac_sha256_hex) signature for a staged source filename."""
+    if not is_valid_mux_stage_filename(filename):
+        raise ValueError(f"Invalid staging filename: {filename}")
+    clean_secret = str(secret or "").strip()
+    if not clean_secret:
+        raise ValueError("Signing secret must not be empty")
+
+    exp = int((time.time() if now is None else now) + ttl_seconds)
+    msg = f"{filename}:{exp}".encode("utf-8")
+    sig = hmac.new(clean_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    return exp, sig
+
+
+def verify_mux_stage_token(
+    filename: str,
+    exp_str: str,
+    sig: str,
+    secret: str,
+    now: float | None = None,
+) -> bool:
+    """Verify HMAC-SHA256 signature and expiration for a staged source file."""
+    clean_secret = str(secret or "").strip()
+    clean_sig = str(sig or "").strip().lower()
+    clean_exp = str(exp_str or "").strip()
+    if (
+        not is_valid_mux_stage_filename(filename)
+        or not clean_secret
+        or not clean_sig
+        or not clean_exp.isdigit()
+    ):
+        return False
+
+    exp = int(clean_exp)
+    current = int(time.time() if now is None else now)
+    if exp < current:
+        return False
+
+    expected = hmac.new(
+        clean_secret.encode("utf-8"),
+        f"{filename}:{exp}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(clean_sig, expected)
+
+
+def is_direct_public_media_url(url: str) -> bool:
+    """Return True if URL looks like a publicly reachable non-manifest HTTP media file."""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return False
+
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            return False
+    except ValueError:
+        pass
+
+    lower_path = (parsed.path or "").lower()
+    lower_full = raw.lower()
+    if (
+        lower_path.endswith((".m3u8", ".mpd"))
+        or "manifest.m3u8" in lower_full
+        or ".mpd?" in lower_full
+    ):
+        return False
+    return True
 
 
 def cleanup_stale_files(

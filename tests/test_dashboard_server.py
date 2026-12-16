@@ -4,7 +4,9 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from colab_pool import ColabPool, ColabProfile
 from dashboard_server import create_server
 from dub_queue_worker import DubQueueWorker
+from media_utils import sign_mux_stage_token
 
 
 class _FakeAutosub:
@@ -788,6 +791,77 @@ class TestDashboardServer(unittest.TestCase):
             assert done2 is not None
             self.assertEqual(done2["gpu"], "T4")
             self.assertEqual(done2["state"], "COMPLETED")
+
+    def test_mux_stage_signed_byte_range_and_security(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cache_dir = td / "cache"
+            cache_dir.mkdir()
+            staged = cache_dir / "src_stage_demo.media"
+            content = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            staged.write_bytes(content)
+
+            secret = "stage_admin_secret_123"
+            server, _store, _ = create_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=td / "jobs.db",
+                start_worker=False,
+                autosub_client=_FakeAutosub(),  # type: ignore[arg-type]
+                admin_token=secret,
+                addon_client=_FakeAddons(),  # type: ignore[arg-type]
+                cache_dir=cache_dir,
+            )
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                exp, sig = sign_mux_stage_token("src_stage_demo.media", secret, ttl_seconds=300)
+
+                # Full GET succeeds without Basic Auth (HMAC-authenticated)
+                with urllib.request.urlopen(f"{base}/api/mux-stage/src_stage_demo.media?exp={exp}&sig={sig}") as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get("Accept-Ranges"), "bytes")
+                    self.assertEqual(resp.read(), content)
+
+                # Partial Byte-Range 206 GET succeeds
+                req_rng = urllib.request.Request(
+                    f"{base}/api/mux-stage/src_stage_demo.media?exp={exp}&sig={sig}",
+                    headers={"Range": "bytes=10-19"},
+                )
+                with urllib.request.urlopen(req_rng) as resp:
+                    self.assertEqual(resp.status, 206)
+                    self.assertEqual(resp.headers.get("Content-Range"), f"bytes 10-19/{len(content)}")
+                    self.assertEqual(resp.read(), content[10:20])
+
+                # Invalid signature returns 403
+                with self.assertRaises(urllib.error.HTTPError) as bad_sig:
+                    urllib.request.urlopen(f"{base}/api/mux-stage/src_stage_demo.media?exp={exp}&sig=deadbeef")
+                self.assertEqual(bad_sig.exception.code, 403)
+                bad_sig.exception.close()
+
+                # Expired signature returns 403
+                exp_old, sig_old = sign_mux_stage_token(
+                    "src_stage_demo.media",
+                    secret,
+                    ttl_seconds=10,
+                    now=time.time() - 600,
+                )
+                with self.assertRaises(urllib.error.HTTPError) as expired:
+                    urllib.request.urlopen(f"{base}/api/mux-stage/src_stage_demo.media?exp={exp_old}&sig={sig_old}")
+                self.assertEqual(expired.exception.code, 403)
+                expired.exception.close()
+
+                # Valid signature for missing src_* file returns 404
+                exp_miss, sig_miss = sign_mux_stage_token("src_missing.media", secret, ttl_seconds=300)
+                with self.assertRaises(urllib.error.HTTPError) as missing:
+                    urllib.request.urlopen(f"{base}/api/mux-stage/src_missing.media?exp={exp_miss}&sig={sig_miss}")
+                self.assertEqual(missing.exception.code, 404)
+                missing.exception.close()
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ from env_utils import read_env_value
 from gamedrive_cdn import GameDriveCdnResolver
 from job_store import JobStore
 from llm_cast_tagger import VALID_ARCHETYPES
+from media_utils import get_or_create_mux_stage_secret, verify_mux_stage_token
 from stremio_addon_client import StremioAddonClient
 from stremio_resources import STREMIO_MANIFEST, StremioResourceBuilder
 from vps_run_colab import DEFAULT_CACHE_DIR, DEFAULT_COLAB_BIN, load_or_build_cast_plan
@@ -69,12 +70,14 @@ def make_handler(
     voice_bank_dir: Path | None = None,
     colab_pool: ColabPool | None = None,
     colab_bin: str = DEFAULT_COLAB_BIN,
+    cache_dir: Path | None = None,
 ):
     """Create HTTP request handler bound to store, autosub client, addon bridge, and worker."""
     addon_client = addons or StremioAddonClient()
     cdn_resolver = cdn or GameDriveCdnResolver()
     stremio = StremioResourceBuilder(store=store, autosub=autosub, cdn=cdn_resolver)
     bank_dir = voice_bank_dir or (ROOT_DIR / "colab" / "voice_bank")
+    stage_cache_dir = cache_dir or DEFAULT_CACHE_DIR
     pool = colab_pool or ColabPool()
     preview_lock = threading.Lock()
     preview_tasks: dict[str, dict[str, Any]] = {}
@@ -323,6 +326,82 @@ def make_handler(
         if not head_only and chunk:
             handler.wfile.write(chunk)
 
+    def _serve_mux_stage_file(
+        handler: BaseHTTPRequestHandler,
+        raw_name: str,
+        qs: dict[str, list[str]],
+        head_only: bool,
+    ) -> None:
+        safe_name = urllib.parse.unquote(raw_name)
+        exp_str = (qs.get("exp") or [""])[0].strip()
+        sig = (qs.get("sig") or [""])[0].strip()
+        stage_secret = get_or_create_mux_stage_secret(stage_cache_dir, admin_token)
+        if not verify_mux_stage_token(safe_name, exp_str, sig, stage_secret):
+            return handler._send_json(403, {"error": "forbidden"})  # type: ignore[attr-defined]
+
+        target = stage_cache_dir / safe_name
+        if not target.is_file():
+            return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
+
+        total = target.stat().st_size
+        range_hdr = handler.headers.get("Range") or ""
+        start, end, status = 0, max(0, total - 1), 200
+        m_rng = re.match(r"^\s*bytes=(\d*)-(\d*)\s*$", range_hdr, re.IGNORECASE)
+        if m_rng and total > 0:
+            s_str, e_str = m_rng.group(1), m_rng.group(2)
+            if s_str:
+                req_start = int(s_str)
+                if req_start >= total:
+                    handler.send_response(416)
+                    handler.send_header("Content-Range", f"bytes */{total}")
+                    handler.send_header("Content-Length", "0")
+                    handler.end_headers()
+                    return
+                start = req_start
+                end = min(int(e_str), total - 1) if e_str else total - 1
+            elif e_str:
+                tail_n = min(int(e_str), total)
+                if tail_n <= 0:
+                    handler.send_response(416)
+                    handler.send_header("Content-Range", f"bytes */{total}")
+                    handler.send_header("Content-Length", "0")
+                    handler.end_headers()
+                    return
+                start = total - tail_n
+                end = total - 1
+            if start > end:
+                handler.send_response(416)
+                handler.send_header("Content-Range", f"bytes */{total}")
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+            status = 206
+
+        length = (end - start + 1) if total > 0 else 0
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/octet-stream")
+        handler.send_header("Accept-Ranges", "bytes")
+        handler.send_header("Cache-Control", "no-store, no-transform")
+        if status == 206:
+            handler.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        handler.send_header("Content-Length", str(length))
+        handler.end_headers()
+        if head_only or length <= 0:
+            return
+
+        remaining = length
+        try:
+            with target.open("rb") as f:
+                f.seek(start)
+                while remaining > 0:
+                    buf = f.read(min(64 * 1024, remaining))
+                    if not buf:
+                        break
+                    handler.wfile.write(buf)
+                    remaining -= len(buf)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -469,6 +548,15 @@ def make_handler(
                     urllib.parse.unquote(m_pd.group(2)),
                     self,
                     mode=m_pd.group(1),
+                    head_only=(self.command == "HEAD"),
+                )
+
+            m_stage = re.match(r"^/api/mux-stage/([^/]+)$", path)
+            if m_stage:
+                return _serve_mux_stage_file(
+                    self,
+                    m_stage.group(1),
+                    qs,
                     head_only=(self.command == "HEAD"),
                 )
 
@@ -951,6 +1039,7 @@ def create_server(
     voice_bank_dir: Path | None = None,
     colab_pool: ColabPool | None = None,
     colab_bin: str = DEFAULT_COLAB_BIN,
+    cache_dir: Path | None = None,
 ) -> tuple[ThreadingHTTPServer, JobStore, DubQueueWorker | None]:
     """Instantiate HTTP server, SQLite store, and optional background queue worker."""
     store = JobStore(db_path) if db_path else JobStore()
@@ -986,6 +1075,7 @@ def create_server(
             voice_bank_dir=voice_bank_dir,
             colab_pool=pool,
             colab_bin=colab_bin,
+            cache_dir=cache_dir,
         ),
     )
     return server, store, worker
