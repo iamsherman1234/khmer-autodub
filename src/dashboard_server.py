@@ -9,9 +9,11 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,7 +35,7 @@ from job_store import JobStore
 from llm_cast_tagger import VALID_ARCHETYPES
 from stremio_addon_client import StremioAddonClient
 from stremio_resources import STREMIO_MANIFEST, StremioResourceBuilder
-from vps_run_colab import DEFAULT_CACHE_DIR, load_or_build_cast_plan
+from vps_run_colab import DEFAULT_CACHE_DIR, DEFAULT_COLAB_BIN, load_or_build_cast_plan
 
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
 
@@ -64,14 +66,49 @@ def make_handler(
     addons: StremioAddonClient | None = None,
     cdn: GameDriveCdnResolver | None = None,
     voice_bank_dir: Path | None = None,
+    colab_pool: ColabPool | None = None,
+    colab_bin: str = DEFAULT_COLAB_BIN,
 ):
     """Create HTTP request handler bound to store, autosub client, addon bridge, and worker."""
     addon_client = addons or StremioAddonClient()
     cdn_resolver = cdn or GameDriveCdnResolver()
     stremio = StremioResourceBuilder(store=store, autosub=autosub, cdn=cdn_resolver)
     bank_dir = voice_bank_dir or (ROOT_DIR / "colab" / "voice_bank")
+    pool = colab_pool or ColabPool()
     preview_lock = threading.Lock()
     preview_tasks: dict[str, dict[str, Any]] = {}
+    oauth_lock = threading.Lock()
+    pending_oauth: dict[str, tuple[subprocess.Popen[str], str, float]] = {}
+
+    def _serialize_pool() -> list[dict[str, Any]]:
+        raw_profiles = pool.list_profiles()
+        dup_map = find_duplicate_emails(raw_profiles)
+        return [
+            {
+                "name": p.name,
+                "authenticated": p.is_authenticated(),
+                "email": p.email,
+                "tier": p.tier,
+                "has_proxy": bool(p.proxy_url),
+                "duplicate_of": dup_map.get(p.name, ""),
+            }
+            for p in raw_profiles
+        ]
+
+    def _cleanup_pending_oauth(kill_name: str | None = None) -> None:
+        now = time.time()
+        to_kill = [
+            k
+            for k, (_p, _t, ts) in pending_oauth.items()
+            if (kill_name is not None and k == kill_name) or (now - ts > 600.0)
+        ]
+        for k in to_kill:
+            item = pending_oauth.pop(k, None)
+            if item:
+                try:
+                    item[0].kill()
+                except OSError:
+                    pass
 
     def _load_candidate_aliases() -> dict[str, str]:
         aliases_path = bank_dir / "candidates" / "aliases.json"
@@ -443,19 +480,7 @@ def make_handler(
             if path == "/api/colab-pool":
                 if not self._require_admin():
                     return
-                raw_profiles = ColabPool().list_profiles()
-                dup_map = find_duplicate_emails(raw_profiles)
-                profiles = [
-                    {
-                        "name": p.name,
-                        "authenticated": p.is_authenticated(),
-                        "email": p.email,
-                        "has_proxy": bool(p.proxy_url),
-                        "duplicate_of": dup_map.get(p.name, ""),
-                    }
-                    for p in raw_profiles
-                ]
-                return self._send_json(200, profiles)
+                return self._send_json(200, _serialize_pool())
 
             if path == "/api/addon/catalog":
                 if not self._require_admin():
@@ -527,6 +552,99 @@ def make_handler(
             path = urllib.parse.urlparse(self.path).path
             if not self._require_admin():
                 return
+
+            if path == "/api/colab-pool/tier":
+                try:
+                    body = self._read_json()
+                    name = str(body.get("name", "")).strip()
+                    tier = str(body.get("tier", "")).strip()
+                    updated = pool.set_account_tier(name, tier)
+                    rows = _serialize_pool()
+                    match = next((r for r in rows if r["name"] == updated.name), None)
+                    return self._send_json(
+                        200,
+                        match
+                        or {
+                            "name": updated.name,
+                            "authenticated": updated.is_authenticated(),
+                            "email": updated.email,
+                            "tier": updated.tier,
+                            "has_proxy": bool(updated.proxy_url),
+                            "duplicate_of": "",
+                        },
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/colab-pool/remove":
+                try:
+                    body = self._read_json()
+                    name = str(body.get("name", "")).strip()
+                    with oauth_lock:
+                        _cleanup_pending_oauth(kill_name=name)
+                    removed = pool.remove_account(name)
+                    return self._send_json(200, {"removed": removed})
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/colab-pool/auth/start":
+                try:
+                    body = self._read_json()
+                    name = str(body.get("name", "")).strip() or "pro_chumlayan"
+                    tier = str(body.get("tier", "paid")).strip() or "paid"
+                    proxy_url = str(body.get("proxy_url", "")).strip()
+                    with oauth_lock:
+                        _cleanup_pending_oauth(kill_name=name)
+                    proc, auth_url = pool.start_remote_oauth(
+                        name=name,
+                        colab_bin=colab_bin,
+                        tier=tier,
+                        proxy_url=proxy_url,
+                    )
+                    with oauth_lock:
+                        pending_oauth[name] = (proc, tier, time.time())
+                    return self._send_json(200, {"name": name, "tier": tier, "auth_url": auth_url})
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._send_json(502, {"error": str(exc)})
+
+            if path == "/api/colab-pool/auth/finish":
+                try:
+                    body = self._read_json()
+                    name = str(body.get("name", "")).strip()
+                    code = str(body.get("code", "")).strip()
+                    if not name:
+                        raise ValueError("Account profile name is required")
+                    if not code:
+                        raise ValueError("Authorization code is required")
+                    with oauth_lock:
+                        _cleanup_pending_oauth()
+                        entry = pending_oauth.pop(name, None)
+                    if entry is None:
+                        raise ValueError(
+                            f"No active login session for '{name}' — click Get Google Login Link first."
+                        )
+                    proc, saved_tier, _ts = entry
+                    updated = pool.finish_remote_oauth(name=name, proc=proc, code=code, tier=saved_tier)
+                    rows = _serialize_pool()
+                    match = next((r for r in rows if r["name"] == updated.name), None)
+                    return self._send_json(
+                        200,
+                        match
+                        or {
+                            "name": updated.name,
+                            "authenticated": updated.is_authenticated(),
+                            "email": updated.email,
+                            "tier": updated.tier,
+                            "has_proxy": bool(updated.proxy_url),
+                            "duplicate_of": "",
+                        },
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    return self._send_json(400, {"error": str(exc)})
 
             if path == "/api/series-cast":
                 try:
@@ -738,6 +856,7 @@ def make_handler(
                         voice_profile=str(body.get("voice_profile", "auto")),
                         subtitle_source=subtitle_source,
                         audio_lang=str(body.get("audio_lang", "eng")),
+                        gpu=str(body.get("gpu", "T4")),
                     )
                     return self._send_json(201, job)
                 except (KeyError, TypeError, ValueError) as exc:
@@ -770,6 +889,8 @@ def create_server(
     addon_client: StremioAddonClient | None = None,
     cdn: GameDriveCdnResolver | None = None,
     voice_bank_dir: Path | None = None,
+    colab_pool: ColabPool | None = None,
+    colab_bin: str = DEFAULT_COLAB_BIN,
 ) -> tuple[ThreadingHTTPServer, JobStore, DubQueueWorker | None]:
     """Instantiate HTTP server, SQLite store, and optional background queue worker."""
     store = JobStore(db_path) if db_path else JobStore()
@@ -793,6 +914,8 @@ def create_server(
             addons=addons,
             cdn=cdn,
             voice_bank_dir=voice_bank_dir,
+            colab_pool=colab_pool,
+            colab_bin=colab_bin,
         ),
     )
     return server, store, worker

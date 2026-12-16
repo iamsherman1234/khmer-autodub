@@ -6,9 +6,11 @@ import base64
 import configparser
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -20,6 +22,10 @@ DEFAULT_POOL_DIR = Path.home() / ".config" / "colab-pool"
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 _GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+_OAUTH_URL_RE = re.compile(r"(https://accounts\.google\.com/\S+)")
+VALID_GPUS = ("T4", "L4", "A100", "G4", "H100")
+PAID_ONLY_GPUS = frozenset({"L4", "A100", "G4", "H100"})
+KNOWN_PAID_EMAILS = frozenset({"chumlayan95@gmail.com"})
 
 
 def _parse_keyring_credentials(keyring_file: Path) -> dict[str, object] | None:
@@ -177,6 +183,7 @@ class ColabProfile:
     data_home: Path | None = None
     proxy_url: str = ""
     email: str = ""
+    tier: str = "free"
 
     def keyring_path(self) -> Path:
         base = self.data_home if self.data_home is not None else (Path.home() / ".local" / "share")
@@ -245,6 +252,47 @@ class ColabPool:
             return self.pool_dir / "default_email.txt"
         return self.pool_dir / name / "email.txt"
 
+    def _tier_file_for(self, name: str) -> Path:
+        if name == "default":
+            return self.pool_dir / "default_tier.txt"
+        return self.pool_dir / name / "tier.txt"
+
+    def _load_tier(self, name: str, email: str = "") -> str:
+        tf = self._tier_file_for(name)
+        if tf.is_file():
+            raw = tf.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            if raw in {"free", "paid"}:
+                return raw
+        if email.strip().lower() in KNOWN_PAID_EMAILS:
+            return "paid"
+        return "free"
+
+    def _save_tier_choice(self, name: str, tier: str = "", email: str = "") -> None:
+        clean_t = (tier or "").strip().lower()
+        if clean_t not in {"free", "paid"} and email.strip().lower() in KNOWN_PAID_EMAILS:
+            clean_t = "paid"
+        if clean_t in {"free", "paid"}:
+            tf = self._tier_file_for(name)
+            tf.parent.mkdir(parents=True, exist_ok=True)
+            tf.write_text(clean_t + "\n", encoding="utf-8")
+
+    @staticmethod
+    def _validate_profile_name(name: str) -> str:
+        clean = (name or "").strip()
+        if clean != "default" and not _SAFE_NAME_RE.match(clean):
+            raise ValueError("Account profile name must match [A-Za-z0-9_-]{1,32}")
+        return clean
+
+    def set_account_tier(self, name: str, tier: str) -> ColabProfile:
+        clean = self._validate_profile_name(name)
+        clean_tier = (tier or "").strip().lower()
+        if clean_tier not in {"free", "paid"}:
+            raise ValueError("tier must be 'free' or 'paid'")
+        if clean != "default" and not (self.pool_dir / clean).is_dir():
+            raise ValueError(f"Unknown Colab profile: {clean}")
+        self._save_tier_choice(clean, clean_tier)
+        return self.get_profile(clean)
+
     def _load_or_backfill_email(
         self,
         name: str,
@@ -270,10 +318,12 @@ class ColabPool:
 
     def list_profiles(self) -> list[ColabProfile]:
         default_prof = ColabProfile(name="default")
+        def_email = self._load_or_backfill_email("default", default_prof.keyring_path())
         profiles: list[ColabProfile] = [
             ColabProfile(
                 name="default",
-                email=self._load_or_backfill_email("default", default_prof.keyring_path()),
+                email=def_email,
+                tier=self._load_tier("default", def_email),
             )
         ]
         if self.pool_dir.is_dir():
@@ -284,7 +334,7 @@ class ColabPool:
         return profiles
 
     def get_profile(self, name: str, *, resolve_email: bool = True) -> ColabProfile:
-        clean = name.strip()
+        clean = self._validate_profile_name(name)
         if clean == "default":
             default_prof = ColabProfile(name="default")
             email = (
@@ -292,9 +342,7 @@ class ColabPool:
                 if resolve_email
                 else ""
             )
-            return ColabProfile(name="default", email=email)
-        if not _SAFE_NAME_RE.match(clean):
-            raise ValueError("Account profile name must match [A-Za-z0-9_-]{1,32}")
+            return ColabProfile(name="default", email=email, tier=self._load_tier("default", email))
         base = self.pool_dir / clean
         proxy_file = base / "proxy.txt"
         proxy_url = proxy_file.read_text(encoding="utf-8").strip() if proxy_file.is_file() else ""
@@ -315,15 +363,14 @@ class ColabPool:
             data_home=prof.data_home,
             proxy_url=proxy_url,
             email=email,
+            tier=self._load_tier(clean, email),
         )
 
     def remove_account(self, name: str) -> bool:
         """Delete a named Colab pool profile directory (never removes 'default')."""
-        clean = name.strip()
+        clean = self._validate_profile_name(name)
         if clean == "default":
             raise ValueError("Cannot remove the 'default' profile")
-        if not _SAFE_NAME_RE.match(clean):
-            raise ValueError("Account profile name must match [A-Za-z0-9_-]{1,32}")
         target = self.pool_dir / clean
         if not target.is_dir():
             return False
@@ -335,8 +382,12 @@ class ColabPool:
         name: str,
         colab_bin: str,
         proxy_url: str = "",
+        tier: str = "",
     ) -> ColabProfile:
         """Create an isolated XDG profile directory and trigger Colab OAuth login."""
+        clean_tier = (tier or "").strip().lower()
+        if clean_tier and clean_tier not in {"free", "paid"}:
+            raise ValueError("tier must be 'free' or 'paid'")
         prof = self.get_profile(name, resolve_email=False)
         if prof.config_home is not None:
             prof.config_home.mkdir(parents=True, exist_ok=True)
@@ -347,9 +398,12 @@ class ColabPool:
                 proxy_url.strip() + "\n", encoding="utf-8"
             )
             prof = self.get_profile(prof.name, resolve_email=False)
+        if clean_tier:
+            self._save_tier_choice(prof.name, clean_tier)
         env = prof.build_env()
         subprocess.run([colab_bin, "usage"], env=env, check=False)
         kr_path = prof.keyring_path()
+        resolved_email = ""
         if kr_path.is_file():
             expired_path = kr_path.with_name(kr_path.name + ".expired")
             try:
@@ -357,12 +411,14 @@ class ColabPool:
                     expired_path.unlink()
             except OSError:
                 pass
-            self._load_or_backfill_email(
+            resolved_email = self._load_or_backfill_email(
                 prof.name,
                 kr_path,
                 proxy_url=prof.proxy_url,
                 force_refresh=True,
             )
+        if not clean_tier and resolved_email:
+            self._save_tier_choice(prof.name, "", email=resolved_email)
         updated = self.get_profile(prof.name)
         if updated.email:
             low = updated.email.strip().lower()
@@ -379,6 +435,136 @@ class ColabPool:
                 )
         return updated
 
+    def start_remote_oauth(
+        self,
+        name: str,
+        colab_bin: str,
+        tier: str = "paid",
+        proxy_url: str = "",
+    ) -> tuple[subprocess.Popen[str], str]:
+        """Start `colab usage` under an isolated profile and capture the Google OAuth URL."""
+        clean_name = self._validate_profile_name(name)
+        clean_tier = (tier or "paid").strip().lower()
+        if clean_tier not in {"free", "paid"}:
+            raise ValueError("tier must be 'free' or 'paid'")
+        prof = self.get_profile(clean_name, resolve_email=False)
+        if prof.config_home is not None:
+            prof.config_home.mkdir(parents=True, exist_ok=True)
+        if prof.data_home is not None:
+            prof.data_home.mkdir(parents=True, exist_ok=True)
+        if proxy_url.strip() and clean_name != "default":
+            (self.pool_dir / clean_name / "proxy.txt").write_text(
+                proxy_url.strip() + "\n", encoding="utf-8"
+            )
+            prof = self.get_profile(clean_name, resolve_email=False)
+        self._save_tier_choice(clean_name, clean_tier)
+
+        kr_path = prof.keyring_path()
+        for stale in (kr_path, kr_path.with_name(kr_path.name + ".expired")):
+            try:
+                if stale.is_file():
+                    stale.unlink()
+            except OSError:
+                pass
+
+        env = prof.build_env()
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = subprocess.Popen(
+            [colab_bin, "usage"],
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        line_q: queue.Queue[str | None] = queue.Queue()
+
+        def _pump() -> None:
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    line_q.put(line)
+            finally:
+                line_q.put(None)
+
+        threading.Thread(target=_pump, daemon=True).start()
+
+        deadline = time.monotonic() + 12.0
+        seen_lines: list[str] = []
+        auth_url = ""
+        while time.monotonic() < deadline:
+            rem = max(0.05, deadline - time.monotonic())
+            try:
+                line = line_q.get(timeout=rem)
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            seen_lines.append(line.rstrip())
+            m = _OAUTH_URL_RE.search(line)
+            if m:
+                auth_url = m.group(1)
+                break
+
+        if not auth_url:
+            try:
+                proc.kill()
+                proc.wait(timeout=3.0)
+            except OSError:
+                pass
+            tail = " | ".join(seen_lines[-6:])
+            raise RuntimeError(f"Could not capture Google OAuth URL from colab-cli ({tail or 'timeout'})")
+        return proc, auth_url
+
+    def finish_remote_oauth(
+        self,
+        name: str,
+        proc: subprocess.Popen[str],
+        code: str,
+        tier: str = "",
+    ) -> ColabProfile:
+        """Complete an active `start_remote_oauth` flow with the user's pasted code."""
+        clean_name = self._validate_profile_name(name)
+        clean_code = (code or "").strip()
+        if not clean_code:
+            raise ValueError("Authorization code is required")
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write(clean_code + "\n")
+                proc.stdin.flush()
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=25.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3.0)
+            raise RuntimeError("Timed out exchanging Google OAuth code with Colab")
+
+        prof = self.get_profile(clean_name, resolve_email=False)
+        kr_path = prof.keyring_path()
+        resolved_email = ""
+        if kr_path.is_file():
+            expired_path = kr_path.with_name(kr_path.name + ".expired")
+            try:
+                if expired_path.is_file():
+                    expired_path.unlink()
+            except OSError:
+                pass
+            resolved_email = self._load_or_backfill_email(
+                clean_name,
+                kr_path,
+                proxy_url=prof.proxy_url,
+                force_refresh=True,
+            )
+        self._save_tier_choice(clean_name, tier=tier, email=resolved_email)
+        updated = self.get_profile(clean_name)
+        if not updated.is_authenticated():
+            raise RuntimeError("Google OAuth authorization failed or was rejected")
+        return updated
+
     def allocate_session(
         self,
         colab_bin: str,
@@ -389,7 +575,11 @@ class ColabPool:
         fallback_proxy: str = "",
         start_offset: int = 0,
     ) -> ColabProfile:
-        """Try `colab new` across authenticated accounts until one allocates a GPU."""
+        """Try `colab new` across tier-eligible authenticated accounts until one allocates a GPU."""
+        clean_gpu = (gpu or "T4").strip().upper() or "T4"
+        if clean_gpu not in VALID_GPUS:
+            raise ValueError(f"Unsupported Colab GPU: {gpu}")
+
         all_profiles = self.list_profiles()
         auth_profiles = [p for p in all_profiles if p.is_authenticated()]
         dup_map = find_duplicate_emails(auth_profiles)
@@ -405,7 +595,22 @@ class ColabPool:
                 continue
             candidates.append(prof)
         if not candidates:
-            candidates = [ColabProfile(name="default")]
+            candidates = [self.get_profile("default", resolve_email=False)]
+
+        if clean_gpu in PAID_ONLY_GPUS:
+            paid = [p for p in candidates if p.tier == "paid"]
+            if not paid:
+                raise RuntimeError(
+                    f"Colab {clean_gpu} requires an authenticated Paid account "
+                    f"(e.g. chumlayan95@gmail.com). Connect or mark a Paid account in "
+                    f"Studio section 5, or select Free Pool (T4)."
+                )
+            candidates = paid
+        else:
+            free = [p for p in candidates if p.tier != "paid"]
+            if free:
+                candidates = free
+
         if len(candidates) > 1 and start_offset:
             off = start_offset % len(candidates)
             candidates = candidates[off:] + candidates[:off]
@@ -421,7 +626,7 @@ class ColabPool:
         for cycle in range(cycles):
             for prof in candidates:
                 env = prof.build_env(fallback_proxy=fallback_proxy)
-                cmd = [colab_bin, "new", "-s", session, "--gpu", gpu]
+                cmd = [colab_bin, "new", "-s", session, "--gpu", clean_gpu]
                 try:
                     res = subprocess.run(
                         cmd,
@@ -443,13 +648,13 @@ class ColabPool:
                 if out:
                     print(out, flush=True)
                 if rc == 0:
-                    print(f"[pool] Allocated {gpu} runtime on account '{prof.name}'", flush=True)
+                    print(f"[pool] Allocated {clean_gpu} runtime on account '{prof.name}'", flush=True)
                     return prof
 
                 lines = [l.strip() for l in out.splitlines() if l.strip()]
                 last_err = lines[-1] if lines else f"exit {rc}"
                 print(
-                    f"[pool] Account '{prof.name}' failed to allocate {gpu} ({last_err})",
+                    f"[pool] Account '{prof.name}' failed to allocate {clean_gpu} ({last_err})",
                     flush=True,
                 )
                 low_out = out.lower()
@@ -465,5 +670,5 @@ class ColabPool:
                 time.sleep(cooldown_s)
 
         raise RuntimeError(
-            f"Colab {gpu} unavailable across {len(candidates)} account(s): {last_err}"
+            f"Colab {clean_gpu} unavailable across {len(candidates)} account(s): {last_err}"
         )

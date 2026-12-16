@@ -52,7 +52,7 @@ DASHBOARD_HTML = """<!doctype html>
   <header>
     <div>
       <h1>Khmer AutoDub Studio</h1>
-      <div class="meta">Colab T4 · 14-Voice Khmer Cast Bank · Demucs M&amp;E · Stremio Addons</div>
+      <div class="meta">Colab GPU Pool (Free T4 + Paid L4/A100/G4) · 14-Voice Khmer Cast Bank · Demucs M&amp;E · Stremio Addons</div>
     </div>
     <div class="pill" id="stremioUrl">Stremio: loading...</div>
   </header>
@@ -166,13 +166,24 @@ DASHBOARD_HTML = """<!doctype html>
             </select>
           </div>
         </div>
-        <div>
-          <label>Voice Bank Profile (Animation vs Human)</label>
-          <select id="voice_profile">
-            <option value="auto" selected>Auto (Detect Animation vs Live-Action)</option>
-            <option value="animation">Animation Voices</option>
-            <option value="human">Human Movie Voices</option>
-          </select>
+        <div class="row">
+          <div>
+            <label>Voice Bank Profile (Animation vs Human)</label>
+            <select id="voice_profile">
+              <option value="auto" selected>Auto (Detect Animation vs Live-Action)</option>
+              <option value="animation">Animation Voices</option>
+              <option value="human">Human Movie Voices</option>
+            </select>
+          </div>
+          <div>
+            <label>Colab GPU Runtime</label>
+            <select id="gpu">
+              <option value="T4" selected>Free Pool — T4 (Free Accounts Only · 0 Credits)</option>
+              <option value="L4">Paid Turbo — L4 (~2.5× Faster · Paid Account Only)</option>
+              <option value="A100">Paid Ultra — A100 (~3.5× Faster · Paid Account Only)</option>
+              <option value="G4">Paid Blackwell — G4 96GB (~4.5× Faster · Paid Account Only)</option>
+            </select>
+          </div>
         </div>
         <div class="row">
           <div>
@@ -215,6 +226,43 @@ DASHBOARD_HTML = """<!doctype html>
     </div>
     <div id="voiceBankMsg" class="meta" style="margin-bottom:8px;">Click play on any individual voice or choose between candidates below.</div>
     <div class="jobs" id="voiceBankList"></div>
+  </section>
+
+  <section class="card" style="margin-top:16px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <h2 style="margin:0;">5. Colab GPU Account Pool (Free T4 Pool + Paid On-Demand)</h2>
+      <button class="sec" onclick="loadColabPool()">Refresh Accounts</button>
+    </div>
+    <div id="colabPoolMsg" class="meta" style="margin-bottom:8px;">Free <strong>T4</strong> jobs rotate only across <code>FREE</code> accounts (0 credits). <strong>L4 / A100 / G4</strong> jobs run exclusively on <code>PAID</code> accounts (e.g. <code>chumlayan95@gmail.com</code>).</div>
+    <div class="jobs" id="colabPoolList"></div>
+    <div class="job" style="margin-top:12px;">
+      <strong>Connect Another Google / Paid Colab Account (e.g. <code>chumlayan95@gmail.com</code>)</strong>
+      <div class="row" style="margin-top:6px;">
+        <div>
+          <label>Profile Name (No spaces)</label>
+          <input id="oauthName" value="pro_chumlayan" placeholder="pro_chumlayan" />
+        </div>
+        <div>
+          <label>Account Tier</label>
+          <select id="oauthTier">
+            <option value="paid" selected>Paid (L4 / A100 / G4 On-Demand Only)</option>
+            <option value="free">Free Pool (T4 Only)</option>
+          </select>
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:10px;">
+        <input id="oauthProxy" style="flex:1; min-width:180px;" placeholder="Optional HTTP proxy URL (leave blank normally)" />
+        <button type="button" onclick="startColabOAuth()">1. Get Google Login Link</button>
+      </div>
+      <div id="oauthStep2" style="display:none; margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+        <div id="oauthLinkBox" style="margin-bottom:8px;"></div>
+        <div class="toolbar">
+          <input id="oauthCode" style="flex:1; min-width:220px;" placeholder="Paste Google authorization code here..." />
+          <button type="button" onclick="finishColabOAuth()">2. Complete Sign-In</button>
+        </div>
+      </div>
+      <div id="oauthMsg" class="meta" style="margin-top:8px;"></div>
+    </div>
   </section>
 </div>
 
@@ -782,6 +830,7 @@ async function submitJob(ev) {
     mode: document.getElementById('mode').value,
     output_format: document.getElementById('output_format').value,
     voice_profile: document.getElementById('voice_profile').value,
+    gpu: document.getElementById('gpu').value,
     subtitle_source: document.getElementById('subtitle_source').value,
     audio_lang: document.getElementById('audio_lang').value,
     steps: Number(document.getElementById('steps').value || 8),
@@ -841,7 +890,7 @@ async function loadJobs() {
       <div class="job">
         <div class="job-top">
           <div>
-            <strong>${esc(j.title)}</strong> <span class="meta">(${esc(j.media_id || j.id)} · ${esc(j.mode)} · ${esc(j.subtitle_source || 'autosub')} · ${esc(j.output_format)})</span>
+            <strong>${esc(j.title)}</strong> <span class="meta">(${esc(j.media_id || j.id)} · ${esc(j.mode)} · ${esc(j.gpu || 'T4')} · ${esc(j.subtitle_source || 'autosub')} · ${esc(j.output_format)})</span>
           </div>
           <span class="badge ${esc(j.state)}">${esc(j.state)} ${j.total_cues ? `${j.progress_cues}/${j.total_cues} (${pct}%)` : ''}</span>
         </div>
@@ -1026,7 +1075,122 @@ loadCatalog(true);
 loadAutosub();
 loadJobs();
 loadVoiceBank();
+loadColabPool();
 setInterval(loadJobs, 5000);
+
+async function loadColabPool() {
+  const box = document.getElementById('colabPoolList');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/colab-pool');
+    const profiles = await res.json();
+    if (!Array.isArray(profiles) || !profiles.length) {
+      box.innerHTML = '<div class="meta">No Colab accounts registered yet.</div>';
+      return;
+    }
+    box.innerHTML = profiles.map(p => {
+      const isPaid = p.tier === 'paid';
+      const nextTier = isPaid ? 'free' : 'paid';
+      const tierPill = isPaid
+        ? '<span class="pill ok">PAID (L4/A100/G4)</span>'
+        : '<span class="pill">FREE (T4 Only)</span>';
+      const authPill = p.authenticated
+        ? '<span class="pill ok">Auth OK</span>'
+        : '<span class="pill warn">Needs Login</span>';
+      const dupTxt = p.duplicate_of ? `<span class="pill warn">Duplicate of ${esc(p.duplicate_of)}</span>` : '';
+      return `
+        <div class="item" style="flex-wrap:wrap; gap:8px;">
+          <div style="flex:1; min-width:210px;">
+            <strong>${esc(p.name)}</strong>
+            <span class="meta" style="margin-left:6px;">${esc(p.email || '(unknown email)')}</span>
+            <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">${tierPill} ${authPill} ${dupTxt}</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" class="sec" onclick='toggleAccountTier(${JSON.stringify(p.name)}, ${JSON.stringify(nextTier)})'>Set ${isPaid ? 'Free' : 'Paid'}</button>
+            ${p.name !== 'default' ? `<button type="button" class="danger" onclick='removeColabAccount(${JSON.stringify(p.name)})'>Remove</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<div class="meta">Pool error: ' + esc(err && err.message ? err.message : err) + '</div>';
+  }
+}
+
+async function toggleAccountTier(name, tier) {
+  const msg = document.getElementById('oauthMsg');
+  const res = await fetch('/api/colab-pool/tier', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name, tier})
+  });
+  const data = await res.json();
+  msg.textContent = res.ok
+    ? `Updated '${name}' to ${String(data.tier || tier).toUpperCase()} tier.`
+    : ('Tier update error: ' + (data.error || res.status));
+  loadColabPool();
+}
+
+async function removeColabAccount(name) {
+  if (!confirm(`Remove Colab account profile '${name}'?`)) return;
+  const msg = document.getElementById('oauthMsg');
+  const res = await fetch('/api/colab-pool/remove', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name})
+  });
+  const data = await res.json();
+  msg.textContent = res.ok ? `Removed '${name}'.` : ('Remove error: ' + (data.error || res.status));
+  loadColabPool();
+}
+
+async function startColabOAuth() {
+  const name = document.getElementById('oauthName').value.trim() || 'pro_chumlayan';
+  const tier = document.getElementById('oauthTier').value;
+  const proxy_url = document.getElementById('oauthProxy').value.trim();
+  const msg = document.getElementById('oauthMsg');
+  const step2 = document.getElementById('oauthStep2');
+  const linkBox = document.getElementById('oauthLinkBox');
+  msg.textContent = 'Generating Google sign-in link...';
+  const res = await fetch('/api/colab-pool/auth/start', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name, tier, proxy_url})
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    msg.textContent = 'OAuth start failed: ' + (data.error || res.status);
+    return;
+  }
+  linkBox.innerHTML = `<a class="pill ok" target="_blank" rel="noopener" href="${esc(data.auth_url)}">Open Google Sign-In (${esc(name)} · ${esc(tier.toUpperCase())}) ↗</a>`;
+  step2.style.display = 'block';
+  document.getElementById('oauthCode').value = '';
+  msg.textContent = 'Sign in with your Google account in the new tab, copy the authorization code, and paste it above.';
+}
+
+async function finishColabOAuth() {
+  const name = document.getElementById('oauthName').value.trim() || 'pro_chumlayan';
+  const code = document.getElementById('oauthCode').value.trim();
+  const msg = document.getElementById('oauthMsg');
+  if (!code) {
+    msg.textContent = 'Paste the Google authorization code first.';
+    return;
+  }
+  msg.textContent = 'Completing sign-in and detecting account email...';
+  const res = await fetch('/api/colab-pool/auth/finish', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name, code})
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    msg.textContent = 'Sign-in failed: ' + (data.error || res.status);
+    return;
+  }
+  document.getElementById('oauthStep2').style.display = 'none';
+  msg.textContent = `Connected ${data.email || data.name} as ${String(data.tier || '').toUpperCase()} (${data.name}).`;
+  loadColabPool();
+}
 </script>
 </body>
 </html>

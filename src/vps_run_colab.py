@@ -1044,6 +1044,7 @@ def main() -> None:
     parser.add_argument("--list-autosub", nargs="?", const="", default=None, help="List cached Khmer tracks from khmer-autosub-addon")
     parser.add_argument("--list-colab-pool", action="store_true", help="List configured Colab pool accounts and auth status")
     parser.add_argument("--add-colab-account", default=None, help="Authorize an additional Google account profile (e.g. acc2)")
+    parser.add_argument("--paid", action="store_true", help="Mark added Colab account as a Paid/Pro account for on-demand L4/A100/G4")
     parser.add_argument("--remove-colab-account", nargs="+", default=None, help="Remove one or more named Colab pool account profiles (e.g. acc2 acc3)")
     parser.add_argument("--colab-proxy", default=None, help="Optional HTTPS proxy URL for Colab CLI traffic")
     parser.add_argument("--video", help="Local video file path or remote video URL")
@@ -1075,6 +1076,7 @@ def main() -> None:
     parser.add_argument("--keep-output", action="store_true", help="Keep local dubbed file in build/jobs after Pixeldrain upload")
     parser.add_argument("--colab-bin", default=os.environ.get("COLAB_BIN", DEFAULT_COLAB_BIN))
     args = parser.parse_args()
+    args.gpu = (args.gpu or "T4").strip().upper() or "T4"
     colab_proxy = (
         args.colab_proxy
         or os.environ.get("COLAB_HTTPS_PROXY")
@@ -1089,16 +1091,21 @@ def main() -> None:
             dup_of = dup_map.get(prof.name, "")
             dup_suffix = f" | DUPLICATE_OF={dup_of}" if dup_of else ""
             print(
-                f"{prof.name:16s} | auth={prof.is_authenticated()} | "
+                f"{prof.name:16s} | tier={prof.tier:4s} | auth={prof.is_authenticated()} | "
                 f"email={prof.email or '-'} | "
                 f"proxy={prof.proxy_url or colab_proxy or '-'}{dup_suffix}"
             )
         return
 
     if args.add_colab_account:
-        prof = pool.register_account(args.add_colab_account, args.colab_bin, proxy_url=colab_proxy)
+        prof = pool.register_account(
+            args.add_colab_account,
+            args.colab_bin,
+            proxy_url=colab_proxy,
+            tier="paid" if args.paid else "",
+        )
         print(
-            f"Profile '{prof.name}' authenticated={prof.is_authenticated()} "
+            f"Profile '{prof.name}' tier={prof.tier} authenticated={prof.is_authenticated()} "
             f"email={prof.email or '-'} ({prof.keyring_path()})"
         )
         return
@@ -1268,10 +1275,20 @@ def main() -> None:
                     base_cues = [c for c in base_cues if int(c["start_ms"]) < cutoff_ms]
 
             total_dur_ms = probe_media_duration_ms(local_audio_m4a)
+            shard_max_cues = args.shard_cues
+            shard_min_cues = 450
+            shard_min_dur_ms = 2_400_000
+            if args.shard_cues == 400:
+                if args.gpu == "L4":
+                    shard_max_cues, shard_min_cues, shard_min_dur_ms = 900, 950, 6_600_000
+                elif args.gpu in {"A100", "G4", "H100"}:
+                    shard_max_cues, shard_min_cues, shard_min_dur_ms = 1400, 1450, 10_800_000
             shards = plan_dub_shards(
                 base_cues,
                 total_duration_ms=total_dur_ms,
-                max_cues_per_shard=args.shard_cues,
+                max_cues_per_shard=shard_max_cues,
+                min_cues_to_shard=shard_min_cues,
+                min_duration_ms_to_shard=shard_min_dur_ms,
             )
             global_total_cues = len(base_cues)
             cast_mode_tag = (

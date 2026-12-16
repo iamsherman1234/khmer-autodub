@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from colab_pool import ColabPool, ColabProfile
 from dashboard_server import create_server
 from dub_queue_worker import DubQueueWorker
 
@@ -533,6 +534,111 @@ class TestDashboardServer(unittest.TestCase):
                     csdata = json.loads(cscr.read().decode())
                     self.assertEqual(csdata["saved_cast"]["Saul_Durand"], "clone_original")
                     self.assertEqual(csdata["saved_cast"]["Auggie"], "auto_match")
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_colab_pool_tiers_oauth_and_gpu_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            pool_dir = Path(tmp) / "pool"
+            pool_dir.mkdir(parents=True)
+            (pool_dir / "default_email.txt").write_text("free_user@example.com\n", encoding="utf-8")
+            pool = ColabPool(pool_dir=pool_dir)
+
+            server, _store, _ = create_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=Path(tmp) / "jobs.db",
+                start_worker=False,
+                autosub_client=_FakeAutosub(),  # type: ignore[arg-type]
+                admin_token="",
+                colab_pool=pool,
+                colab_bin="colab",
+            )
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                with patch("colab_pool.Path.home", return_value=fake_home):
+                    with urllib.request.urlopen(f"{base}/api/colab-pool") as r:
+                        self.assertEqual(r.status, 200)
+                        profiles = json.loads(r.read().decode())
+                        self.assertEqual(profiles[0]["name"], "default")
+                        self.assertEqual(profiles[0]["tier"], "free")
+
+                    with patch.object(ColabPool, "start_remote_oauth", return_value=("FAKE_PROC", "https://accounts.google.com/o/oauth2/auth?test=1")):
+                        start_req = urllib.request.Request(
+                            f"{base}/api/colab-pool/auth/start",
+                            data=json.dumps({"name": "pro_chumlayan", "tier": "paid"}).encode(),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(start_req) as sr:
+                            self.assertEqual(sr.status, 200)
+                            sdata = json.loads(sr.read().decode())
+                            self.assertEqual(sdata["name"], "pro_chumlayan")
+                            self.assertIn("accounts.google.com", sdata["auth_url"])
+
+                    fake_done = ColabProfile(name="pro_chumlayan", email="chumlayan95@gmail.com", tier="paid")
+                    with (
+                        patch.object(ColabPool, "finish_remote_oauth", return_value=fake_done),
+                        patch.object(ColabPool, "list_profiles", return_value=[ColabProfile(name="default", email="free_user@example.com", tier="free"), fake_done]),
+                        patch.object(ColabProfile, "is_authenticated", return_value=True),
+                    ):
+                        fin_req = urllib.request.Request(
+                            f"{base}/api/colab-pool/auth/finish",
+                            data=json.dumps({"name": "pro_chumlayan", "code": "auth_code_123"}).encode(),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(fin_req) as fr:
+                            self.assertEqual(fr.status, 200)
+                            fdata = json.loads(fr.read().decode())
+                            self.assertEqual(fdata["email"], "chumlayan95@gmail.com")
+                            self.assertEqual(fdata["tier"], "paid")
+
+                    tier_req = urllib.request.Request(
+                        f"{base}/api/colab-pool/tier",
+                        data=json.dumps({"name": "default", "tier": "paid"}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(tier_req) as tr:
+                        self.assertEqual(tr.status, 200)
+                        self.assertEqual(json.loads(tr.read().decode())["tier"], "paid")
+
+                    gpu_req = urllib.request.Request(
+                        f"{base}/api/jobs",
+                        data=json.dumps({
+                            "title": "G4 Turbo Test",
+                            "media_id": "tt0864835",
+                            "video_url": "https://cdn.example/g4.mp4",
+                            "gpu": "G4",
+                        }).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(gpu_req) as gr:
+                        self.assertEqual(gr.status, 201)
+                        self.assertEqual(json.loads(gr.read().decode())["gpu"], "G4")
+
+                    bad_gpu_req = urllib.request.Request(
+                        f"{base}/api/jobs",
+                        data=json.dumps({
+                            "title": "Bad GPU",
+                            "media_id": "tt0864835",
+                            "video_url": "https://cdn.example/bad.mp4",
+                            "gpu": "INVALID_GPU",
+                        }).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(bad_gpu_req)
+                    self.assertEqual(ctx.exception.code, 400)
             finally:
                 server.shutdown()
                 server.server_close()

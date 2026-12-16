@@ -163,6 +163,8 @@ class DubQueueWorker:
                 str(job.get("voice_profile") or "auto"),
                 "--audio-lang",
                 str(job.get("audio_lang") or "eng"),
+                "--gpu",
+                str(job.get("gpu") or "T4"),
                 "--upload-pixeldrain",
             ]
             if autosub_key and subtitle_source != "transcribe":
@@ -175,9 +177,13 @@ class DubQueueWorker:
                 cmd.append("--separate")
             media_id_str = str(job.get("media_id") or "").strip()
             _, is_series_ep = split_media_base_and_episode(media_id_str)
-            effective_cast = dict(job.get("cast_map") or {})
+            user_cast = dict(job.get("cast_map") or {})
+            effective_cast = dict(user_cast)
             if is_series_ep:
-                effective_cast = {**self.store.get_series_cast(media_id_str), **effective_cast}
+                saved_sc = self.store.get_series_cast(media_id_str)
+                if job["mode"] == "clone-actors":
+                    saved_sc = {k: v for k, v in saved_sc.items() if v == "clone_original"}
+                effective_cast = {**saved_sc, **user_cast}
             if job["mode"] in {"llm-cast", "clone-actors"}:
                 cmd.append("--llm-cast")
                 if job["mode"] == "clone-actors":
@@ -246,12 +252,22 @@ class DubQueueWorker:
                             merged_cast = {**cleaned, **effective_cast}
                             updates["cast_map"] = merged_cast
                             if is_series_ep:
-                                self.store.save_series_cast(
-                                    media_id_str,
-                                    merged_cast,
-                                    merge=True,
-                                    prefer_existing=True,
-                                )
+                                persisted = {
+                                    spk: ("clone_original" if str(val).startswith("ref:") else str(val))
+                                    for spk, val in merged_cast.items()
+                                }
+                                existing_saved = self.store.get_series_cast(media_id_str)
+                                if not existing_saved:
+                                    to_save = persisted
+                                else:
+                                    to_save = dict(existing_saved)
+                                    for spk, val in persisted.items():
+                                        prev = to_save.get(spk, "")
+                                        prev_locked = prev.startswith("cand:") or prev == "clone_original"
+                                        new_locked = val.startswith("cand:") or val == "clone_original"
+                                        if spk in user_cast or not prev or (new_locked and not prev_locked):
+                                            to_save[spk] = val
+                                self.store.save_series_cast(media_id_str, to_save, merge=False)
                     except (ValueError, SyntaxError):
                         pass
 

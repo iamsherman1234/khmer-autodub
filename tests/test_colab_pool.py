@@ -289,6 +289,114 @@ class TestColabPool(unittest.TestCase):
                 {"acc3": "default"},
             )
 
+    def test_paid_vs_free_tier_routing_and_known_paid_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            pool_dir = Path(tmp) / "pool"
+            pool_dir.mkdir(parents=True)
+            (pool_dir / "default_email.txt").write_text("free_main@example.com\n", encoding="utf-8")
+
+            pro_dir = pool_dir / "pro1"
+            kr = pro_dir / "data" / "python_keyring" / "keyring_pass.cfg"
+            kr.parent.mkdir(parents=True)
+            kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+            (pro_dir / "email.txt").write_text("chumlayan95@gmail.com\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            with patch("colab_pool.Path.home", return_value=fake_home):
+                pro_prof = pool.get_profile("pro1")
+                def_prof = pool.get_profile("default")
+                self.assertEqual(pro_prof.tier, "paid")
+                self.assertEqual(def_prof.tier, "free")
+
+                seen_calls: list[tuple[str, str]] = []
+
+                def fake_run(cmd, env=None, **_kwargs):
+                    xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                    gpu_flag = cmd[cmd.index("--gpu") + 1]
+                    seen_calls.append((xdg, gpu_flag))
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+
+                with (
+                    patch.object(ColabProfile, "is_authenticated", return_value=True),
+                    patch("colab_pool.subprocess.run", side_effect=fake_run),
+                ):
+                    picked_t4 = pool.allocate_session("colab", "s_t4", gpu="T4", wait_cycles=1, start_offset=1)
+                    picked_l4 = pool.allocate_session("colab", "s_l4", gpu="L4", wait_cycles=1, start_offset=0)
+                    picked_g4 = pool.allocate_session("colab", "s_g4", gpu="g4", wait_cycles=1, start_offset=0)
+
+                self.assertEqual(picked_t4.name, "default")
+                self.assertEqual(picked_l4.name, "pro1")
+                self.assertEqual(picked_g4.name, "pro1")
+                self.assertEqual(
+                    seen_calls,
+                    [
+                        ("default", "T4"),
+                        (str(pro_dir / "data"), "L4"),
+                        (str(pro_dir / "data"), "G4"),
+                    ],
+                )
+
+                pool.set_account_tier("pro1", "free")
+                self.assertEqual(pool.get_profile("pro1").tier, "free")
+                with (
+                    patch.object(ColabProfile, "is_authenticated", return_value=True),
+                    self.assertRaises(RuntimeError) as ctx,
+                ):
+                    pool.allocate_session("colab", "s_fail", gpu="G4", wait_cycles=1)
+                self.assertIn("Paid account", str(ctx.exception))
+
+    def test_start_and_finish_remote_oauth(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_dir = Path(tmp) / "pool"
+            pool = ColabPool(pool_dir=pool_dir)
+
+            class _CaptureStdin(io.StringIO):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.written = ""
+
+                def close(self) -> None:
+                    self.written = self.getvalue()
+                    super().close()
+
+            class _FakeProc:
+                def __init__(self, target_kr: Path) -> None:
+                    self._kr = target_kr
+                    self.stdin = _CaptureStdin()
+                    self.stdout = io.StringIO(
+                        "To authorize colab-cli, visit:\n"
+                        "  https://accounts.google.com/o/oauth2/auth?client_id=abc&scope=xyz\n"
+                        "After approving, enter code:\n"
+                    )
+                    self.returncode = None
+
+                def wait(self, timeout=None):
+                    captured = self.stdin.written if self.stdin.closed else self.stdin.getvalue()
+                    if "my_auth_code_99" in captured:
+                        self._kr.parent.mkdir(parents=True, exist_ok=True)
+                        self._kr.write_text("[google-colab-cli]\noauth=real_saved_token_abcdef\n", encoding="utf-8")
+                        self.returncode = 0
+                        return 0
+                    self.returncode = 1
+                    return 1
+
+                def kill(self):
+                    self.returncode = -9
+
+            expected_kr = pool_dir / "pro_chumlayan" / "data" / "python_keyring" / "keyring_pass.cfg"
+            fake_proc = _FakeProc(expected_kr)
+            with patch("colab_pool.subprocess.Popen", return_value=fake_proc):
+                proc, auth_url = pool.start_remote_oauth("pro_chumlayan", "colab", tier="paid")
+            self.assertIn("https://accounts.google.com/o/oauth2/auth", auth_url)
+
+            with patch("colab_pool.fetch_keyring_email", return_value="chumlayan95@gmail.com"):
+                prof = pool.finish_remote_oauth("pro_chumlayan", proc, "my_auth_code_99", tier="")
+            self.assertTrue(prof.is_authenticated())
+            self.assertEqual(prof.email, "chumlayan95@gmail.com")
+            self.assertEqual(prof.tier, "paid")
+
 
 if __name__ == "__main__":
     unittest.main()

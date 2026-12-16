@@ -138,6 +138,21 @@ class TestJobStore(unittest.TestCase):
             )
             self.assertEqual(store.get_series_cast("tmdb:1003596"), {})
 
+    def test_gpu_column_persisted_and_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JobStore(Path(tmp) / "gpu.db")
+            j_def = store.enqueue(title="Default T4", autosub_key="k1", video_url="https://x/1.mp4")
+            j_g4 = store.enqueue(
+                title="Turbo G4",
+                autosub_key="k2",
+                video_url="https://x/2.mp4",
+                gpu="g4",
+            )
+            self.assertEqual(j_def["gpu"], "T4")
+            self.assertEqual(j_g4["gpu"], "G4")
+            with self.assertRaises(ValueError):
+                store.enqueue(title="Bad GPU", autosub_key="k3", video_url="https://x/3.mp4", gpu="RTX999")
+
 
 if __name__ == "__main__":
     unittest.main()

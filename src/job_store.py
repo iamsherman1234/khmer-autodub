@@ -69,6 +69,10 @@ class JobStore:
                 conn.execute(
                     "ALTER TABLE dub_jobs ADD COLUMN audio_lang TEXT NOT NULL DEFAULT 'eng'"
                 )
+            if "gpu" not in cols:
+                conn.execute(
+                    "ALTER TABLE dub_jobs ADD COLUMN gpu TEXT NOT NULL DEFAULT 'T4'"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
@@ -104,6 +108,7 @@ class JobStore:
         voice_profile: str = "auto",
         subtitle_source: str = "autosub",
         audio_lang: str = "eng",
+        gpu: str = "T4",
     ) -> dict[str, Any]:
         if mode not in {"llm-cast", "cast-diarize", "auto-clone", "clone-actors"}:
             raise ValueError(f"Unsupported dubbing mode: {mode}")
@@ -116,6 +121,9 @@ class JobStore:
         clean_lang = (audio_lang or "eng").strip().lower() or "eng"
         if not re.match(r"^[a-z]{2,4}$", clean_lang):
             raise ValueError(f"Unsupported audio_lang: {audio_lang}")
+        clean_gpu = (gpu or "T4").strip().upper() or "T4"
+        if clean_gpu not in {"T4", "L4", "A100", "G4", "H100"}:
+            raise ValueError(f"Unsupported gpu: {gpu}")
 
         now = int(time.time())
         job_id = uuid.uuid4().hex[:12]
@@ -125,9 +133,9 @@ class JobStore:
                 """
                 INSERT INTO dub_jobs (
                     id, title, media_id, autosub_key, video_url, mode, steps,
-                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, subtitle_source, audio_lang, state,
+                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, subtitle_source, audio_lang, gpu, state,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
                 """,
                 (
                     job_id,
@@ -145,6 +153,7 @@ class JobStore:
                     voice_profile,
                     subtitle_source,
                     clean_lang,
+                    clean_gpu,
                     now,
                     now,
                 ),
