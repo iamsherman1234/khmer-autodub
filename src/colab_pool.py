@@ -7,6 +7,7 @@ import configparser
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -149,6 +150,22 @@ def fetch_keyring_email(keyring_file: Path, proxy_url: str = "", timeout: float 
         return _query_userinfo_email(opener, new_token, timeout)
     except (OSError, urllib.error.URLError, ValueError, TimeoutError):
         return ""
+
+
+def find_duplicate_emails(profiles: list[ColabProfile]) -> dict[str, str]:
+    """Return {profile_name: first_owner_name} for profiles sharing a non-empty email."""
+    seen: dict[str, str] = {}
+    duplicates: dict[str, str] = {}
+    for prof in profiles:
+        low = prof.email.strip().lower()
+        if not low:
+            continue
+        owner = seen.get(low)
+        if owner is not None:
+            duplicates[prof.name] = owner
+        else:
+            seen[low] = prof.name
+    return duplicates
 
 
 @dataclass(frozen=True)
@@ -300,6 +317,19 @@ class ColabPool:
             email=email,
         )
 
+    def remove_account(self, name: str) -> bool:
+        """Delete a named Colab pool profile directory (never removes 'default')."""
+        clean = name.strip()
+        if clean == "default":
+            raise ValueError("Cannot remove the 'default' profile")
+        if not _SAFE_NAME_RE.match(clean):
+            raise ValueError("Account profile name must match [A-Za-z0-9_-]{1,32}")
+        target = self.pool_dir / clean
+        if not target.is_dir():
+            return False
+        shutil.rmtree(target)
+        return True
+
     def register_account(
         self,
         name: str,
@@ -333,7 +363,21 @@ class ColabPool:
                 proxy_url=prof.proxy_url,
                 force_refresh=True,
             )
-        return self.get_profile(prof.name)
+        updated = self.get_profile(prof.name)
+        if updated.email:
+            low = updated.email.strip().lower()
+            dups = [
+                p.name
+                for p in self.list_profiles()
+                if p.name != updated.name and p.email.strip().lower() == low
+            ]
+            if dups:
+                print(
+                    f"[pool] WARNING: Account '{updated.name}' uses the same email "
+                    f"({updated.email}) as: {', '.join(dups)}",
+                    flush=True,
+                )
+        return updated
 
     def allocate_session(
         self,
@@ -347,7 +391,19 @@ class ColabPool:
     ) -> ColabProfile:
         """Try `colab new` across authenticated accounts until one allocates a GPU."""
         all_profiles = self.list_profiles()
-        candidates = [p for p in all_profiles if p.is_authenticated()]
+        auth_profiles = [p for p in all_profiles if p.is_authenticated()]
+        dup_map = find_duplicate_emails(auth_profiles)
+        candidates: list[ColabProfile] = []
+        for prof in auth_profiles:
+            dup_of = dup_map.get(prof.name)
+            if dup_of is not None:
+                print(
+                    f"[pool] Skipping duplicate account '{prof.name}' "
+                    f"(same email {prof.email} as '{dup_of}')",
+                    flush=True,
+                )
+                continue
+            candidates.append(prof)
         if not candidates:
             candidates = [ColabProfile(name="default")]
         if len(candidates) > 1 and start_offset:

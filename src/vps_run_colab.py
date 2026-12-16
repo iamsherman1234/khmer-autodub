@@ -26,7 +26,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from autosub_client import AutosubClient
-from colab_pool import ColabPool, ColabProfile, safe_stop_colab_session
+from colab_pool import ColabPool, ColabProfile, find_duplicate_emails, safe_stop_colab_session
 from env_utils import read_env_value
 from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
 from media_utils import (
@@ -851,6 +851,7 @@ def main() -> None:
     parser.add_argument("--list-autosub", nargs="?", const="", default=None, help="List cached Khmer tracks from khmer-autosub-addon")
     parser.add_argument("--list-colab-pool", action="store_true", help="List configured Colab pool accounts and auth status")
     parser.add_argument("--add-colab-account", default=None, help="Authorize an additional Google account profile (e.g. acc2)")
+    parser.add_argument("--remove-colab-account", nargs="+", default=None, help="Remove one or more named Colab pool account profiles (e.g. acc2 acc3)")
     parser.add_argument("--colab-proxy", default=None, help="Optional HTTPS proxy URL for Colab CLI traffic")
     parser.add_argument("--video", help="Local video file path or remote video URL")
     parser.add_argument("--srt", help="Local Khmer SRT/VTT path")
@@ -888,11 +889,15 @@ def main() -> None:
     pool = ColabPool()
 
     if args.list_colab_pool:
-        for prof in pool.list_profiles():
+        profiles = pool.list_profiles()
+        dup_map = find_duplicate_emails(profiles)
+        for prof in profiles:
+            dup_of = dup_map.get(prof.name, "")
+            dup_suffix = f" | DUPLICATE_OF={dup_of}" if dup_of else ""
             print(
                 f"{prof.name:16s} | auth={prof.is_authenticated()} | "
                 f"email={prof.email or '-'} | "
-                f"proxy={prof.proxy_url or colab_proxy or '-'}"
+                f"proxy={prof.proxy_url or colab_proxy or '-'}{dup_suffix}"
             )
         return
 
@@ -902,6 +907,13 @@ def main() -> None:
             f"Profile '{prof.name}' authenticated={prof.is_authenticated()} "
             f"email={prof.email or '-'} ({prof.keyring_path()})"
         )
+        return
+
+    if args.remove_colab_account:
+        for acct in args.remove_colab_account:
+            removed = pool.remove_account(acct)
+            status = "removed" if removed else "not found"
+            print(f"Profile '{acct}' {status}")
         return
 
     if args.list_autosub is not None:

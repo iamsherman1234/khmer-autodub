@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from colab_pool import ColabPool, ColabProfile, fetch_keyring_email
+from colab_pool import ColabPool, ColabProfile, fetch_keyring_email, find_duplicate_emails
 
 
 class TestColabPool(unittest.TestCase):
@@ -216,6 +216,78 @@ class TestColabPool(unittest.TestCase):
             dummy_kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
             with patch("colab_pool.urllib.request.build_opener", side_effect=fail_opener):
                 self.assertEqual(fetch_keyring_email(dummy_kr), "")
+
+    def test_remove_account_and_skip_duplicate_emails_in_allocate_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            pool_dir = Path(tmp) / "pool"
+            pool_dir.mkdir(parents=True)
+            (pool_dir / "default_email.txt").write_text("dup@example.com\n", encoding="utf-8")
+            for name, email in (("acc2", "dup@example.com"), ("acc3", "dup@example.com"), ("acc4", "unique@example.com")):
+                prof_dir = pool_dir / name
+                kr = prof_dir / "data" / "python_keyring" / "keyring_pass.cfg"
+                kr.parent.mkdir(parents=True)
+                kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+                (prof_dir / "email.txt").write_text(f"{email}\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            with self.assertRaises(ValueError):
+                pool.remove_account("default")
+            self.assertFalse(pool.remove_account("missing"))
+            self.assertTrue(pool.remove_account("acc2"))
+            self.assertFalse((pool_dir / "acc2").exists())
+
+            seen_envs: list[str] = []
+
+            def fake_run(cmd, env=None, **_kwargs):
+                if cmd[1] == "new":
+                    xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                    seen_envs.append(xdg)
+                    if xdg == "default":
+                        return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+            stdout_buf = io.StringIO()
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_run),
+                patch("sys.stdout", stdout_buf),
+            ):
+                chosen = pool.allocate_session("colab", "autodub_test", gpu="T4", wait_cycles=1)
+
+            self.assertEqual(chosen.name, "acc4")
+            self.assertEqual(seen_envs, ["default", str(pool_dir / "acc4" / "data")])
+            self.assertIn("Skipping duplicate account 'acc3'", stdout_buf.getvalue())
+
+            # Re-registering acc3 with an email already held by default warns loudly.
+            (pool_dir / "acc3" / "email.txt").unlink()
+            warn_buf = io.StringIO()
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch("colab_pool.fetch_keyring_email", return_value="dup@example.com"),
+                patch(
+                    "colab_pool.subprocess.run",
+                    return_value=subprocess.CompletedProcess(["colab", "usage"], 0, stdout=""),
+                ),
+                patch("sys.stdout", warn_buf),
+            ):
+                reg = pool.register_account("acc3", "colab")
+
+            self.assertEqual(reg.email, "dup@example.com")
+            self.assertIn("[pool] WARNING: Account 'acc3' uses the same email", warn_buf.getvalue())
+            self.assertEqual(
+                find_duplicate_emails(
+                    [
+                        ColabProfile(name="default", email="dup@example.com"),
+                        ColabProfile(name="acc3", email="DUP@example.com"),
+                        ColabProfile(name="acc4", email=""),
+                    ]
+                ),
+                {"acc3": "default"},
+            )
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from autosub_client import AutosubClient
-from colab_pool import ColabPool
+from colab_pool import ColabPool, find_duplicate_emails
 from dashboard_ui import DASHBOARD_HTML
 from dub_queue_worker import DubQueueWorker
 from env_utils import read_env_value
@@ -407,14 +407,17 @@ def make_handler(
             if path == "/api/colab-pool":
                 if not self._require_admin():
                     return
+                raw_profiles = ColabPool().list_profiles()
+                dup_map = find_duplicate_emails(raw_profiles)
                 profiles = [
                     {
                         "name": p.name,
                         "authenticated": p.is_authenticated(),
                         "email": p.email,
                         "has_proxy": bool(p.proxy_url),
+                        "duplicate_of": dup_map.get(p.name, ""),
                     }
-                    for p in ColabPool().list_profiles()
+                    for p in raw_profiles
                 ]
                 return self._send_json(200, profiles)
 
