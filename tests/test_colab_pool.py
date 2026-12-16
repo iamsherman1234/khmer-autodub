@@ -420,6 +420,55 @@ class TestColabPool(unittest.TestCase):
             self.assertEqual(prof.email, "chumlayan95@gmail.com")
             self.assertEqual(prof.tier, "paid")
 
+    def test_split_proxy_routing_and_proxy_fallback_to_direct(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            pool_dir = Path(tmp) / "pool"
+            pool_dir.mkdir(parents=True)
+            (pool_dir / "default_email.txt").write_text("free@example.com\n", encoding="utf-8")
+
+            pro_dir = pool_dir / "pro1"
+            kr = pro_dir / "data" / "python_keyring" / "keyring_pass.cfg"
+            kr.parent.mkdir(parents=True)
+            kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+            (pro_dir / "email.txt").write_text("chumlayan95@gmail.com\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            with patch("colab_pool.Path.home", return_value=fake_home):
+                p_set = pool.set_account_proxy("pro1", "http://127.0.0.1:7005")
+                self.assertEqual(p_set.proxy_url, "http://127.0.0.1:7005")
+                env_with_proxy = p_set.build_env(base_env={"PATH": "/usr/bin"}, include_proxy=True)
+                env_direct = p_set.build_env(
+                    base_env={"PATH": "/usr/bin", "HTTPS_PROXY": "http://stale:1"},
+                    include_proxy=False,
+                )
+                self.assertEqual(env_with_proxy["HTTPS_PROXY"], "http://127.0.0.1:7005")
+                self.assertNotIn("HTTPS_PROXY", env_direct)
+                self.assertNotIn("HTTP_PROXY", env_direct)
+
+                attempts: list[tuple[str, str]] = []
+
+                def fake_proxy_fail_then_direct(cmd, env=None, **_kwargs):
+                    px = (env or {}).get("HTTPS_PROXY", "")
+                    gpu_flag = cmd[cmd.index("--gpu") + 1]
+                    attempts.append((px, gpu_flag))
+                    if px:
+                        return subprocess.CompletedProcess(cmd, 1, stdout="ProxyError: 502 Bad Gateway")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+
+                with (
+                    patch.object(ColabProfile, "is_authenticated", return_value=True),
+                    patch("colab_pool.subprocess.run", side_effect=fake_proxy_fail_then_direct),
+                ):
+                    picked = pool.allocate_session("colab", "s_split", gpu="A100", wait_cycles=1)
+                self.assertEqual(picked.name, "pro1")
+                self.assertEqual(attempts, [("http://127.0.0.1:7005", "A100"), ("", "A100")])
+
+                p_cleared = pool.set_account_proxy("pro1", "")
+                self.assertEqual(p_cleared.proxy_url, "")
+                self.assertFalse((pro_dir / "proxy.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

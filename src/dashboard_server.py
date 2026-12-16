@@ -26,7 +26,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from autosub_client import AutosubClient
-from colab_pool import ColabPool, find_duplicate_emails
+from colab_pool import ColabPool, ColabProfile, find_duplicate_emails
 from dashboard_ui import DASHBOARD_HTML
 from dub_queue_worker import DubQueueWorker
 from env_utils import read_env_value
@@ -80,20 +80,21 @@ def make_handler(
     oauth_lock = threading.Lock()
     pending_oauth: dict[str, tuple[subprocess.Popen[str], str, float]] = {}
 
+    def _serialize_profile(p: ColabProfile, dup_map: dict[str, str] | None = None) -> dict[str, Any]:
+        return {
+            "name": p.name,
+            "authenticated": p.is_authenticated(),
+            "email": p.email,
+            "tier": p.tier,
+            "has_proxy": bool(p.proxy_url),
+            "proxy_url": p.proxy_url,
+            "duplicate_of": (dup_map or {}).get(p.name, ""),
+        }
+
     def _serialize_pool() -> list[dict[str, Any]]:
         raw_profiles = pool.list_profiles()
         dup_map = find_duplicate_emails(raw_profiles)
-        return [
-            {
-                "name": p.name,
-                "authenticated": p.is_authenticated(),
-                "email": p.email,
-                "tier": p.tier,
-                "has_proxy": bool(p.proxy_url),
-                "duplicate_of": dup_map.get(p.name, ""),
-            }
-            for p in raw_profiles
-        ]
+        return [_serialize_profile(p, dup_map) for p in raw_profiles]
 
     def _cleanup_pending_oauth(kill_name: str | None = None) -> None:
         now = time.time()
@@ -561,18 +562,19 @@ def make_handler(
                     updated = pool.set_account_tier(name, tier)
                     rows = _serialize_pool()
                     match = next((r for r in rows if r["name"] == updated.name), None)
-                    return self._send_json(
-                        200,
-                        match
-                        or {
-                            "name": updated.name,
-                            "authenticated": updated.is_authenticated(),
-                            "email": updated.email,
-                            "tier": updated.tier,
-                            "has_proxy": bool(updated.proxy_url),
-                            "duplicate_of": "",
-                        },
-                    )
+                    return self._send_json(200, match or _serialize_profile(updated))
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/colab-pool/proxy":
+                try:
+                    body = self._read_json()
+                    name = str(body.get("name", "")).strip()
+                    proxy_url = str(body.get("proxy_url", "")).strip()
+                    updated = pool.set_account_proxy(name, proxy_url)
+                    rows = _serialize_pool()
+                    match = next((r for r in rows if r["name"] == updated.name), None)
+                    return self._send_json(200, match or _serialize_profile(updated))
                 except (KeyError, TypeError, ValueError) as exc:
                     return self._send_json(400, {"error": str(exc)})
 
@@ -629,18 +631,7 @@ def make_handler(
                     updated = pool.finish_remote_oauth(name=name, proc=proc, code=code, tier=saved_tier)
                     rows = _serialize_pool()
                     match = next((r for r in rows if r["name"] == updated.name), None)
-                    return self._send_json(
-                        200,
-                        match
-                        or {
-                            "name": updated.name,
-                            "authenticated": updated.is_authenticated(),
-                            "email": updated.email,
-                            "tier": updated.tier,
-                            "has_proxy": bool(updated.proxy_url),
-                            "duplicate_of": "",
-                        },
-                    )
+                    return self._send_json(200, match or _serialize_profile(updated))
                 except (KeyError, TypeError, ValueError) as exc:
                     return self._send_json(400, {"error": str(exc)})
                 except Exception as exc:

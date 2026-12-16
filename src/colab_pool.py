@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_POOL_DIR = Path.home() / ".config" / "colab-pool"
+DEFAULT_CAMBODIA_PROXY = "http://127.0.0.1:7005"
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 _GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -209,6 +210,8 @@ class ColabProfile:
         self,
         base_env: dict[str, str] | None = None,
         fallback_proxy: str = "",
+        *,
+        include_proxy: bool = True,
     ) -> dict[str, str]:
         env = dict(os.environ if base_env is None else base_env)
         if self.config_home is not None:
@@ -217,12 +220,15 @@ class ColabProfile:
         if self.data_home is not None:
             self.data_home.mkdir(parents=True, exist_ok=True)
             env["XDG_DATA_HOME"] = str(self.data_home)
-        proxy = (self.proxy_url or fallback_proxy).strip()
+        proxy = (self.proxy_url or fallback_proxy).strip() if include_proxy else ""
         if proxy:
             env["HTTPS_PROXY"] = proxy
             env["HTTP_PROXY"] = proxy
             env["https_proxy"] = proxy
             env["http_proxy"] = proxy
+        else:
+            for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+                env.pop(k, None)
         return env
 
 
@@ -262,6 +268,24 @@ class ColabPool:
         if name == "default":
             return self.pool_dir / "default_tier.txt"
         return self.pool_dir / name / "tier.txt"
+
+    def _proxy_file_for(self, name: str) -> Path:
+        if name == "default":
+            return self.pool_dir / "default_proxy.txt"
+        return self.pool_dir / name / "proxy.txt"
+
+    def set_account_proxy(self, name: str, proxy_url: str) -> ColabProfile:
+        clean = self._validate_profile_name(name)
+        if clean != "default" and not (self.pool_dir / clean).is_dir():
+            raise ValueError(f"Unknown Colab profile: {clean}")
+        clean_proxy = (proxy_url or "").strip()
+        pf = self._proxy_file_for(clean)
+        if clean_proxy:
+            pf.parent.mkdir(parents=True, exist_ok=True)
+            pf.write_text(clean_proxy + "\n", encoding="utf-8")
+        elif pf.is_file():
+            pf.unlink()
+        return self.get_profile(clean)
 
     def _load_tier(self, name: str, email: str = "") -> str:
         tf = self._tier_file_for(name)
@@ -323,15 +347,7 @@ class ColabPool:
         return cached
 
     def list_profiles(self) -> list[ColabProfile]:
-        default_prof = ColabProfile(name="default")
-        def_email = self._load_or_backfill_email("default", default_prof.keyring_path())
-        profiles: list[ColabProfile] = [
-            ColabProfile(
-                name="default",
-                email=def_email,
-                tier=self._load_tier("default", def_email),
-            )
-        ]
+        profiles: list[ColabProfile] = [self.get_profile("default")]
         if self.pool_dir.is_dir():
             for d in sorted(self.pool_dir.iterdir()):
                 if not d.is_dir() or d.name == "default":
@@ -341,17 +357,22 @@ class ColabPool:
 
     def get_profile(self, name: str, *, resolve_email: bool = True) -> ColabProfile:
         clean = self._validate_profile_name(name)
+        proxy_file = self._proxy_file_for(clean)
+        proxy_url = proxy_file.read_text(encoding="utf-8").strip() if proxy_file.is_file() else ""
         if clean == "default":
-            default_prof = ColabProfile(name="default")
+            default_prof = ColabProfile(name="default", proxy_url=proxy_url)
             email = (
-                self._load_or_backfill_email("default", default_prof.keyring_path())
+                self._load_or_backfill_email("default", default_prof.keyring_path(), proxy_url=proxy_url)
                 if resolve_email
                 else ""
             )
-            return ColabProfile(name="default", email=email, tier=self._load_tier("default", email))
+            return ColabProfile(
+                name="default",
+                proxy_url=proxy_url,
+                email=email,
+                tier=self._load_tier("default", email),
+            )
         base = self.pool_dir / clean
-        proxy_file = base / "proxy.txt"
-        proxy_url = proxy_file.read_text(encoding="utf-8").strip() if proxy_file.is_file() else ""
         prof = ColabProfile(
             name=clean,
             config_home=base / "config",
@@ -634,31 +655,49 @@ class ColabPool:
         last_err = ""
         cycles = max(1, wait_cycles)
 
+        def _try_new(target_gpu: str, cmd_env: dict[str, str]) -> tuple[int, str]:
+            cmd_env.setdefault("COLAB_CLI_ASSIGN_RETRIES", "0")
+            cmd_env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", "60")
+            cmd = [colab_bin, "new", "-s", session, "--gpu", target_gpu]
+            try:
+                res = subprocess.run(
+                    cmd,
+                    env=cmd_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=90,
+                )
+                return res.returncode, (res.stdout or "").strip()
+            except subprocess.TimeoutExpired as exc:
+                partial = exc.stdout or ""
+                if isinstance(partial, bytes):
+                    partial = partial.decode("utf-8", errors="ignore")
+                return 124, (partial + "\ncolab new timed out after 90s").strip()
+
         for cycle in range(cycles):
             for target_gpu in gpu_chain:
                 for prof in candidates:
-                    env = prof.build_env(fallback_proxy=fallback_proxy)
-                    env.setdefault("COLAB_CLI_ASSIGN_RETRIES", "0")
-                    env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", "60")
-                    cmd = [colab_bin, "new", "-s", session, "--gpu", target_gpu]
-                    try:
-                        res = subprocess.run(
-                            cmd,
-                            env=env,
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            timeout=90,
+                    has_proxy = bool((prof.proxy_url or fallback_proxy).strip())
+                    env = prof.build_env(fallback_proxy=fallback_proxy, include_proxy=True)
+                    rc, out = _try_new(target_gpu, env)
+                    if (
+                        rc != 0
+                        and has_proxy
+                        and any(
+                            tok in out.lower()
+                            for tok in (
+                                "proxyerror",
+                                "502 bad gateway",
+                                "tunnel connection failed",
+                                "cannot connect to proxy",
+                                "connection reset",
+                            )
                         )
-                        rc = res.returncode
-                        out = (res.stdout or "").strip()
-                    except subprocess.TimeoutExpired as exc:
-                        rc = 124
-                        partial = exc.stdout or ""
-                        if isinstance(partial, bytes):
-                            partial = partial.decode("utf-8", errors="ignore")
-                        out = (partial + "\ncolab new timed out after 90s").strip()
+                    ):
+                        print(f"[pool] Proxy error on '{prof.name}'; retrying '{target_gpu}' direct...", flush=True)
+                        rc, out = _try_new(target_gpu, prof.build_env(fallback_proxy="", include_proxy=False))
                     if out:
                         print(out, flush=True)
                     if rc == 0:
@@ -680,7 +719,7 @@ class ColabPool:
                     )
                     low_out = out.lower()
                     if not any(tok in low_out for tok in ("invalid_grant", "expired or revoked", "aborted", "authorization")):
-                        safe_stop_colab_session(colab_bin, session, env)
+                        safe_stop_colab_session(colab_bin, session, prof.build_env(include_proxy=False))
 
             if cycle < cycles - 1 and cooldown_s > 0:
                 print(

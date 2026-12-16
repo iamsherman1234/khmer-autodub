@@ -610,6 +610,30 @@ class TestDashboardServer(unittest.TestCase):
                         self.assertEqual(tr.status, 200)
                         self.assertEqual(json.loads(tr.read().decode())["tier"], "paid")
 
+                    proxy_on_req = urllib.request.Request(
+                        f"{base}/api/colab-pool/proxy",
+                        data=json.dumps({"name": "default", "proxy_url": "http://127.0.0.1:7005"}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(proxy_on_req) as pon:
+                        self.assertEqual(pon.status, 200)
+                        pdata = json.loads(pon.read().decode())
+                        self.assertTrue(pdata["has_proxy"])
+                        self.assertEqual(pdata["proxy_url"], "http://127.0.0.1:7005")
+
+                    proxy_off_req = urllib.request.Request(
+                        f"{base}/api/colab-pool/proxy",
+                        data=json.dumps({"name": "default", "proxy_url": ""}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(proxy_off_req) as poff:
+                        self.assertEqual(poff.status, 200)
+                        pdata2 = json.loads(poff.read().decode())
+                        self.assertFalse(pdata2["has_proxy"])
+                        self.assertEqual(pdata2["proxy_url"], "")
+
                     gpu_req = urllib.request.Request(
                         f"{base}/api/jobs",
                         data=json.dumps({

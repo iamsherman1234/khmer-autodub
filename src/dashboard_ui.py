@@ -251,7 +251,7 @@ DASHBOARD_HTML = """<!doctype html>
         </div>
       </div>
       <div class="toolbar" style="margin-top:10px;">
-        <input id="oauthProxy" style="flex:1; min-width:180px;" placeholder="Optional HTTP proxy URL (leave blank normally)" />
+        <input id="oauthProxy" style="flex:1; min-width:180px;" placeholder="Optional proxy URL (e.g. http://127.0.0.1:7005 for Cambodia Proxy Pool)" />
         <button type="button" onclick="startColabOAuth()">1. Get Google Login Link</button>
       </div>
       <div id="oauthStep2" style="display:none; margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
@@ -1098,15 +1098,19 @@ async function loadColabPool() {
         ? '<span class="pill ok">Auth OK</span>'
         : '<span class="pill warn">Needs Login</span>';
       const dupTxt = p.duplicate_of ? `<span class="pill warn">Duplicate of ${esc(p.duplicate_of)}</span>` : '';
+      const proxyLabel = (p.proxy_url || '').includes('7005') ? 'KH Proxy' : 'Proxy';
+      const proxyPill = p.has_proxy ? `<span class="pill ok">${proxyLabel}</span>` : '';
+      const nextProxy = p.has_proxy ? '' : 'http://127.0.0.1:7005';
       return `
         <div class="item" style="flex-wrap:wrap; gap:8px;">
           <div style="flex:1; min-width:210px;">
             <strong>${esc(p.name)}</strong>
             <span class="meta" style="margin-left:6px;">${esc(p.email || '(unknown email)')}</span>
-            <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">${tierPill} ${authPill} ${dupTxt}</div>
+            <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">${tierPill} ${authPill} ${proxyPill} ${dupTxt}</div>
           </div>
-          <div style="display:flex; gap:6px; align-items:center;">
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <button type="button" class="sec" onclick='toggleAccountTier(${JSON.stringify(p.name)}, ${JSON.stringify(nextTier)})'>Set ${isPaid ? 'Free' : 'Paid'}</button>
+            <button type="button" class="sec" onclick='setAccountProxy(${JSON.stringify(p.name)}, ${JSON.stringify(nextProxy)})'>${p.has_proxy ? 'Direct IP' : 'Use KH Proxy'}</button>
             ${p.name !== 'default' ? `<button type="button" class="danger" onclick='removeColabAccount(${JSON.stringify(p.name)})'>Remove</button>` : ''}
           </div>
         </div>
@@ -1128,6 +1132,20 @@ async function toggleAccountTier(name, tier) {
   msg.textContent = res.ok
     ? `Updated '${name}' to ${String(data.tier || tier).toUpperCase()} tier.`
     : ('Tier update error: ' + (data.error || res.status));
+  loadColabPool();
+}
+
+async function setAccountProxy(name, proxy_url) {
+  const msg = document.getElementById('oauthMsg');
+  const res = await fetch('/api/colab-pool/proxy', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name, proxy_url})
+  });
+  const data = await res.json();
+  msg.textContent = res.ok
+    ? (data.has_proxy ? `Enabled allocation proxy (${data.proxy_url}) for '${name}'.` : `Switched '${name}' back to Direct IP.`)
+    : ('Proxy update error: ' + (data.error || res.status));
   loadColabPool();
 }
 

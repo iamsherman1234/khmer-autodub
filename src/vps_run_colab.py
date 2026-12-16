@@ -818,7 +818,7 @@ def _run_colab_asr(
         gpu=args.gpu,
         fallback_proxy=colab_proxy,
     )
-    colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
+    colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
     try:
         setup_py = "import os\nos.makedirs('/content/autodub/src', exist_ok=True)\n"
         run_colab(args.colab_bin, ["exec", "-s", asr_session], stdin_text=setup_py, env=colab_env)
@@ -1418,7 +1418,7 @@ def main() -> None:
                         fallback_proxy=colab_proxy,
                         start_offset=s_idx + attempt,
                     )
-                    colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
+                    colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
                     try:
                         if args.mount_drive:
                             run_colab(args.colab_bin, ["drivemount", "-s", shard_session], env=colab_env)
@@ -1588,7 +1588,7 @@ def main() -> None:
                 gpu=args.gpu,
                 fallback_proxy=colab_proxy,
             )
-            colab_env = active_profile.build_env(fallback_proxy=colab_proxy)
+            colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
             try:
                 if args.mount_drive:
                     run_colab(args.colab_bin, ["drivemount", "-s", args.session], env=colab_env)
