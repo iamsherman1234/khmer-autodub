@@ -1371,6 +1371,7 @@ def main() -> None:
                                     "speakers": (plan_obj_full.get("speakers") or [])[cue_lo:cue_hi],
                                     "speaker_to_archetype": plan_obj_full.get("speaker_to_archetype") or {},
                                     "locked_speakers": plan_obj_full.get("locked_speakers") or [],
+                                    "speaker_ages": plan_obj_full.get("speaker_ages") or {},
                                     "deliveries": (plan_obj_full.get("deliveries") or [])[cue_lo:cue_hi],
                                 },
                                 ensure_ascii=False,

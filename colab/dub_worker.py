@@ -361,7 +361,15 @@ def _collect_speaker_slices(
         )
 
     if vocals_wav is not None and Path(vocals_wav).is_file():
-        needed_from_shard = {s for s in cue_speakers if s not in slices_by_spk} if actor_clips_meta else None
+        needed_from_shard = (
+            {
+                s
+                for s in cue_speakers
+                if sum(sl["dur_s"] for sl in slices_by_spk.get(s, []) if sl["snr_db"] >= 2.5) < 2.5
+            }
+            if actor_clips_meta
+            else None
+        )
         if needed_from_shard is None or needed_from_shard:
             cue_spans: list[tuple[str, int, int]] = []
             for i, cue in enumerate(cues):
