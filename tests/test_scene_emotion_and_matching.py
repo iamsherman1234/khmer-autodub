@@ -356,6 +356,52 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
             self.assertTrue(spk_map["Harry"].startswith("cand:male_"), spk_map)
             self.assertTrue(spk_map["Uncle_Frank"].startswith("cand:male_"), spk_map)
 
+    def test_global_speaker_counts_keeps_priority_order_and_respects_gender(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            # Both Ransom and Elliott sound identical (~135Hz) and shout slightly, plus we test priority order via global_speaker_counts
+            tone = _synth_tone(135.0, sr=sr, dur_sec=1.0, amp=0.18)
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + tone + sil + tone + sil + tone + sil, sr)
+
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            for fn, f0 in (("male_adult__best.wav", 135.0), ("male_adult__alt.wav", 175.0)):
+                diarizer._write_wav_mono(cdir / fn, _synth_tone(f0, sr=sr, dur_sec=0.8), sr)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_adult", "local_file": "male_adult__best.wav", "f0_hz": 135.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "male_adult", "local_file": "male_adult__alt.wav", "f0_hz": 175.0, "zcr_hz": 410.0, "age_group": "adult", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # In this shard slice, Elliott has 2 cues and Ransom has 1 cue,
+            # but movie-wide Ransom leads (40 vs 5). global_speaker_counts must give Ransom the best match.
+            cues = [
+                SubtitleCue(1, 100, 1100, "តោះ"),
+                SubtitleCue(2, 1200, 2200, "បាទ"),
+                SubtitleCue(3, 2300, 3300, "ទៅ"),
+            ]
+            _, spk_map = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=["Lieutenant_Elliott", "Lieutenant_Elliott", "Ransom_Drysdale"],
+                spk_to_arch={"Lieutenant_Elliott": "male_adult", "Ransom_Drysdale": "male_adult"},
+                vocals_wav=voc_p,
+                speaker_genders={"Ransom_Drysdale": "male", "Lieutenant_Elliott": "male"},
+                global_speaker_counts={"Ransom_Drysdale": 40, "Lieutenant_Elliott": 5},
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work",
+            )
+            self.assertEqual(spk_map["Ransom_Drysdale"], "cand:male_adult__best.wav")
+            self.assertEqual(spk_map["Lieutenant_Elliott"], "cand:male_adult__alt.wav")
+
 
 if __name__ == "__main__":
     unittest.main()

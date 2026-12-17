@@ -558,6 +558,7 @@ def resolve_voices_from_original_audio(
     actor_clips_no_vocals: Path | None = None,
     actor_clips_meta: list[dict] | None = None,
     voice_bank_dir: Path | None = None,
+    global_speaker_counts: dict[str, int] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Match unlocked characters to Khmer Voice Bank by original F0/ZCR/age or clone clean actor composites."""
     try:
@@ -701,7 +702,8 @@ def resolve_voices_from_original_audio(
     cue_counts: dict[str, int] = {}
     for s in new_speakers:
         cue_counts[s] = cue_counts.get(s, 0) + 1
-    match_queue.sort(key=lambda s: (-cue_counts.get(s, 0), s))
+    sort_counts = global_speaker_counts or cue_counts
+    match_queue.sort(key=lambda s: (-int(sort_counts.get(s, 0)), s))
 
     cand_embs = load_candidate_embeddings(bdir)
     actor_embs = extract_speaker_wavlm_embeddings(slices_by_spk, match_queue) if cand_embs else {}
@@ -2234,6 +2236,7 @@ def main() -> None:
                 actor_clips_vocals=ac_voc,
                 actor_clips_no_vocals=ac_no_voc,
                 actor_clips_meta=ac_meta,
+                global_speaker_counts=cast_plan.get("global_speaker_counts"),
             )
         if vocals_wav is not None:
             cue_deliveries = refine_deliveries_from_original_audio(
@@ -2245,6 +2248,16 @@ def main() -> None:
             )
         windows = compute_cue_windows(cues, speakers=cue_speakers)
         log(f"[cast] Loaded LLM cast plan ({len(spk_to_arch)} speakers): {spk_to_arch}")
+        resolved_cands = {
+            str(spk): str(val)
+            for spk, val in spk_to_arch.items()
+            if str(val).startswith("cand:")
+        }
+        if resolved_cands:
+            (Path(args.output).resolve().parent / "resolved_cast_map.json").write_text(
+                json.dumps(resolved_cands, ensure_ascii=False),
+                encoding="utf-8",
+            )
     elif args.cast_diarize and vocals_wav is not None:
         cues_json = work_dir / "cues_for_diarize.json"
         diarize_out = work_dir / "diarize_result.json"

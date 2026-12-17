@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -1286,7 +1287,7 @@ def _try_colab_gpu_mux(
         )
         run_colab_stream(
             colab_bin,
-            ["exec", "-s", mux_session, "--timeout", "2400"],
+            ["exec", "-s", mux_session, "--timeout", "3600"],
             stdin_text=runner_code,
             env=colab_env,
         )
@@ -1677,6 +1678,13 @@ def main() -> None:
                             flush=True,
                         )
 
+                    cross_shard_cand_locks: dict[str, str] = {}
+                    global_speaker_counts: dict[str, int] = (
+                        dict(Counter(plan_obj_full.get("speakers") or []))
+                        if plan_obj_full is not None
+                        else {}
+                    )
+
                     for s_idx, sh in enumerate(shards):
                         shard_num = s_idx + 1
                         shard_cache = (
@@ -1721,15 +1729,27 @@ def main() -> None:
                             _write_srt_from_cues(shifted_cues, shard_srt_p)
                             shard_plan_p = None
                             if plan_obj_full is not None:
+                                merged_arch = {
+                                    **(plan_obj_full.get("speaker_to_archetype") or {}),
+                                    **cross_shard_cand_locks,
+                                }
+                                merged_locks = list(
+                                    dict.fromkeys(
+                                        list(plan_obj_full.get("locked_speakers") or [])
+                                        + list(cross_shard_cand_locks.keys())
+                                    )
+                                )
                                 shard_plan_p = tmp_dir / f"shard_cast_{shard_num:02d}.json"
                                 shard_plan_p.write_text(
                                     json.dumps(
                                         {
                                             "cues": shifted_cues,
                                             "speakers": (plan_obj_full.get("speakers") or [])[cue_lo:cue_hi],
-                                            "speaker_to_archetype": plan_obj_full.get("speaker_to_archetype") or {},
-                                            "locked_speakers": plan_obj_full.get("locked_speakers") or [],
+                                            "speaker_to_archetype": merged_arch,
+                                            "locked_speakers": merged_locks,
                                             "speaker_ages": plan_obj_full.get("speaker_ages") or {},
+                                            "speaker_genders": plan_obj_full.get("speaker_genders") or {},
+                                            "global_speaker_counts": global_speaker_counts,
                                             "deliveries": (plan_obj_full.get("deliveries") or [])[cue_lo:cue_hi],
                                         },
                                         ensure_ascii=False,
@@ -1884,6 +1904,24 @@ def main() -> None:
                                 )
                                 shard_out_p.parent.mkdir(parents=True, exist_ok=True)
                                 shutil.move(str(dl_tmp), str(shard_out_p))
+                                if len(shards) > 1 and plan_obj_full is not None and not args.clone_actors:
+                                    cast_tmp = tmp_dir / f"resolved_cast_{shard_num:02d}.json"
+                                    try:
+                                        download_file_chunked(
+                                            args.colab_bin,
+                                            shard_session,
+                                            f"{remote_dir}/resolved_cast_map.json",
+                                            cast_tmp,
+                                            tmp_dir,
+                                            env=colab_env,
+                                        )
+                                        raw_cast = json.loads(cast_tmp.read_text(encoding="utf-8"))
+                                        if isinstance(raw_cast, dict):
+                                            for k_spk, v_cand in raw_cast.items():
+                                                if isinstance(v_cand, str) and v_cand.startswith("cand:"):
+                                                    cross_shard_cand_locks.setdefault(str(k_spk), v_cand)
+                                    except Exception:
+                                        pass
                                 last_shard_exc = None
                                 break
                             except Exception as exc:
