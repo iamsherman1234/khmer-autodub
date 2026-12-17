@@ -495,6 +495,7 @@ def extract_audio_flac(
         if audio_out.suffix.lower() in {".m4a", ".aac", ".mp4"}
         else ["-c:a", "flac"]
     )
+    print(f"[audio] Extracting 48kHz stereo audio ({audio_map}) -> {audio_out.name}...", flush=True)
     run_cmd(
         [
             "ffmpeg",

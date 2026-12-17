@@ -22,16 +22,13 @@ from srt_utils import (
 DEFAULT_AUTOSUB_ENV = Path("/home/ubuntu/apps/video/khmer-autosub-addon/.env")
 DEFAULT_AUTODUB_ENV = Path(__file__).resolve().parents[1] / ".env"
 _PREFERRED_CHAT_MODELS = (
-    "gemini-3.6-flash",
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-flash-latest",
-    "gemini-3.5-flash",
-    "gemini-3.7-flash",
     "gemini-3.8-flash",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
+    "gemini-flash-latest",
     "gemini-pro-latest",
 )
 _EXCLUDED_MODEL_TOKENS = (
