@@ -1,0 +1,1392 @@
+const VIEWS = {
+  studio: {
+    title: 'Production Desk',
+    desc: 'Select media, map Khmer cast voices, match subtitles, and queue dubbing jobs'
+  },
+  queue: {
+    title: 'Dub Queue & Releases',
+    desc: 'Track live dubbing pipelines, phase logs, and published Pixeldrain streams'
+  },
+  voices: {
+    title: 'Voice Bank Studio',
+    desc: 'Audition the 14 Khmer actor archetypes and manage harvested voice candidates'
+  },
+  gpu: {
+    title: 'Colab GPU Pool',
+    desc: 'Manage Free T4 rotation, Paid on-demand runtimes, safeguards, and Google OAuth'
+  }
+};
+
+const PEER_STORAGE_KEY = 'khmer_studio_autosub_url';
+const manifestFullUrl = location.origin + '/manifest.json';
+
+let currentView = 'studio';
+let queueFilter = 'all';
+let vbActiveTab = 'roles';
+let vbCacheData = null;
+let lastJobsData = [];
+let selectedMovieId = '';
+let selectedStreamUrl = '';
+let pendingConfirmFn = null;
+
+let metaRolePicks = {};
+let vbAllCandidates = [];
+let castOverrides = {};
+let castPollSeq = 0;
+let castPreviewAudio = null;
+let castPreviewBtn = null;
+let candPreviewAudio = null;
+
+const openLogs = new Set();
+let lastJobsRaw = '';
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
+}
+
+function defaultPeerUrl() {
+  const host = location.hostname;
+  if (host === '127.0.0.1' || host === 'localhost') {
+    return location.protocol + '//' + host + ':7205';
+  }
+  return 'https://khmersub.sudolocal.qzz.io';
+}
+
+function getPeerUrl() {
+  const saved = (localStorage.getItem(PEER_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+  return saved || defaultPeerUrl();
+}
+
+function syncPeerLinks() {
+  const a = document.getElementById('sisterSubLink');
+  if (a) a.href = getPeerUrl();
+}
+
+function toast(msg, kind = 'info', actionLabel = '', actionFn = null) {
+  const host = document.getElementById('toastHost');
+  if (!host || !msg) return;
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind === 'ok' ? ' is-ok' : kind === 'warn' ? ' is-warn' : kind === 'err' ? ' is-err' : '');
+  const span = document.createElement('span');
+  span.textContent = String(msg);
+  el.appendChild(span);
+  if (actionLabel && typeof actionFn === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sm cyan';
+    btn.textContent = actionLabel;
+    btn.onclick = () => {
+      actionFn();
+      el.remove();
+    };
+    el.appendChild(btn);
+  }
+  host.appendChild(el);
+  while (host.children.length > 4) host.firstElementChild.remove();
+  setTimeout(() => { el.remove(); }, kind === 'err' ? 5500 : 3800);
+}
+
+function openModal(id) {
+  const m = document.getElementById(id);
+  if (m) m.classList.add('is-open');
+}
+
+function closeAllModals() {
+  document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('is-open'));
+}
+
+function askConfirm(title, message, onConfirm, okLabel = 'Remove') {
+  document.getElementById('confirmModalTitle').textContent = title;
+  document.getElementById('confirmModalMsg').textContent = message;
+  document.getElementById('confirmOkBtn').textContent = okLabel;
+  pendingConfirmFn = onConfirm;
+  openModal('confirmModal');
+}
+
+function setDrawer(open) {
+  document.getElementById('sidebar').classList.toggle('is-open', open);
+  document.getElementById('drawerBackdrop').classList.toggle('is-open', open);
+}
+
+function switchView(name, updateHash = true) {
+  const target = VIEWS[name] ? name : 'studio';
+  currentView = target;
+  document.querySelectorAll('.view').forEach(v => {
+    v.classList.toggle('is-active', v.dataset.view === target);
+  });
+  document.querySelectorAll('.nav-item').forEach(b => {
+    b.classList.toggle('is-active', b.dataset.nav === target);
+  });
+  document.getElementById('topbarTitle').textContent = VIEWS[target].title;
+  document.getElementById('topbarDesc').textContent = VIEWS[target].desc;
+  setDrawer(false);
+  if (updateHash && location.hash !== '#' + target) {
+    history.replaceState(null, '', '#' + target);
+  }
+}
+
+function saveCustomAddon() {
+  localStorage.setItem('khmer_autodub_custom_addon', document.getElementById('customAddonUrl').value.trim());
+}
+
+function onSourceChange() {
+  const src = document.getElementById('addonSource').value;
+  document.getElementById('customAddonWrap').style.display = src === 'custom' ? 'block' : 'none';
+}
+
+function toggleEpisodeInput() {
+  const t = document.getElementById('mediaType').value;
+  document.getElementById('epWrap').style.display = t === 'series' ? 'block' : 'none';
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Copied ' + label, 'ok');
+  } catch (_e) {
+    toast('Could not copy to clipboard', 'warn');
+  }
+}
+
+async function loadAddons() {
+  const res = await fetch('/api/addons');
+  const presets = await res.json();
+  const sel = document.getElementById('addonSource');
+  const allOpt = presets.length > 1
+    ? `<option value="all">All Addons (${presets.map(p => esc(p.name)).join(' + ')})</option>`
+    : '';
+  sel.innerHTML = allOpt +
+    presets.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') +
+    '<option value="custom">Custom Stremio URL (stremio:// or manifest.json)</option>';
+}
+
+async function loadCatalog(browseTrending = false) {
+  const box = document.getElementById('movieList');
+  box.innerHTML = '<div class="meta">Searching catalog...</div>';
+  const q = browseTrending ? '' : document.getElementById('movieQ').value.trim();
+  const type = document.getElementById('mediaType').value;
+  const source = document.getElementById('addonSource').value;
+  const custom = document.getElementById('customAddonUrl').value.trim();
+  const url = '/api/addon/catalog?type=' + encodeURIComponent(type) +
+    '&source=' + encodeURIComponent(source) +
+    '&q=' + encodeURIComponent(q) +
+    (custom ? '&custom_url=' + encodeURIComponent(custom) : '');
+  const res = await fetch(url);
+  const data = await res.json();
+  const metas = data.metas || [];
+  if (!metas.length) {
+    box.innerHTML = `<div class="meta">${esc(data.error || 'No movies found in catalog.')}</div>`;
+    return;
+  }
+  box.innerHTML = metas.map(m => {
+    const activeCls = selectedMovieId && selectedMovieId === m.id ? ' is-selected' : '';
+    return `
+      <div class="item${activeCls}" data-movie-id="${esc(m.id)}">
+        <div style="display:flex; gap:10px; align-items:center; min-width:0;">
+          ${m.poster ? `<img class="poster" src="${esc(m.poster)}" loading="lazy" alt="" />` : ''}
+          <div style="min-width:0;">
+            <div><strong>${esc(m.name)}</strong> ${m.year ? `<span class="meta">(${esc(m.year)})</span>` : ''}</div>
+            <div class="meta mono">${esc(m.id)} · ${esc(m.source || '')}</div>
+          </div>
+        </div>
+        <button type="button" class="sec sm" onclick='pickMovie(${JSON.stringify(m.name || "")}, ${JSON.stringify(m.id || "")}, ${JSON.stringify(m.type || "movie")})'>Select</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function _buildCastOptions(archs, selectedVal) {
+  const modeOpts = `
+    <optgroup label="Original Audio Modes">
+      <option value="auto_match" ${selectedVal === 'auto_match' ? 'selected' : ''}>Auto-Match Khmer Voice (Age + Pitch)</option>
+      <option value="clone_original" ${selectedVal === 'clone_original' ? 'selected' : ''}>Clone Original Actor Voice</option>
+    </optgroup>`;
+  const roleOpts = (archs || []).map(
+    a => `<option value="${esc(a)}" ${a === selectedVal ? 'selected' : ''}>${esc(a)}</option>`
+  ).join('');
+  const cands = vbAllCandidates || [];
+  if (!cands.length) return modeOpts + `<optgroup label="14 Actor Roles">${roleOpts}</optgroup>`;
+  const order = (archs && archs.length)
+    ? archs
+    : [...new Set(cands.map(c => c.guessed_archetype).filter(Boolean))];
+  const orderSet = new Set(order);
+  const candOpt = (c) => {
+    const val = 'cand:' + c.name;
+    const f0 = c.f0_hz != null ? ` (${c.f0_hz} Hz)` : '';
+    return `<option value="${esc(val)}" ${val === selectedVal ? 'selected' : ''}>${esc((c.label || c.name) + f0)}</option>`;
+  };
+  let candGroups = '';
+  for (const a of order) {
+    const grp = cands.filter(c => c.guessed_archetype === a);
+    if (grp.length) {
+      candGroups += `<optgroup label="Candidates · ${esc(a)} (${grp.length})">${grp.map(candOpt).join('')}</optgroup>`;
+    }
+  }
+  const other = cands.filter(c => !c.guessed_archetype || !orderSet.has(c.guessed_archetype));
+  if (other.length) {
+    candGroups += `<optgroup label="Candidates · Other (${other.length})">${other.map(candOpt).join('')}</optgroup>`;
+  }
+  return modeOpts + `<optgroup label="14 Actor Roles">${roleOpts}</optgroup>${candGroups}`;
+}
+
+function onModeChange() {
+  const modeVal = (document.getElementById('mode') || {}).value || 'llm-cast';
+  const defPick = (modeVal === 'clone-actors') ? 'clone_original' : 'auto_match';
+  document.querySelectorAll('#metaCastBox select[data-role], #castPreviewBox select[data-speaker]').forEach(sel => {
+    const key = sel.dataset.role || sel.dataset.speaker || '';
+    const hasExplicit = Boolean((sel.dataset.role && metaRolePicks[sel.dataset.role]) || (key && castOverrides[key]));
+    if (!hasExplicit && (sel.value === 'auto_match' || sel.value === 'clone_original')) {
+      sel.value = defPick;
+    }
+  });
+}
+
+function _normRole(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function onMetaRoleSelect(sel) {
+  const roleKey = sel.dataset.role || '';
+  const arch = sel.value;
+  if (roleKey) {
+    metaRolePicks[roleKey] = arch;
+    castOverrides[roleKey] = arch;
+    for (const spk of Object.keys(castOverrides)) {
+      const ns = _normRole(spk);
+      const nr = _normRole(roleKey);
+      if (ns === nr || (ns.length >= 3 && nr.split(' ').includes(ns)) || (nr.length >= 3 && ns.split(' ').includes(nr))) {
+        castOverrides[spk] = arch;
+      }
+    }
+    const mType = document.getElementById('mediaType').value;
+    const mid = (document.getElementById('media_id').value || '').trim();
+    if (mType === 'series' && mid) {
+      saveSeriesCast({ [roleKey]: arch }, true);
+    }
+  }
+  if (castPreviewBtn && castPreviewBtn.dataset.role === roleKey) stopCastAudio();
+}
+
+async function saveSeriesCast(mapToSave = null, quiet = false) {
+  const mid = (document.getElementById('media_id').value || '').trim();
+  if (!mid) return;
+  const payload = { media_id: mid, cast_map: mapToSave || Object.assign({}, metaRolePicks, castOverrides), merge: true };
+  const res = await fetch('/api/series-cast', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!quiet && res.ok) {
+    const data = await res.json();
+    const n = Object.keys(data.saved_cast || {}).length;
+    document.getElementById('formMsg').textContent = `Saved series cast lock (${n} characters) across all episodes.`;
+    const pill = document.getElementById('seriesCastPill');
+    if (pill) pill.textContent = `SERIES CAST (${n})`;
+  }
+}
+
+function baseMediaId(raw) {
+  const parts = String(raw || '').trim().split(':').filter(Boolean);
+  if (parts[0] && parts[0].toLowerCase() === 'tmdb' && parts.length >= 2) {
+    return parts[0].toLowerCase() + ':' + parts[1];
+  }
+  return parts[0] || '';
+}
+
+function hasEpisodeSuffix(raw) {
+  const parts = String(raw || '').trim().split(':').filter(Boolean);
+  if (!parts.length) return false;
+  return parts[0].toLowerCase() === 'tmdb' ? parts.length >= 3 : parts.length >= 2;
+}
+
+async function resetSeriesCast() {
+  const mid = (document.getElementById('media_id').value || '').trim();
+  if (!mid) return;
+  const res = await fetch('/api/series-cast', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media_id: mid, reset: true })
+  });
+  if (res.ok) {
+    metaRolePicks = {};
+    castOverrides = {};
+    document.getElementById('formMsg').textContent = 'Reset saved series cast for ' + baseMediaId(mid);
+    toast('Reset series cast lock', 'warn');
+    loadMediaMeta(mid, document.getElementById('mediaType').value);
+  }
+}
+
+async function loadMediaMeta(mediaId, mediaType = 'movie') {
+  const box = document.getElementById('metaCastBox');
+  if (!mediaId) {
+    box.style.display = 'none';
+    return;
+  }
+  const baseId = baseMediaId(mediaId);
+  box.style.display = 'flex';
+  box.innerHTML = '<div class="meta">Fetching movie metadata &amp; real cast (' + esc(baseId) + ')...</div>';
+  try {
+    const res = await fetch('/api/addon/meta?type=' + encodeURIComponent(mediaType) + '&id=' + encodeURIComponent(baseId));
+    const data = await res.json();
+    if (!res.ok) {
+      box.innerHTML = '<div class="meta">Metadata unavailable (' + esc(data.error || ('HTTP ' + res.status)) + ').</div>';
+      return;
+    }
+    const genres = (data.genres || []).join(', ');
+    const suggested = data.suggested_voice_profile || 'human';
+    const vpSel = document.getElementById('voice_profile');
+    if (vpSel && vpSel.value === 'auto') {
+      document.getElementById('formMsg').textContent = 'Metadata loaded · Auto Voice Bank detected: ' + suggested.toUpperCase() + (genres ? ' (' + genres + ')' : '');
+    }
+    if (Array.isArray(data.candidates)) vbAllCandidates = data.candidates;
+    const savedCast = data.saved_cast || {};
+    const savedNorm = {};
+    for (const [sk, sv] of Object.entries(savedCast)) {
+      const nk = _normRole(sk);
+      if (nk) savedNorm[nk] = sv;
+    }
+    const savedCount = Object.keys(savedCast).length;
+    const archs = data.archetypes || [];
+    const cast = data.cast || [];
+    const seriesControls = (mediaType === 'series') ? `
+      <span class="pill ok" id="seriesCastPill" title="Voices stay locked across all episodes">${savedCount ? `SERIES LOCKED (${savedCount})` : 'SERIES AUTO-SAVE'}</span>
+      ${savedCount ? `<button type="button" class="sec sm" onclick="resetSeriesCast()">Reset</button>` : ''}
+    ` : '';
+    const header = `
+      <div style="display:flex; gap:10px; align-items:center; width:100%; padding-bottom:8px; border-bottom:1px solid var(--border-subtle); flex-wrap:wrap;">
+        ${data.poster ? `<img class="poster" src="${esc(data.poster)}" loading="lazy" alt="" style="width:42px; height:60px;" />` : ''}
+        <div style="min-width:0; flex:1;">
+          <div><strong>${esc(data.title || baseId)}</strong> ${data.year ? `<span class="meta">(${esc(data.year)})</span>` : ''}</div>
+          <div class="meta">${esc([data.runtime, genres, 'Suggested Bank: ' + suggested].filter(Boolean).join(' · '))}</div>
+        </div>
+        ${seriesControls}
+        <span class="pill ok">${esc(suggested.toUpperCase())}</span>
+      </div>
+    `;
+    if (!cast.length) {
+      box.innerHTML = header + '<div class="meta">No cast credits listed for this title.</div>';
+      return;
+    }
+    const defaultPick = (document.getElementById('mode').value === 'clone-actors') ? 'clone_original' : 'auto_match';
+    box.innerHTML = header + cast.map(c => {
+      const charName = (c.character || '').replace(/\([^)]*\)/g, '').trim() || c.actor || '';
+      const roleKey = charName.replace(/\s+/g, '_');
+      const savedHit = savedCast[roleKey] || savedCast[charName] || savedNorm[_normRole(charName)];
+      const curArch = metaRolePicks[roleKey] || savedHit || defaultPick;
+      if (savedHit && !metaRolePicks[roleKey]) metaRolePicks[roleKey] = savedHit;
+      if (roleKey && (metaRolePicks[roleKey] || savedHit)) castOverrides[roleKey] = curArch;
+      return `
+        <div class="item" style="flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; gap:8px; align-items:center; min-width:170px; flex:1;">
+            ${c.profile_url ? `<img src="${esc(c.profile_url)}" loading="lazy" alt="" style="width:30px; height:30px; border-radius:50%; object-fit:cover; border:1px solid var(--border-subtle);" />` : ''}
+            <div style="min-width:0;">
+              <div><strong>${esc(charName || c.actor)}</strong>${c.actor && charName && c.actor !== charName ? ` <span class="meta">· ${esc(c.actor)}</span>` : ''}</div>
+              <div class="meta">${esc(c.gender || 'unknown')}${c.age ? ' · age ' + esc(c.age) : ''} · hint: ${esc(c.suggested_archetype || '')}</div>
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+            <select data-role="${esc(roleKey)}" data-hint="${esc(c.suggested_archetype || 'female_warm')}" style="width:auto; min-width:180px; max-width:250px;" onchange="onMetaRoleSelect(this)">
+              ${_buildCastOptions(archs, curArch)}
+            </select>
+            <button type="button" class="sec sm" data-role="${esc(roleKey)}" data-hint="${esc(c.suggested_archetype || 'female_warm')}" style="min-width:34px; height:34px;" title="Play selected voice" onclick="toggleCastVoice(this)">▶</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<div class="meta">Metadata error: ' + esc(err && err.message ? err.message : err) + '</div>';
+  }
+}
+
+async function pickMovie(title, mediaId, mediaType) {
+  selectedMovieId = mediaId || '';
+  document.querySelectorAll('#movieList .item').forEach(el => {
+    el.classList.toggle('is-selected', el.dataset.movieId === selectedMovieId);
+  });
+  document.getElementById('title').value = title;
+  document.getElementById('media_id').value = mediaId;
+  document.getElementById('mediaType').value = mediaType === 'series' ? 'series' : 'movie';
+  toggleEpisodeInput();
+  document.getElementById('q').value = mediaId || title;
+  metaRolePicks = {};
+  castOverrides = {};
+  document.getElementById('castPreviewBox').style.display = 'none';
+  await Promise.all([
+    loadMediaMeta(mediaId, mediaType),
+    loadAutosub(true, title),
+    loadStreams(mediaId, mediaType)
+  ]);
+}
+
+async function loadStreamsForCurrent() {
+  const mediaId = document.getElementById('media_id').value.trim() || document.getElementById('movieQ').value.trim();
+  const mediaType = document.getElementById('mediaType').value;
+  await Promise.all([
+    loadMediaMeta(mediaId, mediaType),
+    loadStreams(mediaId, mediaType)
+  ]);
+}
+
+async function loadStreams(mediaId, mediaType = 'movie') {
+  const box = document.getElementById('streamList');
+  if (!mediaId) {
+    box.innerHTML = '<div class="meta">Enter or select an IMDb / Media ID first.</div>';
+    return;
+  }
+  let targetId = mediaId;
+  if (mediaType === 'series' && !hasEpisodeSuffix(mediaId)) {
+    const ep = (document.getElementById('seasonEp').value || '1:1').trim();
+    if (ep) targetId = mediaId + ':' + ep;
+  }
+  box.innerHTML = '<div class="meta">Querying addons for streams (' + esc(targetId) + ')...</div>';
+  const source = document.getElementById('addonSource').value;
+  const custom = document.getElementById('customAddonUrl').value.trim();
+  const url = '/api/addon/streams?type=' + encodeURIComponent(mediaType) +
+    '&id=' + encodeURIComponent(targetId) +
+    '&source=' + encodeURIComponent(source) +
+    (custom ? '&custom_url=' + encodeURIComponent(custom) : '');
+  const res = await fetch(url);
+  const data = await res.json();
+  const streams = data.streams || [];
+  if (!streams.length) {
+    const errs = (data.errors || []).map(e => `${e.source}: ${e.error}`).join(' | ');
+    box.innerHTML = `<div class="meta">No playable HTTP streams found.${errs ? ' (' + esc(errs) + ')' : ''}</div>`;
+    return;
+  }
+  box.innerHTML = streams.map(s => {
+    const tags = [
+      s.source,
+      s.size_gb != null ? (s.size_gb + ' GB') : null,
+      s.resolution_p ? (s.resolution_p + 'p') : null,
+      s.is_h264 ? 'H264' : (s.is_hevc ? 'HEVC' : null),
+      s.is_mp4 ? 'MP4' : (s.is_hls ? 'HLS' : 'MKV')
+    ].filter(Boolean).join(' · ');
+    const badgeCls = s.oversized ? 'warn' : (s.is_mp4 && !s.is_hls ? 'ok' : 'cyan');
+    const note = s.oversized
+      ? 'Over 9.8GB cap (will transcode)'
+      : (s.is_hevc ? 'HEVC (use MKV to skip CPU encode)' : (s.is_mp4 && !s.is_hls ? 'Fast MP4' : ''));
+    const activeCls = selectedStreamUrl && selectedStreamUrl === s.url ? ' is-selected' : '';
+    return `
+      <div class="item${activeCls}" data-stream-url="${esc(s.url)}">
+        <div style="min-width:0; flex:1;">
+          <div>
+            <span class="pill ${badgeCls}">${esc(tags)}</span>
+            ${note ? `<span class="meta" style="margin-left:6px;">${esc(note)}</span>` : ''}
+          </div>
+          <div class="meta" style="margin-top:4px;">${esc((s.title || s.name || s.url).replace(/\n+/g, ' · '))}</div>
+        </div>
+        <button type="button" class="sec sm" onclick='useStream(${JSON.stringify(s.url)})'>Use</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function useStream(url) {
+  selectedStreamUrl = url;
+  document.querySelectorAll('#streamList .item').forEach(el => {
+    el.classList.toggle('is-selected', el.dataset.streamUrl === url);
+  });
+  document.getElementById('video_url').value = url;
+  document.getElementById('formMsg').textContent = 'Stream URL loaded into queue form.';
+  toast('Stream URL loaded', 'ok');
+}
+
+async function loadAutosub(autoSelect = false, fallbackTitle = '') {
+  const q = document.getElementById('q').value.trim();
+  let res = await fetch('/api/autosub?q=' + encodeURIComponent(q));
+  let data = await res.json();
+  if ((!Array.isArray(data) || !data.length) && fallbackTitle && q !== fallbackTitle) {
+    res = await fetch('/api/autosub?q=' + encodeURIComponent(fallbackTitle));
+    data = await res.json();
+  }
+  const box = document.getElementById('autosubList');
+  if (!Array.isArray(data) || !data.length) {
+    if (autoSelect) {
+      document.getElementById('autosub_key').value = '';
+      document.getElementById('formMsg').textContent = 'No cached Khmer sub yet — queuing with IMDb ID will auto-translate it first.';
+    }
+    box.innerHTML = '<div class="meta">No cached subtitles found for "' + esc(q || fallbackTitle) + '". You can still queue with an IMDb ID to auto-translate first.</div>';
+    return;
+  }
+  if (autoSelect && data[0] && data[0].cache_key) {
+    document.getElementById('autosub_key').value = data[0].cache_key;
+    document.getElementById('formMsg').textContent = 'Auto-matched Khmer AutoSub key: ' + data[0].cache_key.slice(0, 12) + '...';
+  }
+  box.innerHTML = data.map(r => `
+    <div class="item">
+      <div style="min-width:0;">
+        <div><strong>${esc(r.media_title || r.media_id)}</strong> <span class="meta mono">(${esc(r.media_id)})</span></div>
+        <div class="meta mono">${r.cue_count} cues · ${esc(r.style)} · ${esc(r.cache_key.slice(0, 10))}...</div>
+      </div>
+      <button type="button" class="sec sm" onclick='pickTrack(${JSON.stringify(r.media_title || "")}, ${JSON.stringify(r.media_id || "")}, ${JSON.stringify(r.cache_key)})'>Use</button>
+    </div>
+  `).join('');
+}
+
+function pickTrack(title, mediaId, key) {
+  document.getElementById('title').value = title;
+  document.getElementById('media_id').value = mediaId;
+  document.getElementById('autosub_key').value = key;
+  metaRolePicks = {};
+  castOverrides = {};
+  document.getElementById('castPreviewBox').style.display = 'none';
+  toast('Loaded AutoSub track: ' + (title || mediaId), 'ok');
+  if (mediaId) {
+    const mType = document.getElementById('mediaType').value;
+    loadMediaMeta(mediaId, mType);
+    loadStreams(mediaId, mType);
+  }
+}
+
+function stopCastAudio() {
+  if (castPreviewAudio) {
+    castPreviewAudio.pause();
+    castPreviewAudio = null;
+  }
+  if (castPreviewBtn) {
+    castPreviewBtn.textContent = '▶';
+    castPreviewBtn.classList.remove('is-playing');
+    castPreviewBtn = null;
+  }
+}
+
+function onCastSelect(sel) {
+  const spk = sel.dataset.speaker || '';
+  if (spk) castOverrides[spk] = sel.value;
+  if (castPreviewBtn && castPreviewBtn.dataset.speaker === spk) stopCastAudio();
+}
+
+function toggleCastVoice(btn) {
+  const samePlaying = castPreviewBtn === btn && castPreviewAudio && !castPreviewAudio.paused;
+  stopCastAudio();
+  if (samePlaying) return;
+  const sel = btn.parentElement ? btn.parentElement.querySelector('select') : null;
+  const spk = btn.dataset.speaker || '';
+  const roleKey = btn.dataset.role || '';
+  let arch = (sel && sel.value) || castOverrides[spk] || metaRolePicks[roleKey] || 'female_warm';
+  if (arch === 'clone_original') {
+    document.getElementById('formMsg').textContent = 'Original actor voice will be cloned directly from the movie audio track during dubbing.';
+    return;
+  }
+  if (arch === 'auto_match') {
+    arch = btn.dataset.hint || (sel && sel.dataset.hint) || 'female_warm';
+  }
+  const voiceUrl = arch.startsWith('cand:')
+    ? '/api/voice-bank/file/' + encodeURIComponent(arch.slice(5)) + '?v=' + Date.now()
+    : '/api/voice-bank/file/cast_' + encodeURIComponent(arch) + '__normal.wav?v=' + Date.now();
+  const audio = new Audio(voiceUrl);
+  castPreviewAudio = audio;
+  castPreviewBtn = btn;
+  btn.textContent = '⏹';
+  btn.classList.add('is-playing');
+  audio.onended = () => { if (castPreviewBtn === btn) stopCastAudio(); };
+  audio.onerror = () => {
+    if (castPreviewBtn === btn) stopCastAudio();
+    document.getElementById('formMsg').textContent = 'Could not load voice sample for ' + arch;
+  };
+  audio.play().catch(() => { if (castPreviewBtn === btn) stopCastAudio(); });
+}
+
+async function previewCast() {
+  const seq = ++castPollSeq;
+  const msg = document.getElementById('formMsg');
+  const box = document.getElementById('castPreviewBox');
+  const maxSecVal = document.getElementById('max_seconds').value.trim();
+  msg.textContent = 'Loading / tagging cast preview...';
+  const payload = {
+    title: document.getElementById('title').value.trim(),
+    media_id: document.getElementById('media_id').value.trim(),
+    autosub_key: document.getElementById('autosub_key').value.trim(),
+    max_seconds: maxSecVal ? Number(maxSecVal) : null
+  };
+  try {
+    while (seq === castPollSeq) {
+      const res = await fetch('/api/cast/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const raw = await res.text();
+      let data = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch (_e) {
+        throw new Error('Server returned HTTP ' + res.status);
+      }
+      if (seq !== castPollSeq) return;
+      if (!res.ok) {
+        msg.textContent = data.error || ('Cast preview unavailable (HTTP ' + res.status + ')');
+        box.style.display = 'none';
+        return;
+      }
+      if (data.autosub_key && !document.getElementById('autosub_key').value.trim()) {
+        document.getElementById('autosub_key').value = data.autosub_key;
+        payload.autosub_key = data.autosub_key;
+      }
+      if (res.status === 202 || data.status === 'running') {
+        const done = data.done_cues || 0;
+        const tot = data.total_cues || 0;
+        const pct = tot > 0 ? Math.round((done / tot) * 100) : 0;
+        const spks = (data.speakers || []).slice(0, 6).join(', ');
+        box.style.display = 'flex';
+        box.innerHTML = `<div class="meta">Tagging cast preview... ${done}/${tot} (${pct}%)${spks ? ' — ' + esc(spks) : ''}</div><div class="bar"><div style="width:${pct}%"></div></div>`;
+        msg.textContent = tot > 0
+          ? `Tagging cast preview... ${done}/${tot} cues (${pct}%)${spks ? ' — ' + spks : ''}`
+          : 'Tagging cast preview with LLM...';
+        await new Promise(r => setTimeout(r, 2500));
+        continue;
+      }
+      if (Array.isArray(data.candidates)) vbAllCandidates = data.candidates;
+      const castMap = Object.assign({}, data.cast_map || {});
+      const counts = data.counts || {};
+      const archs = data.archetypes || [];
+      const defaultPrevPick = (document.getElementById('mode').value === 'clone-actors') ? 'clone_original' : 'auto_match';
+      const displayMap = {};
+      for (const spk of Object.keys(castMap)) {
+        const ns = _normRole(spk);
+        let picked = castOverrides[spk] || '';
+        if (!picked) {
+          for (const [rk, rv] of Object.entries(metaRolePicks)) {
+            const nr = _normRole(rk);
+            if (ns === nr || (ns.length >= 3 && nr.split(' ').includes(ns)) || (nr.length >= 3 && ns.split(' ').includes(nr))) {
+              picked = rv;
+              break;
+            }
+          }
+        }
+        if (picked) castOverrides[spk] = picked;
+        displayMap[spk] = picked || defaultPrevPick;
+      }
+      const entries = Object.entries(castMap).sort((a, b) => (counts[b[0]] || 0) - (counts[a[0]] || 0));
+      stopCastAudio();
+      box.style.display = 'flex';
+      box.innerHTML = entries.map(([spk, hintArch]) => `
+        <div class="item" style="flex-wrap:wrap; gap:8px;">
+          <div style="flex:1; min-width:140px;"><strong>${esc(spk)}</strong> <span class="meta">(${counts[spk] || 0} cues · hint: ${esc(hintArch)})</span></div>
+          <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+            <select data-speaker="${esc(spk)}" data-hint="${esc(hintArch)}" style="width:auto; min-width:180px; max-width:250px;" onchange="onCastSelect(this)">
+              ${_buildCastOptions(archs, displayMap[spk])}
+            </select>
+            <button type="button" class="sec sm" data-speaker="${esc(spk)}" data-hint="${esc(hintArch)}" style="min-width:34px; height:34px;" title="Play selected voice" onclick="toggleCastVoice(this)">▶</button>
+          </div>
+        </div>
+      `).join('');
+      msg.textContent = 'Cast preview ready (' + entries.length + ' characters, ' + (data.total_cues || 0) + ' cues).';
+      return;
+    }
+  } catch (err) {
+    if (seq === castPollSeq) {
+      msg.textContent = 'Cast preview error: ' + (err && err.message ? err.message : err);
+    }
+  }
+}
+
+async function submitJob(ev) {
+  ev.preventDefault();
+  const msg = document.getElementById('formMsg');
+  const maxSecVal = document.getElementById('max_seconds').value.trim();
+  const mType = document.getElementById('mediaType').value;
+  let mediaId = document.getElementById('media_id').value.trim();
+  if (mType === 'series' && mediaId && !hasEpisodeSuffix(mediaId)) {
+    const ep = (document.getElementById('seasonEp').value || '1:1').trim();
+    if (ep) mediaId = mediaId + ':' + ep;
+  }
+  const payload = {
+    title: document.getElementById('title').value.trim(),
+    media_id: mediaId,
+    autosub_key: document.getElementById('autosub_key').value.trim(),
+    video_url: document.getElementById('video_url').value.trim(),
+    mode: document.getElementById('mode').value,
+    output_format: document.getElementById('output_format').value,
+    voice_profile: document.getElementById('voice_profile').value,
+    gpu: document.getElementById('gpu').value,
+    subtitle_source: document.getElementById('subtitle_source').value,
+    audio_lang: document.getElementById('audio_lang').value,
+    steps: Number(document.getElementById('steps').value || 8),
+    bed_volume: Number(document.getElementById('bed_volume').value || 1.3),
+    separate: true,
+    max_seconds: maxSecVal ? Number(maxSecVal) : null,
+    cast_overrides: Object.keys(castOverrides).length ? castOverrides : null
+  };
+  const res = await fetch('/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (res.ok) {
+    msg.textContent = 'Queued job #' + data.id;
+    toast('Queued dubbing job: ' + payload.title, 'ok', 'View Queue →', () => switchView('queue'));
+  } else {
+    msg.textContent = 'Error: ' + (data.error || res.status);
+    toast('Queue error: ' + (data.error || res.status), 'err');
+  }
+  loadJobs();
+}
+
+async function jobAction(id, action) {
+  await fetch('/api/jobs/' + encodeURIComponent(id) + '/' + action, { method: 'POST' });
+  toast('Job ' + action + ' requested', action === 'cancel' ? 'warn' : 'ok');
+  loadJobs();
+}
+
+const ACTIVE_STATES = ['QUEUED', 'TRANSCRIBING', 'TRANSLATING_SUB', 'TAGGING', 'DUBBING', 'MUXING', 'UPLOADING'];
+
+function renderJobsList() {
+  const box = document.getElementById('jobsList');
+  const scrollMap = {};
+  for (const d of box.querySelectorAll('details[data-job-id]')) {
+    const id = d.dataset.jobId;
+    if (d.open) {
+      openLogs.add(id);
+      const pre = d.querySelector('pre');
+      if (pre) {
+        const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 16;
+        scrollMap[id] = atBottom ? -1 : pre.scrollTop;
+      }
+    } else {
+      openLogs.delete(id);
+    }
+  }
+
+  const jobs = lastJobsData || [];
+  const activeCount = jobs.filter(j => ACTIVE_STATES.includes(j.state) && j.state !== 'QUEUED').length;
+  const queuedCount = jobs.filter(j => j.state === 'QUEUED').length;
+  const doneCount = jobs.filter(j => j.state === 'COMPLETED').length;
+  const failCount = jobs.filter(j => ['FAILED', 'CANCELLED'].includes(j.state)).length;
+
+  document.getElementById('qKpiActive').textContent = String(activeCount);
+  document.getElementById('qKpiQueued').textContent = String(queuedCount);
+  document.getElementById('qKpiDone').textContent = String(doneCount);
+  document.getElementById('qKpiFail').textContent = String(failCount);
+
+  const badge = document.getElementById('navQueueBadge');
+  const pendingTotal = activeCount + queuedCount;
+  if (badge) {
+    badge.style.display = pendingTotal > 0 ? 'inline-block' : 'none';
+    badge.textContent = String(pendingTotal);
+    badge.className = 'nav-badge ' + (activeCount > 0 ? 'is-amber' : 'is-emerald');
+  }
+  const led = document.getElementById('workerLed');
+  const wtxt = document.getElementById('workerStatusText');
+  if (led && wtxt) {
+    led.className = 'led' + (activeCount > 0 ? ' is-busy' : '');
+    wtxt.textContent = activeCount > 0 ? `DUBBING (${activeCount} ACTIVE)` : (queuedCount > 0 ? `QUEUED (${queuedCount})` : 'WORKER STANDBY');
+  }
+
+  const filtered = jobs.filter(j => {
+    if (queueFilter === 'active') return ACTIVE_STATES.includes(j.state);
+    if (queueFilter === 'completed') return j.state === 'COMPLETED';
+    if (queueFilter === 'failed') return ['FAILED', 'CANCELLED'].includes(j.state);
+    return true;
+  });
+
+  if (!filtered.length) {
+    box.innerHTML = `<div class="meta">${jobs.length ? 'No jobs match this filter.' : 'No dubbing jobs yet.'}</div>`;
+    return;
+  }
+
+  box.innerHTML = filtered.map(j => {
+    const pct = j.total_cues ? Math.round((j.progress_cues / j.total_cues) * 100) : 0;
+    const cast = Object.entries(j.cast_map || {}).map(([k, v]) => `${k}: ${v}`).join(' · ');
+    const isOpen = openLogs.has(j.id);
+    const gpuTier = j.gpu || 'T4';
+    const gpuPillCls = gpuTier === 'T4' ? 'cyan' : 'violet';
+    return `
+      <div class="job">
+        <div class="job-top">
+          <div style="min-width:0;">
+            <strong>${esc(j.title)}</strong>
+            <div class="meta mono" style="margin-top:3px;">${esc(j.media_id || j.id)} · ${esc(j.mode)} · ${esc(j.subtitle_source || 'autosub')} · ${esc(j.output_format)}</div>
+          </div>
+          <div class="toolbar">
+            <span class="pill ${gpuPillCls}">${esc(gpuTier)}</span>
+            <span class="badge ${esc(j.state)}">${esc(j.state)}${j.total_cues ? ` ${j.progress_cues}/${j.total_cues} (${pct}%)` : ''}</span>
+          </div>
+        </div>
+        ${j.total_cues ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ''}
+        ${cast ? `<div class="meta" style="margin-top:6px;">Cast: ${esc(cast)}</div>` : ''}
+        ${j.error ? `<div class="meta mono" style="color:#fda4af; margin-top:6px;">Error: ${esc(j.error)}</div>` : ''}
+        <div class="actions">
+          ${j.pixeldrain_url ? `<a class="pill ok" target="_blank" rel="noopener" href="${esc(j.pixeldrain_url)}">Watch on Pixeldrain ↗</a>` : ''}
+          ${j.pixeldrain_direct ? `<a class="pill cyan" target="_blank" rel="noopener" href="${esc(j.pixeldrain_direct)}">Direct Stream URL ↗</a>` : ''}
+          ${j.pixeldrain_direct ? `<button type="button" class="ghost sm" onclick='copyText(${JSON.stringify(j.pixeldrain_direct)}, "Direct Stream URL")'>Copy Direct URL</button>` : ''}
+          ${ACTIVE_STATES.includes(j.state) ? `<button type="button" class="danger sm" onclick="jobAction('${esc(j.id)}','cancel')">Cancel</button>` : ''}
+          ${['FAILED', 'CANCELLED'].includes(j.state) ? `<button type="button" class="sec sm" onclick="jobAction('${esc(j.id)}','retry')">Retry</button>` : ''}
+        </div>
+        ${j.log_tail ? `<details data-job-id="${esc(j.id)}" ${isOpen ? 'open' : ''} ontoggle="if(this.open)openLogs.add('${esc(j.id)}');else openLogs.delete('${esc(j.id)}');" style="margin-top:10px;"><summary class="meta" style="cursor:pointer;">Terminal Logs</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  for (const d of box.querySelectorAll('details[data-job-id][open]')) {
+    const id = d.dataset.jobId;
+    const pre = d.querySelector('pre');
+    if (!pre) continue;
+    if (scrollMap[id] === undefined || scrollMap[id] === -1) {
+      pre.scrollTop = pre.scrollHeight;
+    } else {
+      pre.scrollTop = scrollMap[id];
+    }
+  }
+}
+
+async function loadJobs(forceRender = false) {
+  const res = await fetch('/api/jobs');
+  const raw = await res.text();
+  if (!forceRender && raw === lastJobsRaw) return;
+  lastJobsRaw = raw;
+  lastJobsData = JSON.parse(raw);
+  renderJobsList();
+}
+
+function renderVoiceBank() {
+  const box = document.getElementById('voiceBankList');
+  const data = vbCacheData;
+  if (!data) return;
+  const search = (document.getElementById('vbSearch')?.value || '').trim().toLowerCase();
+  const voices = data.voices || [];
+  const allCandidates = data.all_candidates || [];
+  vbAllCandidates = allCandidates;
+  const archetypes = (data.archetypes && data.archetypes.length)
+    ? data.archetypes
+    : voices.map(v => v.archetype);
+  const voiceByArch = {};
+  voices.forEach(v => { voiceByArch[v.archetype] = v; });
+
+  if (!archetypes.length && !allCandidates.length) {
+    box.innerHTML = '<div class="meta">No voice bank files found yet.</div>';
+    return;
+  }
+
+  const ts = Date.now();
+  const candidateLabel = (c) => {
+    const f0 = c.f0_hz != null ? ` · ${c.f0_hz} Hz` : '';
+    const tag = c.guessed_archetype ? ` [${c.guessed_archetype}]` : '';
+    return `${c.label || c.name}${f0}${tag}`;
+  };
+  const archSet = new Set(archetypes);
+
+  if (vbActiveTab === 'roles') {
+    const shownArchs = archetypes.filter(arch => {
+      if (!search) return true;
+      const v = voiceByArch[arch] || {};
+      return arch.toLowerCase().includes(search) || String(v.active_candidate || '').toLowerCase().includes(search);
+    });
+    if (!shownArchs.length) {
+      box.innerHTML = '<div class="meta">No actor roles match your search.</div>';
+      return;
+    }
+    const actorCards = shownArchs.map((arch, idx) => {
+      const v = voiceByArch[arch] || { archetype: arch, active_file: '', active_url: '', active_candidate: '', candidates: [] };
+      const f0 = v.f0_hz != null ? `${v.f0_hz} Hz` : '';
+      const pickId = 'vbPick_' + idx;
+      const makePickOpt = (c) => {
+        const sel = c.name === v.active_candidate ? ' selected' : '';
+        return `<option value="${esc(c.name)}"${sel}>${esc(candidateLabel(c))}</option>`;
+      };
+      const ownCands = allCandidates.filter(c => c.guessed_archetype === arch);
+      let allOpts = ownCands.length
+        ? `<optgroup label="Matched · ${esc(arch)} (${ownCands.length})">${ownCands.map(makePickOpt).join('')}</optgroup>`
+        : '';
+      for (const otherArch of archetypes) {
+        if (otherArch === arch) continue;
+        const grp = allCandidates.filter(c => c.guessed_archetype === otherArch);
+        if (grp.length) allOpts += `<optgroup label="${esc(otherArch)} (${grp.length})">${grp.map(makePickOpt).join('')}</optgroup>`;
+      }
+      const uncat = allCandidates.filter(c => !c.guessed_archetype || !archSet.has(c.guessed_archetype));
+      if (uncat.length) allOpts += `<optgroup label="Other (${uncat.length})">${uncat.map(makePickOpt).join('')}</optgroup>`;
+
+      const pickerRow = allCandidates.length ? `
+        <div class="toolbar" style="margin-top:10px;">
+          <select id="${pickId}" style="flex:1; min-width:160px;">${allOpts}</select>
+          <button class="sec sm" type="button" onclick="previewPickedCandidate('${pickId}')">▶ Play</button>
+          <button class="primary sm" type="button" data-arch="${esc(arch)}" data-sel="${pickId}" onclick="assignFromSelect(this)">Assign</button>
+        </div>
+      ` : '';
+
+      return `
+        <div class="job">
+          <div class="job-top" style="margin-bottom:8px;">
+            <div>
+              <strong>${esc(arch)}</strong>
+              <div class="meta mono">${esc([f0, v.active_candidate ? ('Active: ' + v.active_candidate) : ''].filter(Boolean).join(' · '))}</div>
+            </div>
+            ${v.active_url ? '<span class="pill ok">READY</span>' : '<span class="pill warn">EMPTY</span>'}
+          </div>
+          ${v.active_url ? `<audio controls preload="none" src="${esc(v.active_url)}?v=${ts}" style="width:100%;"></audio>` : '<div class="meta">Not generated yet — assign a candidate below.</div>'}
+          ${pickerRow}
+        </div>
+      `;
+    }).join('');
+    box.innerHTML = `<div class="vb-grid">${actorCards}</div>`;
+    return;
+  }
+
+  const shownCands = allCandidates.filter(c => {
+    if (!search) return true;
+    return [c.name, c.label, c.guessed_archetype, ...(c.assigned_to || [])].join(' ').toLowerCase().includes(search);
+  });
+  if (!shownCands.length) {
+    box.innerHTML = '<div class="meta">No harvested candidates match your search.</div>';
+    return;
+  }
+  const candRows = shownCands.map((c, idx) => {
+    const defArch = (c.assigned_to && c.assigned_to[0]) || c.guessed_archetype || archetypes[0] || 'male_adult';
+    const actorOpts = archetypes.map(a => `<option value="${esc(a)}"${a === defArch ? ' selected' : ''}>${esc(a)}</option>`).join('');
+    const assignedTxt = (c.assigned_to && c.assigned_to.length)
+      ? `Active for: ${c.assigned_to.join(', ')}`
+      : (c.guessed_archetype ? `Suggested: ${c.guessed_archetype}` : '');
+    const actId = 'candActor_' + idx;
+    return `
+      <div class="item" style="flex-wrap:wrap; gap:10px;">
+        <div style="min-width:190px; flex:1;">
+          <div><strong>${esc(c.label || c.name)}</strong> ${c.f0_hz != null ? `<span class="meta mono">(${c.f0_hz} Hz)</span>` : ''}</div>
+          ${assignedTxt ? `<div class="meta">${esc(assignedTxt)}</div>` : ''}
+        </div>
+        <audio controls preload="none" src="${esc(c.url)}?v=${ts}" style="height:34px; flex:1.2; min-width:200px;"></audio>
+        <div class="toolbar">
+          <select id="${actId}" style="width:auto; min-width:145px;">${actorOpts}</select>
+          <button class="sec sm" type="button" data-cand="${esc(c.name)}" data-sel="${actId}" onclick="assignCandidateToActor(this)">Set Actor</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+  box.innerHTML = `<div class="jobs">${candRows}</div>`;
+}
+
+async function loadVoiceBank() {
+  const res = await fetch('/api/voice-bank');
+  vbCacheData = await res.json();
+  renderVoiceBank();
+}
+
+function previewPickedCandidate(selId) {
+  const sel = document.getElementById(selId);
+  if (!sel || !sel.value) return;
+  if (candPreviewAudio) { candPreviewAudio.pause(); candPreviewAudio = null; }
+  candPreviewAudio = new Audio('/api/voice-bank/file/' + encodeURIComponent(sel.value) + '?v=' + Date.now());
+  candPreviewAudio.play().catch(() => {});
+}
+
+function assignFromSelect(btn) {
+  const arch = btn.dataset.arch || '';
+  const sel = document.getElementById(btn.dataset.sel || '');
+  if (!arch || !sel || !sel.value) return;
+  selectVoice(arch, sel.value);
+}
+
+function assignCandidateToActor(btn) {
+  const cand = btn.dataset.cand || '';
+  const sel = document.getElementById(btn.dataset.sel || '');
+  if (!cand || !sel || !sel.value) return;
+  selectVoice(sel.value, cand);
+}
+
+async function selectVoice(archetype, candidate) {
+  const msg = document.getElementById('voiceBankMsg');
+  const res = await fetch('/api/voice-bank/select', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ archetype, candidate })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    msg.textContent = `Active voice for ${archetype} updated to ${candidate}.`;
+    toast(`Assigned ${candidate} → ${archetype}`, 'ok');
+  } else {
+    msg.textContent = 'Error: ' + (data.error || res.status);
+    toast('Voice update failed', 'err');
+  }
+  loadVoiceBank();
+}
+
+async function loadColabPool(live = true) {
+  const box = document.getElementById('colabPoolList');
+  if (!box) return;
+  try {
+    const [poolRes, cfgRes] = await Promise.all([
+      fetch('/api/colab-pool' + (live ? '?live=1' : '')),
+      fetch('/api/colab-pool/settings')
+    ]);
+    const profiles = await poolRes.json();
+    if (cfgRes.ok) {
+      const cfg = await cfgRes.json();
+      const chkDisc = document.getElementById('chkAutoDisconnect');
+      const chkFb = document.getElementById('chkFallbackT4');
+      if (chkDisc && cfg.auto_disconnect_paid_gpu !== undefined) chkDisc.checked = Boolean(cfg.auto_disconnect_paid_gpu);
+      if (chkFb && cfg.fallback_to_free_t4 !== undefined) chkFb.checked = Boolean(cfg.fallback_to_free_t4);
+    }
+
+    const total = Array.isArray(profiles) ? profiles.length : 0;
+    const paid = (profiles || []).filter(p => p.tier === 'paid').length;
+    const free = total - paid;
+    const liveCount = (profiles || []).reduce((acc, p) => acc + (Array.isArray(p.active_sessions) ? p.active_sessions.length : 0), 0);
+
+    document.getElementById('gKpiTotal').textContent = String(total);
+    document.getElementById('gKpiFree').textContent = String(free);
+    document.getElementById('gKpiPaid').textContent = String(paid);
+    document.getElementById('gKpiLive').textContent = String(liveCount);
+    const gpuBadge = document.getElementById('navGpuBadge');
+    if (gpuBadge) {
+      gpuBadge.style.display = liveCount > 0 ? 'inline-block' : 'none';
+      gpuBadge.textContent = String(liveCount) + ' LIVE';
+    }
+
+    if (!Array.isArray(profiles) || !profiles.length) {
+      box.innerHTML = '<div class="meta">No Colab accounts registered yet.</div>';
+      return;
+    }
+    box.innerHTML = profiles.map(p => {
+      const isPaid = p.tier === 'paid';
+      const nextTier = isPaid ? 'free' : 'paid';
+      const tierPill = isPaid
+        ? '<span class="pill violet">PAID (L4/A100/G4)</span>'
+        : '<span class="pill cyan">FREE (T4 Only)</span>';
+      const authPill = p.authenticated
+        ? '<span class="pill ok">Auth OK</span>'
+        : '<span class="pill warn">Needs Login</span>';
+      const dupTxt = p.duplicate_of ? `<span class="pill warn">Duplicate of ${esc(p.duplicate_of)}</span>` : '';
+      const proxyLabel = (p.proxy_url || '').includes('7005') ? 'KH Proxy' : 'Proxy';
+      const proxyPill = p.has_proxy ? `<span class="pill ok">${proxyLabel}</span>` : '';
+      const nextProxy = p.has_proxy ? '' : 'http://127.0.0.1:7005';
+      const activeSess = Array.isArray(p.active_sessions) ? p.active_sessions : [];
+      const livePills = activeSess.map(
+        s => `<span class="pill ok">LIVE: ${esc(s.accelerator)} (${esc(s.shape || 'GPU')})</span>`
+      ).join(' ');
+      const idlePaidPill = (isPaid && live && p.authenticated && !activeSess.length)
+        ? '<span class="pill">No Active Browser GPU</span>'
+        : '';
+      const discEp = activeSess.length === 1 ? (activeSess[0].endpoint || '') : '';
+      const discBtn = activeSess.length
+        ? `<button type="button" class="danger sm" onclick='disconnectPaidGpu(${JSON.stringify(p.name)}, ${JSON.stringify(discEp)})'>Disconnect GPU</button>`
+        : '';
+      return `
+        <div class="item" style="flex-wrap:wrap; gap:10px;">
+          <div style="flex:1; min-width:210px;">
+            <div><strong>${esc(p.name)}</strong> <span class="meta mono" style="margin-left:6px;">${esc(p.email || '(unknown email)')}</span></div>
+            <div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">${tierPill} ${authPill} ${livePills} ${idlePaidPill} ${proxyPill} ${dupTxt}</div>
+          </div>
+          <div class="toolbar">
+            ${discBtn}
+            <button type="button" class="sec sm" onclick='toggleAccountTier(${JSON.stringify(p.name)}, ${JSON.stringify(nextTier)})'>Set ${isPaid ? 'Free' : 'Paid'}</button>
+            <button type="button" class="sec sm" onclick='setAccountProxy(${JSON.stringify(p.name)}, ${JSON.stringify(nextProxy)})'>${p.has_proxy ? 'Direct IP' : 'Use KH Proxy'}</button>
+            ${p.name !== 'default' ? `<button type="button" class="danger sm" onclick='removeColabAccount(${JSON.stringify(p.name)})'>Remove</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<div class="meta">Pool error: ' + esc(err && err.message ? err.message : err) + '</div>';
+  }
+}
+
+async function savePoolSettings() {
+  const msg = document.getElementById('oauthMsg');
+  const chkDisc = document.getElementById('chkAutoDisconnect');
+  const chkFb = document.getElementById('chkFallbackT4');
+  const res = await fetch('/api/colab-pool/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      auto_disconnect_paid_gpu: chkDisc ? chkDisc.checked : true,
+      fallback_to_free_t4: chkFb ? chkFb.checked : true
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    msg.textContent = `Saved GPU settings: auto-disconnect=${data.auto_disconnect_paid_gpu ? 'ON' : 'OFF'}, T4 fallback=${data.fallback_to_free_t4 ? 'ON' : 'OFF'}.`;
+    toast('Saved GPU pool safeguards', 'ok');
+  } else {
+    msg.textContent = 'Settings error: ' + (data.error || res.status);
+  }
+}
+
+async function disconnectPaidGpu(name, endpoint = '') {
+  const msg = document.getElementById('oauthMsg');
+  msg.textContent = `Disconnecting runtime on '${name}'...`;
+  const res = await fetch('/api/colab-pool/disconnect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, endpoint })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    const n = Array.isArray(data.disconnected) ? data.disconnected.length : 0;
+    msg.textContent = `Disconnected ${n} runtime(s) on '${name}'.`;
+    toast(`Disconnected ${n} runtime(s) on ${name}`, 'ok');
+  } else {
+    msg.textContent = 'Disconnect error: ' + (data.error || res.status);
+  }
+  loadColabPool(true);
+}
+
+async function toggleAccountTier(name, tier) {
+  const msg = document.getElementById('oauthMsg');
+  const res = await fetch('/api/colab-pool/tier', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, tier })
+  });
+  const data = await res.json();
+  msg.textContent = res.ok
+    ? `Updated '${name}' to ${String(data.tier || tier).toUpperCase()} tier.`
+    : ('Tier update error: ' + (data.error || res.status));
+  loadColabPool();
+}
+
+async function setAccountProxy(name, proxy_url) {
+  const msg = document.getElementById('oauthMsg');
+  const res = await fetch('/api/colab-pool/proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, proxy_url })
+  });
+  const data = await res.json();
+  msg.textContent = res.ok
+    ? (data.has_proxy ? `Enabled allocation proxy (${data.proxy_url}) for '${name}'.` : `Switched '${name}' back to Direct IP.`)
+    : ('Proxy update error: ' + (data.error || res.status));
+  loadColabPool();
+}
+
+function removeColabAccount(name) {
+  askConfirm(
+    `Remove Account '${name}'`,
+    `Delete saved Colab OAuth profile '${name}' from the GPU pool?`,
+    async () => {
+      const msg = document.getElementById('oauthMsg');
+      const res = await fetch('/api/colab-pool/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      });
+      const data = await res.json();
+      msg.textContent = res.ok ? `Removed '${name}'.` : ('Remove error: ' + (data.error || res.status));
+      toast(res.ok ? `Removed '${name}'` : 'Remove failed', res.ok ? 'warn' : 'err');
+      loadColabPool();
+    },
+    'Remove'
+  );
+}
+
+async function startColabOAuth() {
+  const name = document.getElementById('oauthName').value.trim() || 'pro_chumlayan';
+  const tier = document.getElementById('oauthTier').value;
+  const proxy_url = document.getElementById('oauthProxy').value.trim();
+  const msg = document.getElementById('oauthMsg');
+  const step2 = document.getElementById('oauthStep2');
+  const linkBox = document.getElementById('oauthLinkBox');
+  msg.textContent = 'Generating Google sign-in link...';
+  const res = await fetch('/api/colab-pool/auth/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, tier, proxy_url })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    msg.textContent = 'OAuth start failed: ' + (data.error || res.status);
+    return;
+  }
+  linkBox.innerHTML = `<a class="pill ok" target="_blank" rel="noopener" href="${esc(data.auth_url)}">Open Google Sign-In (${esc(name)} · ${esc(tier.toUpperCase())}) ↗</a>`;
+  step2.style.display = 'block';
+  document.getElementById('oauthCode').value = '';
+  msg.textContent = 'Sign in with your Google account in the new tab, copy the authorization code, and paste it above.';
+}
+
+async function finishColabOAuth() {
+  const name = document.getElementById('oauthName').value.trim() || 'pro_chumlayan';
+  const code = document.getElementById('oauthCode').value.trim();
+  const msg = document.getElementById('oauthMsg');
+  if (!code) {
+    msg.textContent = 'Paste the Google authorization code first.';
+    return;
+  }
+  msg.textContent = 'Completing sign-in and detecting account email...';
+  const res = await fetch('/api/colab-pool/auth/finish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, code })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    msg.textContent = 'Sign-in failed: ' + (data.error || res.status);
+    return;
+  }
+  document.getElementById('oauthStep2').style.display = 'none';
+  msg.textContent = `Connected ${data.email || data.name} as ${String(data.tier || '').toUpperCase()} (${data.name}).`;
+  toast(`Connected ${data.email || data.name}`, 'ok');
+  loadColabPool();
+}
+
+function hydrateIncomingLink() {
+  const params = new URLSearchParams(location.search);
+  const title = (params.get('title') || '').trim();
+  const mediaId = (params.get('media_id') || params.get('imdb') || '').trim();
+  const autosubKey = (params.get('autosub_key') || '').trim();
+  if (title || mediaId || autosubKey) {
+    switchView('studio');
+    if (title) document.getElementById('title').value = title;
+    if (mediaId) {
+      document.getElementById('media_id').value = mediaId;
+      document.getElementById('movieQ').value = mediaId;
+      document.getElementById('q').value = mediaId;
+    } else if (title) {
+      document.getElementById('q').value = title;
+    }
+    if (autosubKey) document.getElementById('autosub_key').value = autosubKey;
+    const mType = mediaId && hasEpisodeSuffix(mediaId) ? 'series' : 'movie';
+    document.getElementById('mediaType').value = mType;
+    toggleEpisodeInput();
+    toast('Loaded from AutoSub Studio: ' + (title || mediaId), 'ok');
+    if (mediaId) {
+      loadMediaMeta(mediaId, mType);
+      loadStreams(mediaId, mType);
+    }
+    loadAutosub(false, title);
+    return;
+  }
+  const hash = location.hash.replace(/^#/, '');
+  if (VIEWS[hash]) switchView(hash, false);
+}
+
+function wireEvents() {
+  document.querySelectorAll('.nav-item').forEach(btn => {
+    btn.addEventListener('click', () => switchView(btn.dataset.nav));
+  });
+  document.getElementById('drawerToggle').onclick = () => setDrawer(!document.getElementById('sidebar').classList.contains('is-open'));
+  document.getElementById('drawerBackdrop').onclick = () => setDrawer(false);
+
+  const stremioBtn = document.getElementById('stremioUrl');
+  stremioBtn.querySelector('.txt').textContent = manifestFullUrl.replace(/^https?:\/\//, '');
+  stremioBtn.onclick = () => copyText(manifestFullUrl, 'Stremio Manifest URL');
+
+  document.getElementById('topRefreshBtn').onclick = () => {
+    if (currentView === 'queue') loadJobs(true);
+    else if (currentView === 'voices') loadVoiceBank();
+    else if (currentView === 'gpu') loadColabPool(true);
+    else loadJobs(true);
+    toast('Refreshed', 'ok');
+  };
+
+  document.getElementById('addonSource').onchange = onSourceChange;
+  document.getElementById('mediaType').onchange = toggleEpisodeInput;
+  document.getElementById('customAddonUrl').onchange = saveCustomAddon;
+  document.getElementById('mode').onchange = onModeChange;
+  document.getElementById('movieQ').onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); loadCatalog(); }
+  };
+  document.getElementById('btnCatalogSearch').onclick = () => loadCatalog();
+  document.getElementById('btnCatalogTrending').onclick = () => loadCatalog(true);
+  document.getElementById('btnFetchStreams').onclick = () => loadStreamsForCurrent();
+  document.getElementById('q').onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); loadAutosub(); }
+  };
+  document.getElementById('btnAutosubSearch').onclick = () => loadAutosub();
+  document.getElementById('btnPreviewCast').onclick = () => previewCast();
+  document.getElementById('jobForm').onsubmit = submitJob;
+  document.getElementById('btnRefreshJobs').onclick = () => loadJobs(true);
+  document.getElementById('btnRefreshVoices').onclick = () => loadVoiceBank();
+  document.getElementById('btnCheckLiveGpus').onclick = () => loadColabPool(true);
+  document.getElementById('chkAutoDisconnect').onchange = savePoolSettings;
+  document.getElementById('chkFallbackT4').onchange = savePoolSettings;
+  document.getElementById('btnStartOAuth').onclick = startColabOAuth;
+  document.getElementById('btnFinishOAuth').onclick = finishColabOAuth;
+
+  document.getElementById('btnOpenInAutosub').onclick = () => {
+    const mid = document.getElementById('media_id').value.trim();
+    const url = getPeerUrl() + (mid ? '/?imdb=' + encodeURIComponent(mid) : '/');
+    window.open(url, '_blank', 'noopener');
+  };
+
+  document.querySelectorAll('#queueFilterTabs .seg-btn').forEach(btn => {
+    btn.onclick = () => {
+      queueFilter = btn.dataset.qfilter || 'all';
+      document.querySelectorAll('#queueFilterTabs .seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+      renderJobsList();
+    };
+  });
+
+  document.querySelectorAll('#vbTabs .seg-btn').forEach(btn => {
+    btn.onclick = () => {
+      vbActiveTab = btn.dataset.vbtab || 'roles';
+      document.querySelectorAll('#vbTabs .seg-btn').forEach(b => b.classList.toggle('is-active', b === btn));
+      renderVoiceBank();
+    };
+  });
+  document.getElementById('vbSearch').oninput = () => renderVoiceBank();
+
+  // Peer modal
+  document.getElementById('peerCfgBtn').onclick = () => {
+    document.getElementById('peerUrlInput').value = getPeerUrl();
+    openModal('peerUrlModal');
+    document.getElementById('peerUrlInput').focus();
+  };
+  document.getElementById('peerCloseBtn').onclick = closeAllModals;
+  document.getElementById('peerResetBtn').onclick = () => {
+    localStorage.removeItem(PEER_STORAGE_KEY);
+    syncPeerLinks();
+    closeAllModals();
+    toast('Reset AutoSub URL to default', 'ok');
+  };
+  document.getElementById('peerSaveBtn').onclick = () => {
+    const val = document.getElementById('peerUrlInput').value.trim().replace(/\/+$/, '');
+    if (val && !/^https?:\/\//i.test(val)) {
+      toast('Enter a valid http:// or https:// URL', 'err');
+      return;
+    }
+    if (val) localStorage.setItem(PEER_STORAGE_KEY, val);
+    else localStorage.removeItem(PEER_STORAGE_KEY);
+    syncPeerLinks();
+    closeAllModals();
+    toast('Saved AutoSub Studio URL', 'ok');
+  };
+
+  // Confirm modal
+  document.getElementById('confirmCloseBtn').onclick = () => { pendingConfirmFn = null; closeAllModals(); };
+  document.getElementById('confirmCancelBtn').onclick = () => { pendingConfirmFn = null; closeAllModals(); };
+  document.getElementById('confirmOkBtn').onclick = async () => {
+    const fn = pendingConfirmFn;
+    pendingConfirmFn = null;
+    closeAllModals();
+    if (fn) await fn();
+  };
+
+  document.querySelectorAll('.modal-overlay').forEach(ov => {
+    ov.addEventListener('click', e => {
+      if (e.target === ov) closeAllModals();
+    });
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      closeAllModals();
+      setDrawer(false);
+      return;
+    }
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (['input', 'textarea', 'select'].includes(tag) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const map = { '1': 'studio', '2': 'queue', '3': 'voices', '4': 'gpu' };
+    if (map[e.key]) switchView(map[e.key]);
+  });
+}
+
+const savedCustom = localStorage.getItem('khmer_autodub_custom_addon') || '';
+if (savedCustom) document.getElementById('customAddonUrl').value = savedCustom;
+
+syncPeerLinks();
+wireEvents();
+hydrateIncomingLink();
+
+loadAddons();
+loadCatalog(true);
+loadAutosub();
+loadJobs();
+loadVoiceBank();
+loadColabPool(true);
+setInterval(loadJobs, 5000);
