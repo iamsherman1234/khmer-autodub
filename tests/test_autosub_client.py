@@ -211,6 +211,99 @@ class TestAutosubClient(unittest.TestCase):
             {(1000, 2500): "You okay?", (3000, 4500): "I am fine"},
         )
 
+    def test_ensure_khmer_subtitle_repairs_needs_review_and_resolves_residuals(self) -> None:
+        from autosub_client import sanitize_khmer_draft_for_review
+
+        # Lao Nikhahit (\u0ecd) repaired to Khmer (\u17c6) and Thai characters stripped
+        cleaned = sanitize_khmer_draft_for_review(
+            "គាត់\u0e04\u0e07\u0e40\u0e2b\u0e07\u0e32ព្រោះតែឡេណ\u0ecdលែងគ្នា",
+            "I think he's just lonely since Lenore left.",
+        )
+        self.assertEqual(cleaned, "គាត់ព្រោះតែឡេណ\u17c6លែងគ្នា")
+
+        # 1) First NEEDS_REVIEW triggers /repair pass and succeeds cleanly
+        client1 = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        statuses1 = iter(
+            [
+                {"id": "job_nr1", "state": "NEEDS_REVIEW", "progress": 139},
+                {"id": "job_nr1", "state": "COMPLETED", "progress": 140, "result": "k_repaired_1"},
+            ]
+        )
+        posts1: list[str] = []
+
+        def fake_post1(path: str, payload: dict) -> bytes:
+            posts1.append(path)
+            if path == "/api/prewarm":
+                return b'{"id":"job_nr1","state":"QUEUED"}'
+            if path == "/api/jobs/job_nr1/repair":
+                return b'{"changed":true}'
+            raise AssertionError(f"Unexpected POST {path}")
+
+        with (
+            patch.object(client1, "_post_json", side_effect=fake_post1),
+            patch.object(client1, "_get", side_effect=lambda _p: json.dumps(next(statuses1)).encode("utf-8")),
+        ):
+            key1 = client1.ensure_khmer_subtitle(
+                "vidsub:tmdb_1381273_s2",
+                poll_interval=0.0,
+                srt_text="1\n00:00:01,000 --> 00:00:02,000\nHi\n",
+                skip_cache=True,
+            )
+        self.assertEqual(key1, "k_repaired_1")
+        self.assertEqual(posts1, ["/api/prewarm", "/api/jobs/job_nr1/repair"])
+
+        # 2) Persistent NEEDS_REVIEW after /repair resolves remaining cue via /review + LLM fallback
+        client2 = AutosubClient(base_url="http://127.0.0.1:7205", admin_token="tok")
+        statuses2 = iter(
+            [
+                {"id": "job_nr2", "state": "NEEDS_REVIEW", "progress": 139},
+                {"id": "job_nr2", "state": "NEEDS_REVIEW", "progress": 139},
+            ]
+        )
+        posts2: list[tuple[str, dict]] = []
+
+        def fake_post2(path: str, payload: dict) -> bytes:
+            posts2.append((path, payload))
+            if path == "/api/prewarm":
+                return b'{"id":"job_nr2","state":"QUEUED"}'
+            if path == "/api/jobs/job_nr2/repair":
+                return b'{"changed":true}'
+            if path == "/api/jobs/job_nr2/review":
+                return json.dumps({"state": "COMPLETED", "remaining": 0, "result": "k_reviewed_2"}).encode("utf-8")
+            raise AssertionError(f"Unexpected POST {path}")
+
+        def fake_get2(path: str) -> bytes:
+            if path == "/api/jobs/job_nr2/review?after=0":
+                return json.dumps(
+                    {
+                        "remaining": 1,
+                        "cue": {"id": 114, "text": "I think he's just lonely since Lenore left."},
+                        "draft": "គាត់คงเหงាព្រោះតែឡេណ\u0ecdលែងគ្នាទៅហ្នឹង។",
+                        "issue": "review_foreign_script",
+                        "previous": "Why is he coming now?!",
+                        "following": "The divorce is getting to him.",
+                        "revision": "rev123",
+                    }
+                ).encode("utf-8")
+            return json.dumps(next(statuses2)).encode("utf-8")
+
+        with (
+            patch.object(client2, "_post_json", side_effect=fake_post2),
+            patch.object(client2, "_get", side_effect=fake_get2),
+            patch.object(client2, "_translate_single_cue_via_llm", return_value="ខ្ញុំគិតថាគាត់ឯកាតាំងពីឡេណំចាកចេញទៅ។"),
+        ):
+            key2 = client2.ensure_khmer_subtitle(
+                "vidsub:tmdb_1381273_s2",
+                poll_interval=0.0,
+                srt_text="1\n00:00:01,000 --> 00:00:02,000\nHi\n",
+                skip_cache=True,
+            )
+        self.assertEqual(key2, "k_reviewed_2")
+        self.assertEqual(posts2[-1][0], "/api/jobs/job_nr2/review")
+        self.assertEqual(posts2[-1][1]["cue"], 114)
+        self.assertEqual(posts2[-1][1]["revision"], "rev123")
+        self.assertEqual(posts2[-1][1]["text"], "ខ្ញុំគិតថាគាត់ឯកាតាំងពីឡេណំចាកចេញទៅ។")
+
 
 if __name__ == "__main__":
     unittest.main()
