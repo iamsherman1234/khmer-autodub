@@ -213,8 +213,11 @@
                   <div>
                     <label for="subtitle_source">Subtitle Source</label>
                     <select id="subtitle_source">
-                      <option value="autosub" selected>AutoSub / OpenSubtitles (Fast)</option>
-                      <option value="transcribe">Transcribe Audio (Whisper + WavLM)</option>
+                      <option value="video-auto" selected>Video-Sync Auto (Embedded Sub → Force-Sync → Translate)</option>
+                      <option value="video-extract">Extract Embedded Sub from Video → Translate</option>
+                      <option value="autosub-sync">Force-Sync AutoSub / OpenSubtitles to Video</option>
+                      <option value="autosub">AutoSub / OpenSubtitles (Raw Timestamps)</option>
+                      <option value="transcribe">Transcribe Audio on Colab (Whisper + WavLM)</option>
                     </select>
                   </div>
                   <div>

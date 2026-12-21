@@ -58,6 +58,11 @@ from media_utils import (
 )
 from srt_utils import load_subtitles
 from stremio_addon_client import StremioAddonClient
+from sub_sync import (
+    VALID_SUBTITLE_SOURCES,
+    VIDEO_LOCKED_SUBTITLE_SOURCES,
+    resolve_video_synced_khmer_srt,
+)
 
 DEFAULT_COLAB_BIN = "/home/ubuntu/sandbox/colab-cli-test/bin/colab"
 DEFAULT_ENV_PATH = ROOT_DIR / ".env"
@@ -635,6 +640,8 @@ def load_or_build_cast_plan(
     on_progress=None,
     media_id: str = "",
     acoustic_diarize: dict | None = None,
+    source_cue_map_override: dict[tuple[int, int], str] | None = None,
+    allow_shared_plan: bool = True,
 ) -> Path:
     """Reuse local or khmer-autosub-addon cast plan for the same SRT, or tag and share it."""
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -653,7 +660,9 @@ def load_or_build_cast_plan(
             metadata_cast = None
 
     source_cue_map: dict[tuple[int, int], str] = {}
-    if autosub_key:
+    if source_cue_map_override is not None:
+        source_cue_map = dict(source_cue_map_override)
+    elif autosub_key:
         try:
             source_cue_map = AutosubClient().export_source_cue_map(autosub_key)
         except Exception:
@@ -713,7 +722,7 @@ def load_or_build_cast_plan(
         except ValueError:
             pass
 
-    if autosub_key and max_seconds is None:
+    if allow_shared_plan and autosub_key and max_seconds is None:
         shared = AutosubClient().get_cast_plan(autosub_key)
         if shared and not _is_generic_stale_shared_plan(shared, metadata_cast):
             spk_map = shared["speaker_to_archetype"]
@@ -756,7 +765,7 @@ def load_or_build_cast_plan(
         "deliveries": tagged_delivs,
     }
     cache_file.write_text(json.dumps(plan_obj, ensure_ascii=False), encoding="utf-8")
-    if autosub_key and max_seconds is None:
+    if allow_shared_plan and autosub_key and max_seconds is None:
         AutosubClient().save_cast_plan(autosub_key, plan_obj)
     return _finalize_cast_out(plan_obj)
 
@@ -1422,6 +1431,8 @@ def main() -> None:
     parser.add_argument("--autosub-key", help="Export Khmer SRT directly from khmer-autosub-addon cache_key")
     parser.add_argument("--autosub-query", help="Export top matching Khmer SRT from khmer-autosub-addon by title/IMDb")
     parser.add_argument("--transcribe-first", action="store_true", help="Transcribe vocals on Colab T4 (Whisper + WavLM) and translate via AutoSub before dubbing")
+    parser.add_argument("--subtitle-source", default="autosub", choices=list(VALID_SUBTITLE_SOURCES), help="Subtitle acquisition/sync mode (default: autosub)")
+    parser.add_argument("--sync-sub", action="store_true", help="Force-sync external/cached AutoSub subtitles against video timeline before dubbing")
     parser.add_argument("--output", help="Local output file path (.mp4/.mkv/.mka)")
     parser.add_argument("--session", default="autodub", help="Colab session name")
     parser.add_argument("--gpu", default="T4", help="Colab GPU type (default: T4, or AUTO for Best -> T4)")
@@ -1552,7 +1563,51 @@ def main() -> None:
 
         acoustic_diarize: dict | None = None
         resolved_autosub_key = args.autosub_key
-        if args.transcribe_first and not (args.srt or args.autosub_key):
+        warped_source_cue_map: dict[tuple[int, int], str] | None = None
+        allow_shared_cast_plan = True
+        effective_sub_source = (
+            "transcribe"
+            if args.transcribe_first
+            else ("autosub-sync" if args.sync_sub and args.subtitle_source == "autosub" else args.subtitle_source)
+        )
+        run_asr_fallback = False
+        srt_local: Path | None = None
+
+        if args.srt:
+            srt_local = resolve_subtitle_file(args, tmp_dir)
+        elif effective_sub_source in VIDEO_LOCKED_SUBTITLE_SOURCES:
+            if local_source_vid is None:
+                raise RuntimeError(f"--subtitle-source {effective_sub_source} requires VPS FFmpeg/ffprobe video access")
+            _wp, story_ctx = _build_metadata_hints(
+                args.media_id, args.autosub_query or Path(args.video).stem
+            )
+            sync_res = resolve_video_synced_khmer_srt(
+                video_path=local_source_vid,
+                audio_path=local_audio_m4a,
+                subtitle_source=effective_sub_source,
+                media_id=args.media_id,
+                autosub_key=args.autosub_key or "",
+                autosub_query=args.autosub_query or "",
+                audio_lang=args.audio_lang,
+                max_seconds=args.max_seconds,
+                tmp_dir=tmp_dir,
+                cache_dir=DEFAULT_CACHE_DIR,
+                story_ctx=story_ctx,
+            )
+            if sync_res is not None:
+                srt_local = Path(sync_res["srt_path"])
+                resolved_autosub_key = str(sync_res.get("autosub_key") or "")
+                if sync_res.get("was_warped_in_place"):
+                    allow_shared_cast_plan = False
+                    warped_source_cue_map = sync_res.get("source_cue_map") or {}
+            else:
+                print(
+                    "[sub-sync] No embedded or external subtitles found; falling back to Colab Whisper ASR...",
+                    flush=True,
+                )
+                run_asr_fallback = True
+
+        if srt_local is None and ((effective_sub_source == "transcribe" and not args.autosub_key) or run_asr_fallback):
             if local_audio_m4a is None:
                 raise RuntimeError("--transcribe-first requires VPS FFmpeg/ffprobe audio extraction")
             whisper_prompt, story_ctx = _build_metadata_hints(
@@ -1589,7 +1644,7 @@ def main() -> None:
             srt_local = tmp_dir / "autosub_transcribed.km.srt"
             srt_local.write_text(client.export_subtitle(resolved_autosub_key, ext="srt"), encoding="utf-8")
             print(f"[autosub] Translated Whisper SRT -> key={resolved_autosub_key}", flush=True)
-        else:
+        elif srt_local is None:
             srt_local = resolve_subtitle_file(args, tmp_dir)
 
         cast_plan_local: Path | None = None
@@ -1609,6 +1664,8 @@ def main() -> None:
                 cast_overrides=parsed_overrides,
                 media_id=args.media_id,
                 acoustic_diarize=acoustic_diarize,
+                source_cue_map_override=warped_source_cue_map,
+                allow_shared_plan=allow_shared_cast_plan,
             )
 
         remote_dir = "/content/autodub"

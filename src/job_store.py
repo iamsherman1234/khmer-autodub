@@ -121,7 +121,7 @@ class JobStore:
             raise ValueError(f"Unsupported output_format: {output_format}")
         if voice_profile not in {"auto", "animation", "human"}:
             raise ValueError(f"Unsupported voice_profile: {voice_profile}")
-        if subtitle_source not in {"autosub", "transcribe"}:
+        if subtitle_source not in {"autosub", "video-auto", "video-extract", "autosub-sync", "transcribe"}:
             raise ValueError(f"Unsupported subtitle_source: {subtitle_source}")
         clean_lang = (audio_lang or "eng").strip().lower() or "eng"
         if not re.match(r"^[a-z]{2,4}$", clean_lang):

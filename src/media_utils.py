@@ -249,6 +249,24 @@ def _pick_usable_download(candidates: list[Path], returncode: int) -> Path | Non
     return None
 
 
+def _save_manifest_sidecar_sub(tmp_dir: Path, dest: Path) -> Path | None:
+    """Persist the largest downloaded SRT/VTT sidecar alongside `dest` if manifest included one."""
+    subs = [
+        p
+        for p in tmp_dir.rglob("*")
+        if p.is_file() and p.suffix.lower() in {".srt", ".vtt"} and p.stat().st_size > 0
+    ]
+    if not subs:
+        return None
+    best = max(subs, key=lambda p: p.stat().st_size)
+    sidecar = dest.with_name(f"{dest.name}.sidecar{best.suffix.lower()}")
+    try:
+        shutil.copy2(best, sidecar)
+        return sidecar
+    except OSError:
+        return None
+
+
 def _download_manifest_stream(url: str, dest: Path) -> Path:
     """Download HLS (.m3u8) or DASH (.mpd) using N_m3u8DL-RE -> yt-dlp -> ffmpeg."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -287,6 +305,7 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
             chosen = _pick_usable_download(list(tmp_dir.glob("stream*")), res.returncode)
             if chosen is not None:
                 shutil.move(str(chosen), str(dest))
+                _save_manifest_sidecar_sub(tmp_dir, dest)
                 return dest
             print(f"[video] N_m3u8DL-RE failed (exit {res.returncode}); falling back...", flush=True)
 
@@ -301,6 +320,7 @@ def _download_manifest_stream(url: str, dest: Path) -> Path:
                 if res.returncode != 0:
                     print(f"[video] Keeping verified merged yt-dlp file despite exit {res.returncode}.", flush=True)
                 shutil.move(str(chosen), str(dest))
+                _save_manifest_sidecar_sub(tmp_dir, dest)
                 return dest
 
     print("[video] Falling back to FFmpeg stream copy...", flush=True)
@@ -764,7 +784,7 @@ def cleanup_stale_files(
     removed = 0
 
     if cache_dir.exists():
-        for pattern in ("src_*", "ckpt_*", "audio_*", "shard_*", "asr_*", "dub_*"):
+        for pattern in ("src_*", "ckpt_*", "audio_*", "shard_*", "asr_*", "dub_*", "speech_env_*", "vidsync_*"):
             for p in cache_dir.glob(pattern):
                 if p.is_file() and p.stat().st_mtime < src_cutoff:
                     p.unlink(missing_ok=True)

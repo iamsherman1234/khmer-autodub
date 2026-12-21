@@ -27,6 +27,7 @@ RUNNER_PATH = ROOT_DIR / "src" / "vps_run_colab.py"
 _TTS_PROGRESS_RE = re.compile(r"\[tts\]\s+Synthesized\s+(\d+)/(\d+)\s+cues")
 _CAST_MAP_RE = re.compile(r"\[(?:llm-cast|cast|diarize)\].*?(\{.*\})")
 _PD_URL_RE = re.compile(r"Pixeldrain URL:\s*(https://pixeldrain\.com/u/(\S+))")
+_AUTOSUB_KEY_RE = re.compile(r"\[(?:autosub|sub-sync|sub-extract)\][^\n]*?\bkey=([0-9a-f]{16,64})\b")
 _ALLOC_GPU_RE = re.compile(
     r"\[pool\]\s+(?:Allocated\s+(T4|L4|A100|G4|H100)\s+runtime|"
     r".*?connected fallback\s+'(T4|L4|A100|G4|H100)'\s+runtime|"
@@ -114,7 +115,7 @@ class DubQueueWorker:
         try:
             autosub_key = str(job.get("autosub_key") or "").strip()
             subtitle_source = str(job.get("subtitle_source") or "autosub").strip().lower()
-            if not autosub_key and subtitle_source != "transcribe":
+            if not autosub_key and subtitle_source == "autosub":
                 media_id = str(job.get("media_id") or "").strip()
                 base_id, has_ep = split_media_base_and_episode(media_id)
                 media_type = "series" if has_ep else "movie"
@@ -191,7 +192,9 @@ class DubQueueWorker:
                 requested_paid_gpu and pool_settings.get("fallback_to_free_t4", True)
             ):
                 cmd.append("--fallback-free-t4")
-            if autosub_key and subtitle_source != "transcribe":
+            if subtitle_source != "autosub":
+                cmd.extend(["--subtitle-source", subtitle_source])
+            if autosub_key and subtitle_source not in {"transcribe", "video-extract"}:
                 cmd.extend(["--autosub-key", autosub_key])
             if subtitle_source == "transcribe":
                 cmd.append("--transcribe-first")
@@ -242,8 +245,10 @@ class DubQueueWorker:
 
                 if "[asr]" in line or "[asr-setup]" in line or "[asr-diarize]" in line:
                     updates["state"] = "TRANSCRIBING"
-                elif "[autosub]" in line:
+                elif "[autosub]" in line or "[sub-extract]" in line or "[sub-sync]" in line:
                     updates["state"] = "TRANSLATING_SUB"
+                elif "[llm-cast]" in line:
+                    updates["state"] = "TAGGING"
                 elif (
                     "[colab] Creating session" in line
                     or "[tts] Loading" in line
@@ -306,6 +311,10 @@ class DubQueueWorker:
                                 self.store.save_series_cast(media_id_str, to_save, merge=False)
                     except (ValueError, SyntaxError):
                         pass
+
+                m_sub = _AUTOSUB_KEY_RE.search(line)
+                if m_sub:
+                    updates["autosub_key"] = m_sub.group(1)
 
                 m_pd = _PD_URL_RE.search(line)
                 if m_pd:
