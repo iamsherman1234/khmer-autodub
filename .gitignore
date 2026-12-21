@@ -13,3 +13,10 @@ build/
 *.aac
 *.mp3
 *.log
+training/dataset/
+training/artifacts/
+*.safetensors
+*.ckpt
+*.pth
+*.tar.gz
+*.zip

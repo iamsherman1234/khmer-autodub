@@ -427,7 +427,7 @@ def _guess_archetype(f0: float, kind: str) -> str:
     return "female_child"
 
 
-def stage_clone() -> None:
+def stage_clone(model_id: str = "ravuthz/VoxCPM2-khmer") -> None:
     import numpy as np
     import soundfile as sf
     import torch
@@ -439,7 +439,7 @@ def stage_clone() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    model = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, device=device)
+    model = VoxCPM.from_pretrained(model_id, load_denoiser=False, device=device)
     sr = getattr(getattr(model, "tts_model", None), "sample_rate", 48000)
 
     cloned_meta: dict[str, list[dict]] = {"animation": [], "human": []}
@@ -491,15 +491,55 @@ def stage_clone() -> None:
     (out_dir / "cloned.json").write_text(json.dumps(cloned_meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def stage_direct_reference() -> None:
+    """Keep real 1st-generation Demucs-separated KHDiamond actor composite WAVs without re-synthesis."""
+    import numpy as np
+    import soundfile as sf
+
+    refs_root = Path("/content/autodub/khd_clean_actors")
+    meta = json.loads((refs_root / "actors.json").read_text(encoding="utf-8"))
+    out_dir = Path("/content/autodub/khd_cloned")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    direct_meta: dict[str, list[dict]] = {"animation": [], "human": []}
+    for kind in ("animation", "human"):
+        for item in meta.get(kind, []):
+            ref_wav = Path(item["best_path"])
+            if not ref_wav.is_file():
+                continue
+            wav, sr = sf.read(ref_wav, dtype="float32")
+            if wav.ndim > 1:
+                wav = wav.mean(axis=1)
+            final_wav = normalize_audio_rms(wav, target_db=-20.0, peak_limit=0.85)
+            out_name = item["raw_file"].replace(".wav", "_direct.wav")
+            sf.write(out_dir / out_name, final_wav, sr)
+            row = dict(item)
+            row["guessed_archetype"] = str(item.get("archetype") or _guess_archetype(item["median_f0"], kind))
+            row["clone_file"] = out_name
+            row["direct_reference"] = True
+            row["cloned_f0_hz"] = round(float(item.get("median_f0") or 0.0), 1)
+            row["band_dist"] = round(float(_f0_band_distance(row["guessed_archetype"], row["cloned_f0_hz"])), 1)
+            direct_meta[kind].append(row)
+            print(
+                f"[direct] {item['raw_file']} -> {out_name} (F0={row['cloned_f0_hz']}Hz, {row['guessed_archetype']})",
+                flush=True,
+            )
+    (out_dir / "cloned.json").write_text(json.dumps(direct_meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", choices=["extract", "clone"], required=True)
+    parser.add_argument("--stage", choices=["extract", "clone", "direct"], required=True)
+    parser.add_argument("--direct-reference", action="store_true", help="Export real 1st-gen KHDiamond WAVs instead of synthetic cloning")
+    parser.add_argument("--model", default="ravuthz/VoxCPM2-khmer", help="VoxCPM2 model ID for synthetic clone stage")
     args = parser.parse_args()
     ensure_clone_deps()
     if args.stage == "extract":
         stage_extract()
+    elif args.stage == "direct" or args.direct_reference:
+        stage_direct_reference()
     else:
-        stage_clone()
+        stage_clone(model_id=args.model)
 
 
 if __name__ == "__main__":

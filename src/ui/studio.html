@@ -243,12 +243,21 @@
                   <div>
                     <label for="gpu">Colab GPU Runtime</label>
                     <select id="gpu">
-                      <option value="T4" selected>Free Pool — T4 (0 Credits)</option>
+                      <option value="AUTO" selected>Auto-Select — Best → T4 (H100 → G4 → A100 → L4 → T4)</option>
+                      <option value="T4">Free Pool — T4 (0 Credits)</option>
                       <option value="L4">Paid Turbo — L4 (~2.5× Faster)</option>
                       <option value="A100">Paid Ultra — A100 (~3.5× Faster)</option>
                       <option value="G4">Paid Blackwell — G4 96GB (~4.5×)</option>
+                      <option value="H100">Paid Extreme — H100 80GB (~5×)</option>
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label for="colab_account">Colab Account Target</label>
+                  <select id="colab_account">
+                    <option value="" selected>Auto Pool (Rotate by Tier)</option>
+                  </select>
                 </div>
 
                 <details class="form-section" open>

@@ -652,6 +652,24 @@ class TestDashboardServer(unittest.TestCase):
                         self.assertEqual(gr.status, 201)
                         self.assertEqual(json.loads(gr.read().decode())["gpu"], "G4")
 
+                    auto_req = urllib.request.Request(
+                        f"{base}/api/jobs",
+                        data=json.dumps({
+                            "title": "Auto Best->T4 Pinned Test",
+                            "media_id": "tt0864835",
+                            "video_url": "https://cdn.example/auto.mp4",
+                            "gpu": "AUTO",
+                            "colab_account": "pro_chumlayan",
+                        }).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(auto_req) as ar:
+                        self.assertEqual(ar.status, 201)
+                        adata = json.loads(ar.read().decode())
+                        self.assertEqual(adata["gpu"], "AUTO")
+                        self.assertEqual(adata["colab_account"], "pro_chumlayan")
+
                     bad_gpu_req = urllib.request.Request(
                         f"{base}/api/jobs",
                         data=json.dumps({
@@ -791,6 +809,41 @@ class TestDashboardServer(unittest.TestCase):
             assert done2 is not None
             self.assertEqual(done2["gpu"], "T4")
             self.assertEqual(done2["state"], "COMPLETED")
+
+            # AUTO + pinned colab_account: passes --colab-account, updates gpu from [pool] log, and disconnects only pinned account
+            auto_job = store.enqueue(
+                title="Auto Pinned Movie",
+                autosub_key="k3",
+                video_url="https://cdn.example/c.mp4",
+                gpu="AUTO",
+                colab_account="pro_chumlayan",
+            )
+            claimed3 = store.claim_next_queued()
+            assert claimed3 is not None
+            cmds_auto: list[list[str]] = []
+
+            def fake_popen_auto(cmd, **_kw):
+                cmds_auto.append(cmd)
+                return _FakePopen([
+                    "[pool] 'AUTO' capacity unavailable; connected fallback 'L4' runtime on 'pro_chumlayan'\n",
+                    "Pixeldrain URL: https://pixeldrain.com/u/AUTOL499\n",
+                ])
+
+            with (
+                patch("dub_queue_worker.subprocess.Popen", side_effect=fake_popen_auto),
+                patch.object(pool, "disconnect_account_sessions", return_value=["ep-pro-1"]) as mock_disc_acct,
+                patch.object(pool, "disconnect_all_paid_sessions") as mock_disc_all,
+            ):
+                worker._process_job(claimed3)
+            self.assertIn("--colab-account", cmds_auto[0])
+            self.assertIn("pro_chumlayan", cmds_auto[0])
+            self.assertIn("--fallback-free-t4", cmds_auto[0])
+            mock_disc_acct.assert_called_once_with("pro_chumlayan", "colab")
+            mock_disc_all.assert_not_called()
+            done3 = store.get(auto_job["id"])
+            assert done3 is not None
+            self.assertEqual(done3["gpu"], "L4")
+            self.assertEqual(done3["state"], "COMPLETED")
 
     def test_mux_stage_signed_byte_range_and_security(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

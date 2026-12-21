@@ -27,6 +27,12 @@ RUNNER_PATH = ROOT_DIR / "src" / "vps_run_colab.py"
 _TTS_PROGRESS_RE = re.compile(r"\[tts\]\s+Synthesized\s+(\d+)/(\d+)\s+cues")
 _CAST_MAP_RE = re.compile(r"\[(?:llm-cast|cast|diarize)\].*?(\{.*\})")
 _PD_URL_RE = re.compile(r"Pixeldrain URL:\s*(https://pixeldrain\.com/u/(\S+))")
+_ALLOC_GPU_RE = re.compile(
+    r"\[pool\]\s+(?:Allocated\s+(T4|L4|A100|G4|H100)\s+runtime|"
+    r".*?connected fallback\s+'(T4|L4|A100|G4|H100)'\s+runtime|"
+    r"[Aa]ttached to existing browser\s+'?(T4|L4|A100|G4|H100)'?\s+runtime|"
+    r".*?attached to existing browser\s+'?(T4|L4|A100|G4|H100)'?\s+runtime)"
+)
 
 
 def _safe_slug(text: str) -> str:
@@ -152,8 +158,9 @@ class DubQueueWorker:
                 return
 
             requested_gpu = str(job.get("gpu") or "T4").strip().upper() or "T4"
-            requested_paid_gpu = requested_gpu in PAID_ONLY_GPUS
+            requested_paid_gpu = requested_gpu in PAID_ONLY_GPUS or requested_gpu == "AUTO"
             ran_on_paid_gpu = requested_paid_gpu
+            pinned_account = str(job.get("colab_account") or "").strip()
             pool_settings = self.pool.get_settings()
 
             cmd = [
@@ -178,7 +185,11 @@ class DubQueueWorker:
                 requested_gpu,
                 "--upload-pixeldrain",
             ]
-            if requested_paid_gpu and pool_settings.get("fallback_to_free_t4", True):
+            if pinned_account:
+                cmd.extend(["--colab-account", pinned_account])
+            if requested_gpu == "AUTO" or (
+                requested_paid_gpu and pool_settings.get("fallback_to_free_t4", True)
+            ):
                 cmd.append("--fallback-free-t4")
             if autosub_key and subtitle_source != "transcribe":
                 cmd.extend(["--autosub-key", autosub_key])
@@ -250,6 +261,13 @@ class DubQueueWorker:
                 if "auto-falling back to Free T4 Pool" in line:
                     ran_on_paid_gpu = False
                     updates["gpu"] = "T4"
+                else:
+                    m_gpu = _ALLOC_GPU_RE.search(line)
+                    if m_gpu:
+                        actual_gpu = next((g for g in m_gpu.groups() if g), "")
+                        if actual_gpu:
+                            updates["gpu"] = actual_gpu
+                            ran_on_paid_gpu = actual_gpu in PAID_ONLY_GPUS
 
                 m_tts = _TTS_PROGRESS_RE.search(line)
                 if m_tts:
@@ -300,7 +318,7 @@ class DubQueueWorker:
             latest = self.store.get(job_id)
             if latest and latest["state"] == "CANCELLED":
                 if requested_paid_gpu and ran_on_paid_gpu and not self._stop_event.is_set():
-                    self._maybe_auto_disconnect_paid(job_id, tail)
+                    self._maybe_auto_disconnect_paid(job_id, tail, pinned_account=pinned_account)
                 return
 
             if rc == 0 and pixeldrain_id:
@@ -329,7 +347,7 @@ class DubQueueWorker:
                     log_tail="\n".join(tail),
                 )
             if requested_paid_gpu and ran_on_paid_gpu and not self._stop_event.is_set():
-                self._maybe_auto_disconnect_paid(job_id, tail)
+                self._maybe_auto_disconnect_paid(job_id, tail, pinned_account=pinned_account)
         except Exception as exc:
             latest = self.store.get(job_id)
             if latest and latest["state"] == "CANCELLED":
@@ -341,14 +359,20 @@ class DubQueueWorker:
                 self._active_job_id = None
             time.sleep(0.2)
 
-    def _maybe_auto_disconnect_paid(self, job_id: str, tail: deque[str]) -> None:
+    def _maybe_auto_disconnect_paid(
+        self, job_id: str, tail: deque[str], *, pinned_account: str = ""
+    ) -> None:
         """Disconnect Paid Colab GPU runtimes when queue empties and auto-disconnect is enabled."""
         try:
             if not self.pool.get_settings().get("auto_disconnect_paid_gpu", True):
                 return
             if self.store.has_active_or_queued_paid_jobs():
                 return
-            disc = self.pool.disconnect_all_paid_sessions(self.colab_bin)
+            if pinned_account:
+                eps = self.pool.disconnect_account_sessions(pinned_account, self.colab_bin)
+                disc = {pinned_account: eps} if eps else {}
+            else:
+                disc = self.pool.disconnect_all_paid_sessions(self.colab_bin)
             if disc:
                 summary = ", ".join(f"{acct} ({len(eps)})" for acct, eps in disc.items())
                 tail.append(

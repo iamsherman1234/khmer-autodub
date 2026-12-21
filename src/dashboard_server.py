@@ -1005,6 +1005,7 @@ def make_handler(
                         subtitle_source=subtitle_source,
                         audio_lang=str(body.get("audio_lang", "eng")),
                         gpu=str(body.get("gpu", "T4")),
+                        colab_account=str(body.get("colab_account", "")).strip(),
                     )
                     return self._send_json(201, job)
                 except (KeyError, TypeError, ValueError) as exc:

@@ -181,6 +181,7 @@ def run_khdiamond_clone(
     upload_pd: bool = True,
     candidate_prefix: str = "khdv2",
     pool_offset: int = 0,
+    direct_reference: bool = False,
 ) -> list[dict[str, Any]]:
     """Slice KHDiamond audio, run Voicebox-style extraction + VoxCPM2 cloning on Colab, and publish candidates."""
     if not sources:
@@ -262,7 +263,8 @@ def run_khdiamond_clone(
                 if hf_token
                 else ""
             )
-            for stage in ("extract", "clone"):
+            second_stage = "direct" if direct_reference else "clone"
+            for stage in ("extract", second_stage):
                 print(f"[khd] Running Colab --stage {stage} on '{prof.name}'...", flush=True)
                 runner = (
                     "import os, subprocess, sys\n"
@@ -346,6 +348,7 @@ def main() -> None:
     parser.add_argument("--no-pixeldrain", action="store_true", help="Skip Pixeldrain upload for candidates")
     parser.add_argument("--prefix", default="khdv2", help="Candidate tag prefix")
     parser.add_argument("--pool-offset", type=int, default=0, help="ColabPool starting account offset to avoid colliding with active dub jobs")
+    parser.add_argument("--direct-reference", action="store_true", help="Keep real 1st-gen Demucs-separated KHDiamond WAVs instead of synthetic VoxCPM2 re-cloning")
     args = parser.parse_args()
 
     sources: list[dict[str, str]] = []
@@ -368,6 +371,7 @@ def main() -> None:
         upload_pd=not args.no_pixeldrain,
         candidate_prefix=args.prefix,
         pool_offset=args.pool_offset,
+        direct_reference=args.direct_reference,
     )
     print(json.dumps(results, indent=2, ensure_ascii=False))
 

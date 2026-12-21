@@ -706,6 +706,7 @@ async function submitJob(ev) {
     output_format: document.getElementById('output_format').value,
     voice_profile: document.getElementById('voice_profile').value,
     gpu: document.getElementById('gpu').value,
+    colab_account: (document.getElementById('colab_account')?.value || '').trim(),
     subtitle_source: document.getElementById('subtitle_source').value,
     audio_lang: document.getElementById('audio_lang').value,
     steps: Number(document.getElementById('steps').value || 8),
@@ -798,6 +799,7 @@ function renderJobsList() {
     const isOpen = openLogs.has(j.id);
     const gpuTier = j.gpu || 'T4';
     const gpuPillCls = gpuTier === 'T4' ? 'cyan' : 'violet';
+    const acctChip = j.colab_account ? `<span class="pill">${esc(j.colab_account)}</span>` : '';
     return `
       <div class="job">
         <div class="job-top">
@@ -806,6 +808,7 @@ function renderJobsList() {
             <div class="meta mono" style="margin-top:3px;">${esc(j.media_id || j.id)} · ${esc(j.mode)} · ${esc(j.subtitle_source || 'autosub')} · ${esc(j.output_format)}</div>
           </div>
           <div class="toolbar">
+            ${acctChip}
             <span class="pill ${gpuPillCls}">${esc(gpuTier)}</span>
             <span class="badge ${esc(j.state)}">${esc(j.state)}${j.total_cues ? ` ${j.progress_cues}/${j.total_cues} (${pct}%)` : ''}</span>
           </div>
@@ -1037,6 +1040,20 @@ async function loadColabPool(live = true) {
     if (gpuBadge) {
       gpuBadge.style.display = liveCount > 0 ? 'inline-block' : 'none';
       gpuBadge.textContent = String(liveCount) + ' LIVE';
+    }
+
+    const acctSel = document.getElementById('colab_account');
+    if (acctSel && Array.isArray(profiles)) {
+      const prevVal = acctSel.value;
+      const authProfs = profiles.filter(p => p.authenticated);
+      acctSel.innerHTML = '<option value="">Auto Pool (Rotate by Tier)</option>' + authProfs.map(p => {
+        const tierTxt = String(p.tier || 'free').toUpperCase();
+        const emailTxt = p.email ? p.email + ' · ' : '';
+        return `<option value="${esc(p.name)}">${esc(p.name)} (${esc(emailTxt)}${esc(tierTxt)})</option>`;
+      }).join('');
+      if (prevVal && [...acctSel.options].some(o => o.value === prevVal)) {
+        acctSel.value = prevVal;
+      }
     }
 
     if (!Array.isArray(profiles) || !profiles.length) {

@@ -28,7 +28,13 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from autosub_client import AutosubClient
-from colab_pool import ColabPool, ColabProfile, find_duplicate_emails, safe_stop_colab_session
+from colab_pool import (
+    ColabPool,
+    ColabProfile,
+    colab_config_args,
+    find_duplicate_emails,
+    safe_stop_colab_session,
+)
 from env_utils import read_env_value
 from khmer_text import is_passthrough_vocal_cue
 from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
@@ -144,7 +150,7 @@ def run_colab_stream(
     cue_offset: int = 0,
     global_total_cues: int | None = None,
 ) -> None:
-    cmd = [colab_bin, *args]
+    cmd = [colab_bin, *colab_config_args(env), *args]
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE if stdin_text is not None else None,
@@ -269,7 +275,7 @@ def run_colab(
     retry_delay_s: float = 5.0,
     lost_grace_s: float = 2.0,
 ) -> None:
-    cmd = [colab_bin, *args]
+    cmd = [colab_bin, *colab_config_args(env), *args]
     attempts = max(1, retries)
     last_rc = 1
     for attempt in range(1, attempts + 1):
@@ -361,7 +367,7 @@ def download_file_chunked(
     remote_size: int | None = None
     try:
         res = subprocess.run(
-            [colab_bin, "exec", "-s", session, "--timeout", "60"],
+            [colab_bin, *colab_config_args(env), "exec", "-s", session, "--timeout", "60"],
             input=probe_py,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -835,7 +841,8 @@ def _run_colab_asr(
         session=asr_session,
         gpu=args.gpu,
         fallback_proxy=colab_proxy,
-        allow_free_fallback=bool(args.fallback_free_t4),
+        allow_free_fallback=bool(args.fallback_free_t4 or args.gpu == "AUTO"),
+        account=args.colab_account,
     )
     colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
     try:
@@ -924,6 +931,10 @@ def build_voice_bank_bundle(voice_bank_dir: Path, bank_root: Path, cache_dir: Pa
     if cand_dir.is_dir():
         for wav_p in sorted(cand_dir.glob("*.wav")):
             items.append((wav_p, f"candidates/{wav_p.name}"))
+        emo_dir = cand_dir / "emotions"
+        if emo_dir.is_dir():
+            for wav_p in sorted(emo_dir.glob("*.wav")):
+                items.append((wav_p, f"candidates/emotions/{wav_p.name}"))
         for fn in ("manifest.json", "aliases.json", "embeddings.json"):
             fp = cand_dir / fn
             if fp.is_file():
@@ -1067,6 +1078,59 @@ def build_global_actor_clips(
     return out_m4a.is_file() and out_json.is_file()
 
 
+DEFAULT_LORA_ACTIVE_DIR = ROOT_DIR / "training" / "artifacts" / "voxcpm2_khmer_dub_lora" / "active"
+
+
+def resolve_active_lora_dir(explicit_path: str = "", no_lora: bool = False) -> Path | None:
+    """Resolve explicit, .env VOXCPM_LORA_PATH, or default active VoxCPM2 LoRA directory."""
+    if no_lora:
+        return None
+    cand_raw = (
+        (explicit_path or "").strip()
+        or (os.environ.get("VOXCPM_LORA_PATH") or "").strip()
+        or (read_env_value("VOXCPM_LORA_PATH", DEFAULT_ENV_PATH) or "").strip()
+    )
+    if cand_raw:
+        p = Path(cand_raw).expanduser()
+        if p.is_dir() and (p / "lora_config.json").is_file() and any(p.glob("lora_weights.*")):
+            return p
+        return None
+    if (
+        DEFAULT_LORA_ACTIVE_DIR.is_dir()
+        and (DEFAULT_LORA_ACTIVE_DIR / "lora_config.json").is_file()
+        and any(DEFAULT_LORA_ACTIVE_DIR.glob("lora_weights.*"))
+    ):
+        return DEFAULT_LORA_ACTIVE_DIR
+    return None
+
+
+def compute_lora_fingerprint(lora_dir: Path | None) -> str:
+    if lora_dir is None or not lora_dir.is_dir():
+        return "base"
+    h = hashlib.sha256()
+    for fn in ("lora_config.json", "lora_weights.safetensors", "lora_weights.ckpt", "lora_weights.pth"):
+        fp = lora_dir / fn
+        if fp.is_file():
+            st = fp.stat()
+            h.update(f"{fn}:{st.st_size}:{int(st.st_mtime)}|".encode("utf-8"))
+    return h.hexdigest()[:10]
+
+
+def build_lora_bundle(lora_dir: Path | None, cache_dir: Path) -> Path | None:
+    if lora_dir is None or not lora_dir.is_dir():
+        return None
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    fp_tag = compute_lora_fingerprint(lora_dir)
+    tar_path = cache_dir / f"lora_bundle_{fp_tag}.tar"
+    if tar_path.is_file() and tar_path.stat().st_size > 1024:
+        return tar_path
+    with tarfile.open(tar_path, "w") as tf:
+        for f in sorted(lora_dir.iterdir()):
+            if f.is_file():
+                tf.add(f, arcname=f.name)
+    return tar_path
+
+
 def compute_dub_cache_digest(
     *,
     vid_digest: str,
@@ -1077,6 +1141,7 @@ def compute_dub_cache_digest(
     resolved_profile: str,
     global_total_cues: int,
     plan_obj_full: dict | None,
+    lora_fingerprint: str = "base",
 ) -> str:
     """Compute stable cache digest for stitched dubbed audio."""
     cast_sig_src = ""
@@ -1091,7 +1156,7 @@ def compute_dub_cache_digest(
         )
     raw = (
         f"{vid_digest}|{cast_mode_tag}|{steps}|{bed_volume}|"
-        f"{separate}|{resolved_profile}|{global_total_cues}|{cast_sig_src}"
+        f"{separate}|{resolved_profile}|{global_total_cues}|{cast_sig_src}|{lora_fingerprint}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
@@ -1359,7 +1424,8 @@ def main() -> None:
     parser.add_argument("--transcribe-first", action="store_true", help="Transcribe vocals on Colab T4 (Whisper + WavLM) and translate via AutoSub before dubbing")
     parser.add_argument("--output", help="Local output file path (.mp4/.mkv/.mka)")
     parser.add_argument("--session", default="autodub", help="Colab session name")
-    parser.add_argument("--gpu", default="T4", help="Colab GPU type (default: T4)")
+    parser.add_argument("--gpu", default="T4", help="Colab GPU type (default: T4, or AUTO for Best -> T4)")
+    parser.add_argument("--colab-account", default="", help="Pin Colab allocation to a specific pool profile (e.g. pro_chumlayan)")
     parser.add_argument("--fallback-free-t4", action="store_true", help="Auto-fallback Paid GPU (L4/A100/G4) to Free T4 Pool when unavailable")
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--shard-cues", type=int, default=400, help="Auto-split jobs >450 cues or >40m into shards of N cues across Colab pool (0 disables)")
@@ -1378,6 +1444,8 @@ def main() -> None:
     parser.add_argument("--no-colab-mux", action="store_true", help="Disable offloading video re-encode muxing to Free Colab T4 NVENC")
     parser.add_argument("--mount-drive", action="store_true", help="Mount Google Drive in Colab for HF/Demucs caching")
     parser.add_argument("--optimize", action="store_true", help="Enable torch.compile optimization in VoxCPM2")
+    parser.add_argument("--lora-path", default="", help="Optional VoxCPM2 LoRA adapter directory (overrides VOXCPM_LORA_PATH / active default)")
+    parser.add_argument("--no-lora", action="store_true", help="Disable active VoxCPM2 LoRA adapter and use base model")
     parser.add_argument("--resume", action="store_true", help="Reuse cached cue WAVs in remote work-dir")
     parser.add_argument("--upload-pixeldrain", action="store_true")
     parser.add_argument("--keep-output", action="store_true", help="Keep local dubbed file in build/jobs after Pixeldrain upload")
@@ -1568,6 +1636,16 @@ def main() -> None:
             )
             uploads.append((vb_bundle, f"{remote_dir}/voice_bank_bundle.tar"))
 
+        active_lora_dir = resolve_active_lora_dir(args.lora_path, no_lora=bool(args.no_lora))
+        lora_fingerprint = compute_lora_fingerprint(active_lora_dir)
+        lora_bundle = build_lora_bundle(active_lora_dir, DEFAULT_CACHE_DIR)
+        if lora_bundle is not None:
+            print(
+                f"[tts] Bundling VoxCPM2 KHDiamond LoRA ({lora_fingerprint}, {lora_bundle.stat().st_size / (1024 * 1024):.1f} MB)",
+                flush=True,
+            )
+            uploads.append((lora_bundle, f"{remote_dir}/lora_bundle.tar"))
+
         deferred_cleanup: list[Path] = []
         if use_vps_audio_flow:
             assert local_audio_m4a is not None
@@ -1599,6 +1677,7 @@ def main() -> None:
                 resolved_profile=resolved_profile,
                 global_total_cues=global_total_cues,
                 plan_obj_full=plan_obj_full,
+                lora_fingerprint=lora_fingerprint,
             )
             stitched_dub_cache = DEFAULT_CACHE_DIR / f"dub_{shard_digest}.mka"
 
@@ -1615,7 +1694,7 @@ def main() -> None:
             else:
                 pre_allocated_profile: ColabProfile | None = None
                 effective_gpu = args.gpu
-                if args.gpu in {"L4", "A100", "G4", "H100"}:
+                if args.gpu in {"AUTO", "L4", "A100", "G4", "H100"}:
                     try:
                         pre_allocated_profile = pool.allocate_session(
                             colab_bin=args.colab_bin,
@@ -1624,10 +1703,12 @@ def main() -> None:
                             wait_cycles=1,
                             fallback_proxy=colab_proxy,
                             allow_free_fallback=False,
+                            account=args.colab_account,
                         )
                         effective_gpu = pre_allocated_profile.adopted_gpu or args.gpu
+                        args.gpu = effective_gpu
                     except RuntimeError:
-                        if not args.fallback_free_t4:
+                        if not (args.fallback_free_t4 or args.gpu == "AUTO"):
                             raise
                         print(
                             f"[pool] Paid {args.gpu} unavailable; auto-falling back to Free T4 Pool (safe multi-shard mode)...",
@@ -1788,7 +1869,8 @@ def main() -> None:
                                     gpu=args.gpu,
                                     fallback_proxy=colab_proxy,
                                     start_offset=s_idx + attempt,
-                                    allow_free_fallback=bool(args.fallback_free_t4),
+                                    allow_free_fallback=bool(args.fallback_free_t4 or args.gpu == "AUTO"),
+                                    account=args.colab_account,
                                 )
                             colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
                             try:
@@ -1842,6 +1924,8 @@ def main() -> None:
                                         "--actor-clips-meta",
                                         f"{remote_dir}/actor_clips.json",
                                     ])
+                                if lora_bundle is not None:
+                                    worker_args.extend(["--lora-path", f"{remote_dir}/lora_adapter"])
                                 for flag, enabled in (
                                     ("--separate", args.separate),
                                     ("--auto-clone", args.auto_clone),
@@ -1867,6 +1951,12 @@ def main() -> None:
                                     f"    with tarfile.open(bundle_p, 'r') as tf:\n"
                                     f"        tf.extractall('{remote_dir}/voice_bank')\n"
                                     "    os.remove(bundle_p)\n"
+                                    f"lora_p = '{remote_dir}/lora_bundle.tar'\n"
+                                    "if os.path.exists(lora_p):\n"
+                                    f"    os.makedirs('{remote_dir}/lora_adapter', exist_ok=True)\n"
+                                    "    with tarfile.open(lora_p, 'r') as tf:\n"
+                                    f"        tf.extractall('{remote_dir}/lora_adapter')\n"
+                                    "    os.remove(lora_p)\n"
                                     "runner_env = os.environ.copy()\n"
                                     + hf_env_lines
                                     + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"
@@ -2049,7 +2139,8 @@ def main() -> None:
                 session=args.session,
                 gpu=args.gpu,
                 fallback_proxy=colab_proxy,
-                allow_free_fallback=bool(args.fallback_free_t4),
+                allow_free_fallback=bool(args.fallback_free_t4 or args.gpu == "AUTO"),
+                account=args.colab_account,
             )
             colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
             try:
@@ -2096,6 +2187,8 @@ def main() -> None:
                     worker_args.extend(["--bed-volume", str(args.bed_volume)])
                 if cast_plan_local is not None:
                     worker_args.extend(["--cast-plan", f"{remote_dir}/cast_plan.json"])
+                if lora_bundle is not None:
+                    worker_args.extend(["--lora-path", f"{remote_dir}/lora_adapter"])
                 for flag, enabled in (
                     ("--separate", args.separate),
                     ("--auto-clone", args.auto_clone),
@@ -2121,6 +2214,12 @@ def main() -> None:
                     f"    with tarfile.open(bundle_p, 'r') as tf:\n"
                     f"        tf.extractall('{remote_dir}/voice_bank')\n"
                     "    os.remove(bundle_p)\n"
+                    f"lora_p = '{remote_dir}/lora_bundle.tar'\n"
+                    "if os.path.exists(lora_p):\n"
+                    f"    os.makedirs('{remote_dir}/lora_adapter', exist_ok=True)\n"
+                    "    with tarfile.open(lora_p, 'r') as tf:\n"
+                    f"        tf.extractall('{remote_dir}/lora_adapter')\n"
+                    "    os.remove(lora_p)\n"
                     "runner_env = os.environ.copy()\n"
                     + hf_env_lines
                     + f"cmd = [sys.executable, '{remote_dir}/dub_worker.py', *{worker_args!r}]\n"

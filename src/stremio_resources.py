@@ -19,7 +19,7 @@ STREMIO_MANIFEST: dict[str, Any] = {
     "description": "Khmer-dubbed movies & series powered by VoxCPM2 + Demucs + GameDrive CDN.",
     "resources": ["catalog", "meta", "stream", "subtitles"],
     "types": ["movie", "series"],
-    "idPrefixes": ["tt", "autodub:"],
+    "idPrefixes": ["tt", "tmdb:", "autodub:"],
     "catalogs": [
         {
             "type": "movie",
@@ -55,6 +55,18 @@ def _base_media_id(raw_id: str) -> str:
     if parts[0].lower() == "tmdb" and len(parts) >= 2 and parts[1].strip():
         return f"tmdb:{parts[1].strip()}"
     return parts[0] if clean.startswith("tt") else clean
+
+
+def _parse_season_episode(media_id: str) -> tuple[int, int]:
+    """Extract (season, episode) from 'tt...:S:E' or 'tmdb:<id>:S:E'."""
+    parts = (media_id or "").strip().split(":")
+    if parts and parts[0].lower() == "tmdb":
+        season = int(parts[2]) if len(parts) >= 4 and parts[2].isdigit() else 1
+        ep = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 1
+        return season, ep
+    season = int(parts[1]) if len(parts) >= 3 and parts[1].isdigit() else 1
+    ep = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
+    return season, ep
 
 
 class StremioResourceBuilder:
@@ -154,6 +166,7 @@ class StremioResourceBuilder:
                 "id": canonical_id,
                 "type": media_type,
                 "name": f"[KH Dub] {job['title']}",
+                "posterShape": "poster",
                 "description": f"{self._dub_summary(job)}\n{cm.get('description', '')}".strip(),
             }
             for field in ("poster", "background", "logo", "releaseInfo", "imdbRating", "genres"):
@@ -166,11 +179,11 @@ class StremioResourceBuilder:
     def build_meta(self, media_type: str, raw_id: str) -> dict[str, Any] | None:
         base_id = _base_media_id(raw_id)
         matches = self._resolve_jobs_for_id(raw_id)
-        if not matches and media_type == "series" and base_id.startswith("tt"):
+        if not matches and media_type == "series" and base_id.lower().startswith(("tt", "tmdb:")):
             matches = [
                 j
                 for j in self._completed_jobs()
-                if j.get("media_id", "").startswith(f"{base_id}:")
+                if j.get("media_id", "").lower().startswith(f"{base_id.lower()}:")
             ]
         if not matches:
             return None
@@ -179,9 +192,10 @@ class StremioResourceBuilder:
         cm = self._fetch_cinemeta(media_type, base_id)
         cast_names = ", ".join(list((primary.get("cast_map") or {}).keys())[:12])
         meta: dict[str, Any] = {
-            "id": base_id if raw_id.startswith("tt") else raw_id,
+            "id": base_id if raw_id.lower().startswith(("tt", "tmdb:")) else raw_id,
             "type": media_type,
             "name": f"[KH Dub] {cm.get('name') or primary['title']}",
+            "posterShape": "poster",
             "description": (
                 f"{self._dub_summary(primary)}"
                 + (f"\nCast: {cast_names}" if cast_names else "")
@@ -193,25 +207,45 @@ class StremioResourceBuilder:
                 meta[field] = cm[field]
 
         if media_type == "series":
+            cm_ep_map: dict[tuple[int, int], dict[str, Any]] = {}
+            for cv in cm.get("videos") or []:
+                if not isinstance(cv, dict):
+                    continue
+                try:
+                    cs = int(cv.get("season"))
+                    ce = int(cv.get("episode"))
+                except (TypeError, ValueError):
+                    continue
+                cm_ep_map[(cs, ce)] = cv
+
+            rel_year = str(cm.get("releaseInfo") or "")[:4]
+            fallback_released = (
+                f"{rel_year}-01-01T00:00:00.000Z" if rel_year.isdigit() else "2024-01-01T00:00:00.000Z"
+            )
             videos: list[dict[str, Any]] = []
             seen_ep: set[str] = set()
             for job in matches:
                 mid = job.get("media_id") or f"autodub:{job['id']}"
-                parts = mid.split(":")
-                season = int(parts[1]) if len(parts) >= 3 and parts[1].isdigit() else 1
-                ep = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
+                season, ep = _parse_season_episode(mid)
                 if mid in seen_ep:
                     continue
                 seen_ep.add(mid)
-                videos.append(
-                    {
-                        "id": mid,
-                        "title": f"{job['title']} · S{season:02d}E{ep:02d}",
-                        "season": season,
-                        "episode": ep,
-                    }
-                )
+                cv = cm_ep_map.get((season, ep), {})
+                ep_title = cv.get("name") or cv.get("title")
+                vid_entry: dict[str, Any] = {
+                    "id": mid,
+                    "title": f"{ep_title} · S{season:02d}E{ep:02d}" if ep_title else f"{job['title']} · S{season:02d}E{ep:02d}",
+                    "season": season,
+                    "episode": ep,
+                    "released": cv.get("released") or fallback_released,
+                }
+                if cv.get("thumbnail") or cm.get("background") or cm.get("poster"):
+                    vid_entry["thumbnail"] = cv.get("thumbnail") or cm.get("background") or cm.get("poster")
+                if cv.get("overview"):
+                    vid_entry["overview"] = cv["overview"]
+                videos.append(vid_entry)
             if videos:
+                videos.sort(key=lambda v: (int(v["season"]), int(v["episode"])))
                 meta["videos"] = videos
 
         return {"meta": meta}

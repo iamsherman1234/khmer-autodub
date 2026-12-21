@@ -866,6 +866,38 @@ def diarize_and_classify_cues(
     return final_speakers, speaker_to_archetype
 
 
+_REAL_EMOTION_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "angry": ("angry", "urgent"),
+    "shout": ("angry", "urgent"),
+    "urgent": ("urgent", "angry"),
+    "scared": ("urgent", "angry", "soft"),
+    "soft": ("soft", "sad"),
+    "whisper": ("soft", "sad"),
+    "sad": ("sad", "soft"),
+    "laugh": ("urgent",),
+}
+
+
+def resolve_real_candidate_emotion_wav(cand_filename: str, deliv: str, bank_dir: Path | None = None) -> Path | None:
+    """Return a real 48 kHz KHDiamond human-acted emotion WAV for candidate + delivery if present."""
+    clean_deliv = str(deliv or "").strip().lower()
+    if not clean_deliv or clean_deliv == "normal":
+        return None
+    bdir = bank_dir or VOICE_BANK_DIR
+    safe_name = resolve_candidate_filename(Path(str(cand_filename or "").strip()).name, bdir)
+    if not safe_name:
+        return None
+    stem = Path(safe_name).stem
+    emo_dir = bdir / "candidates" / "emotions"
+    if not emo_dir.is_dir():
+        return None
+    for emo in _REAL_EMOTION_FALLBACKS.get(clean_deliv, (clean_deliv,)):
+        cand_p = emo_dir / f"{stem}__{emo}.wav"
+        if cand_p.is_file() and cand_p.stat().st_size > 1000:
+            return cand_p
+    return None
+
+
 def _lookup_manifest_spoken_text(filename: str, bank_dir: Path | None = None) -> str:
     """Look up recorded spoken transcript for a candidate or studio anchor WAV."""
     safe = Path(str(filename or "").strip()).name
@@ -971,7 +1003,27 @@ def build_khmer_cast_bank(
             base_p = Path(base_wav_str)
             clean_stem = base_p.stem[:-8] if base_p.stem.endswith("__normal") else base_p.stem
             var_wav = cast_dir / f"{clean_stem}__{deliv}.wav"
-            if not (var_wav.is_file() and var_wav.stat().st_size > 0):
+            real_emo_wav: Path | None = None
+            if arch.startswith("cand:"):
+                real_emo_wav = resolve_real_candidate_emotion_wav(arch[5:], deliv, VOICE_BANK_DIR)
+            else:
+                sel_path = VOICE_BANK_DIR / "active_selections.json"
+                if sel_path.is_file():
+                    try:
+                        sel_map = json.loads(sel_path.read_text(encoding="utf-8"))
+                        mapped_cand = str(sel_map.get(arch) or "").strip() if isinstance(sel_map, dict) else ""
+                        if mapped_cand:
+                            real_emo_wav = resolve_real_candidate_emotion_wav(mapped_cand, deliv, VOICE_BANK_DIR)
+                    except ValueError:
+                        pass
+            if real_emo_wav is not None:
+                if not (var_wav.is_file() and var_wav.stat().st_size > 0):
+                    shutil.copy2(real_emo_wav, var_wav)
+                print(
+                    f"[cast] Using real KHDiamond emotion ref '{real_emo_wav.name}' for ({arch}, {deliv})",
+                    flush=True,
+                )
+            elif not (var_wav.is_file() and var_wav.stat().st_size > 0):
                 base_samples, base_sr = _read_wav_mono(base_p)
                 shaped = shape_reference_for_delivery(base_samples, base_sr, deliv)
                 _write_wav_mono(var_wav, shaped, base_sr)

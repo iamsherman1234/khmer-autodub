@@ -24,10 +24,12 @@ _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 _GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 _OAUTH_URL_RE = re.compile(r"(https://accounts\.google\.com/\S+)")
-VALID_GPUS = ("T4", "L4", "A100", "G4", "H100")
+VALID_GPUS = ("AUTO", "T4", "L4", "A100", "G4", "H100")
 PAID_ONLY_GPUS = frozenset({"L4", "A100", "G4", "H100"})
 KNOWN_PAID_EMAILS = frozenset({"chumlayan95@gmail.com"})
+AUTO_PAID_CHAIN: tuple[str, ...] = ("H100", "G4", "A100", "L4")
 PAID_GPU_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "AUTO": AUTO_PAID_CHAIN,
     "G4": ("G4", "A100", "L4"),
     "H100": ("H100", "G4", "A100", "L4"),
     "A100": ("A100", "L4"),
@@ -181,6 +183,25 @@ def find_duplicate_emails(profiles: list[ColabProfile]) -> dict[str, str]:
     return duplicates
 
 
+def colab_sessions_path_for_env(env: dict[str, str] | None) -> str | None:
+    """Return an isolated per-profile colab-cli sessions.json path, or None for default HOME."""
+    if not env:
+        return None
+    explicit = (env.get("COLAB_CLI_CONFIG_PATH") or "").strip()
+    if explicit:
+        return explicit
+    xdg_cfg = (env.get("XDG_CONFIG_HOME") or "").strip()
+    if xdg_cfg:
+        return str(Path(xdg_cfg) / "colab-cli" / "sessions.json")
+    return None
+
+
+def colab_config_args(env: dict[str, str] | None) -> list[str]:
+    """Return global `--config <sessions.json>` args so colab-cli isolates state per account."""
+    cfg_path = colab_sessions_path_for_env(env)
+    return ["--config", cfg_path] if cfg_path else []
+
+
 @dataclass(frozen=True)
 class ColabProfile:
     """Isolated google-colab-cli credential and session profile."""
@@ -193,6 +214,11 @@ class ColabProfile:
     tier: str = "free"
     adopted_endpoint: str = ""
     adopted_gpu: str = ""
+
+    def sessions_path(self) -> Path | None:
+        if self.config_home is None:
+            return None
+        return self.config_home / "colab-cli" / "sessions.json"
 
     def keyring_path(self) -> Path:
         base = self.data_home if self.data_home is not None else (Path.home() / ".local" / "share")
@@ -219,6 +245,12 @@ class ColabProfile:
         if self.config_home is not None:
             self.config_home.mkdir(parents=True, exist_ok=True)
             env["XDG_CONFIG_HOME"] = str(self.config_home)
+            sp = self.sessions_path()
+            assert sp is not None
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            env["COLAB_CLI_CONFIG_PATH"] = str(sp)
+        else:
+            env.pop("COLAB_CLI_CONFIG_PATH", None)
         if self.data_home is not None:
             self.data_home.mkdir(parents=True, exist_ok=True)
             env["XDG_DATA_HOME"] = str(self.data_home)
@@ -235,10 +267,12 @@ class ColabProfile:
 
 
 _ADOPT_SCRIPT = """
-import json, sys
+import json, os, sys
 from colab_cli.common import state
 from colab_cli.state import SessionState
 
+if os.environ.get("COLAB_CLI_CONFIG_PATH"):
+    state.config_path = os.environ["COLAB_CLI_CONFIG_PATH"]
 target_session = sys.argv[1]
 target_gpu = sys.argv[2].strip().upper()
 local_sessions, assignments = state.sync_sessions()
@@ -267,10 +301,12 @@ sys.exit(1)
 """
 
 _DETACH_SCRIPT = """
-import contextlib, sys
+import contextlib, os, sys
 from colab_cli.common import state
 from colab_cli.runtime import ColabRuntime
 
+if os.environ.get("COLAB_CLI_CONFIG_PATH"):
+    state.config_path = os.environ["COLAB_CLI_CONFIG_PATH"]
 target_session = sys.argv[1]
 s = state.get_session(target_session, ignore_missing_session=True)
 try:
@@ -285,9 +321,11 @@ finally:
 """
 
 _LIST_SESSIONS_SCRIPT = """
-import json
+import json, os
 from colab_cli.common import state
 
+if os.environ.get("COLAB_CLI_CONFIG_PATH"):
+    state.config_path = os.environ["COLAB_CLI_CONFIG_PATH"]
 rows = []
 for a in state.client.list_assignments():
     acc = (a.accelerator.value if hasattr(a.accelerator, "value") else str(a.accelerator)).upper()
@@ -301,10 +339,12 @@ print(json.dumps({"sessions": rows}))
 """
 
 _DISCONNECT_SCRIPT = """
-import contextlib, json, sys
+import contextlib, json, os, sys
 from colab_cli.common import state
 from colab_cli.runtime import ColabRuntime
 
+if os.environ.get("COLAB_CLI_CONFIG_PATH"):
+    state.config_path = os.environ["COLAB_CLI_CONFIG_PATH"]
 target_ep = (sys.argv[1] if len(sys.argv) > 1 else "").strip()
 local_sessions = state.store.list()
 name_by_ep = {s.endpoint: n for n, s in local_sessions.items() if s.endpoint}
@@ -372,7 +412,7 @@ def safe_stop_colab_session(
         return
     try:
         subprocess.run(
-            [colab_bin, "stop", "-s", session],
+            [colab_bin, *colab_config_args(env), "stop", "-s", session],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -886,62 +926,78 @@ class ColabPool:
         cooldown_s: float = 30.0,
         fallback_proxy: str = "",
         start_offset: int = 0,
-        allow_free_fallback: bool = False,
+        allow_free_fallback: bool | None = None,
+        account: str = "",
     ) -> ColabProfile:
         """Try `colab new` across tier-eligible authenticated accounts until one allocates a GPU."""
         clean_gpu = (gpu or "T4").strip().upper() or "T4"
         if clean_gpu not in VALID_GPUS:
             raise ValueError(f"Unsupported Colab GPU: {gpu}")
 
-        all_profiles = self.list_profiles()
-        auth_profiles = [p for p in all_profiles if p.is_authenticated()]
-        dup_map = find_duplicate_emails(auth_profiles)
-        candidates: list[ColabProfile] = []
-        for prof in auth_profiles:
-            dup_of = dup_map.get(prof.name)
-            if dup_of is not None:
-                print(
-                    f"[pool] Skipping duplicate account '{prof.name}' "
-                    f"(same email {prof.email} as '{dup_of}')",
-                    flush=True,
-                )
-                continue
-            candidates.append(prof)
-        if not candidates:
-            candidates = [self.get_profile("default", resolve_email=False)]
+        is_auto = clean_gpu == "AUTO"
+        effective_free_fallback = (
+            True if (allow_free_fallback is None and is_auto) else bool(allow_free_fallback)
+        )
+        clean_account = self._validate_profile_name(account) if (account or "").strip() else ""
 
-        if clean_gpu in PAID_ONLY_GPUS:
-            paid = [p for p in candidates if p.tier == "paid"]
-            if not paid:
-                if allow_free_fallback:
+        if clean_account:
+            if clean_account != "default" and not (self.pool_dir / clean_account).is_dir():
+                raise ValueError(f"Unknown Colab profile: {clean_account}")
+            pinned = self.get_profile(clean_account)
+            if not pinned.is_authenticated():
+                raise RuntimeError(f"Colab account '{clean_account}' is not authenticated")
+            candidates: list[ColabProfile] = [pinned]
+        else:
+            all_profiles = self.list_profiles()
+            auth_profiles = [p for p in all_profiles if p.is_authenticated()]
+            dup_map = find_duplicate_emails(auth_profiles)
+            candidates = []
+            for prof in auth_profiles:
+                dup_of = dup_map.get(prof.name)
+                if dup_of is not None:
                     print(
-                        f"[pool] Paid {clean_gpu} unavailable; auto-falling back to Free T4 Pool...",
+                        f"[pool] Skipping duplicate account '{prof.name}' "
+                        f"(same email {prof.email} as '{dup_of}')",
                         flush=True,
                     )
-                    return self.allocate_session(
-                        colab_bin=colab_bin,
-                        session=session,
-                        gpu="T4",
-                        wait_cycles=wait_cycles,
-                        cooldown_s=cooldown_s,
-                        fallback_proxy=fallback_proxy,
-                        start_offset=start_offset,
-                        allow_free_fallback=False,
-                    )
-                raise RuntimeError(
-                    f"Colab {clean_gpu} requires an authenticated Paid account "
-                    f"(e.g. chumlayan95@gmail.com). Connect or mark a Paid account in "
-                    f"Studio section 5, or select Free Pool (T4)."
-                )
-            candidates = paid
-        else:
-            free = [p for p in candidates if p.tier != "paid"]
-            if free:
-                candidates = free
+                    continue
+                candidates.append(prof)
+            if not candidates:
+                candidates = [self.get_profile("default", resolve_email=False)]
 
-        if len(candidates) > 1 and start_offset:
-            off = start_offset % len(candidates)
-            candidates = candidates[off:] + candidates[:off]
+            if clean_gpu in PAID_ONLY_GPUS or is_auto:
+                paid = [p for p in candidates if p.tier == "paid"]
+                if not paid:
+                    if effective_free_fallback:
+                        print(
+                            f"[pool] Paid {clean_gpu} unavailable; auto-falling back to Free T4 Pool...",
+                            flush=True,
+                        )
+                        return self.allocate_session(
+                            colab_bin=colab_bin,
+                            session=session,
+                            gpu="T4",
+                            wait_cycles=wait_cycles,
+                            cooldown_s=cooldown_s,
+                            fallback_proxy=fallback_proxy,
+                            start_offset=start_offset,
+                            allow_free_fallback=False,
+                            account="",
+                        )
+                    raise RuntimeError(
+                        f"Colab {clean_gpu} requires an authenticated Paid account "
+                        f"(e.g. chumlayan95@gmail.com). Connect or mark a Paid account in "
+                        f"Studio section 5, or select Free Pool (T4)."
+                    )
+                candidates = paid
+            else:
+                free = [p for p in candidates if p.tier != "paid"]
+                if free:
+                    candidates = free
+
+            if len(candidates) > 1 and start_offset:
+                off = start_offset % len(candidates)
+                candidates = candidates[off:] + candidates[:off]
 
         print(
             f"[pool] Colab accounts ready ({len(candidates)}): "
@@ -950,16 +1006,19 @@ class ColabPool:
         )
         gpu_chain = (
             PAID_GPU_FALLBACKS.get(clean_gpu, (clean_gpu,))
-            if clean_gpu in PAID_ONLY_GPUS
+            if (clean_gpu in PAID_ONLY_GPUS or is_auto)
             else (clean_gpu,)
         )
         last_err = ""
-        cycles = max(1, wait_cycles)
+        cycles = 1 if is_auto else max(1, wait_cycles)
+        rejected_pairs: set[tuple[str, str]] = set()
 
         def _try_new(target_gpu: str, cmd_env: dict[str, str]) -> tuple[int, str]:
             cmd_env.setdefault("COLAB_CLI_ASSIGN_RETRIES", "0")
             cmd_env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", "60")
-            cmd = [colab_bin, "new", "-s", session, "--gpu", target_gpu]
+            cmd = [colab_bin, *colab_config_args(cmd_env), "new", "-s", session, "--gpu", target_gpu]
+            if target_gpu == "A100":
+                cmd.append("--high-mem")
             try:
                 res = subprocess.run(
                     cmd,
@@ -980,6 +1039,8 @@ class ColabPool:
         for cycle in range(cycles):
             for target_gpu in gpu_chain:
                 for prof in candidates:
+                    if (prof.name, target_gpu) in rejected_pairs:
+                        continue
                     adopted_ep = self._try_adopt_browser_session(colab_bin, session, target_gpu, prof)
                     if adopted_ep:
                         if target_gpu != clean_gpu:
@@ -1018,15 +1079,41 @@ class ColabPool:
                     if out:
                         print(out, flush=True)
                     if rc == 0:
-                        if target_gpu != clean_gpu:
+                        actual_gpu = target_gpu
+                        if target_gpu == "G4" and _resolve_colab_python(colab_bin):
+                            try:
+                                sess_rows = self.list_active_sessions(prof.name, colab_bin)
+                                eps = [str(r.get("endpoint") or "").lower() for r in sess_rows]
+                                if any(ep.startswith("gpu-a100-") for ep in eps) and not any(
+                                    ep.startswith("gpu-g4-") for ep in eps
+                                ):
+                                    actual_gpu = "A100"
+                            except Exception:
+                                pass
+                        if actual_gpu != clean_gpu:
                             print(
                                 f"[pool] '{clean_gpu}' capacity unavailable; connected fallback "
-                                f"'{target_gpu}' runtime on '{prof.name}'",
+                                f"'{actual_gpu}' runtime on '{prof.name}'",
                                 flush=True,
                             )
                         else:
-                            print(f"[pool] Allocated {target_gpu} runtime on account '{prof.name}'", flush=True)
-                        return replace(prof, adopted_gpu=target_gpu)
+                            print(f"[pool] Allocated {actual_gpu} runtime on account '{prof.name}'", flush=True)
+                        return replace(prof, adopted_gpu=actual_gpu)
+
+                    low_out = out.lower()
+                    if "allocation request for" in low_out and "timed out" in low_out:
+                        reconcile_chain = ("G4", "A100") if target_gpu == "G4" else (target_gpu,)
+                        for check_gpu in reconcile_chain:
+                            reconciled_ep = self._try_adopt_browser_session(
+                                colab_bin, session, check_gpu, prof
+                            )
+                            if reconciled_ep:
+                                print(
+                                    f"[pool] Reconciled server-assigned {check_gpu} runtime "
+                                    f"({reconciled_ep}) on '{prof.name}' after client timeout",
+                                    flush=True,
+                                )
+                                return replace(prof, adopted_endpoint="", adopted_gpu=check_gpu)
 
                     lines = [l.strip() for l in out.splitlines() if l.strip()]
                     last_err = lines[-1] if lines else f"exit {rc}"
@@ -1034,8 +1121,18 @@ class ColabPool:
                         f"[pool] Account '{prof.name}' failed to allocate {target_gpu} ({last_err})",
                         flush=True,
                     )
-                    low_out = out.lower()
-                    if not any(tok in low_out for tok in ("invalid_grant", "expired or revoked", "aborted", "authorization")):
+                    if "backend rejected accelerator" in low_out:
+                        rejected_pairs.add((prof.name, target_gpu))
+                    elif not any(
+                        tok in low_out
+                        for tok in (
+                            "invalid_grant",
+                            "expired or revoked",
+                            "aborted",
+                            "authorization",
+                            "allocation refused",
+                        )
+                    ):
                         safe_stop_colab_session(colab_bin, session, prof.build_env(include_proxy=False))
 
             if cycle < cycles - 1 and cooldown_s > 0:
@@ -1046,11 +1143,18 @@ class ColabPool:
                 )
                 time.sleep(cooldown_s)
 
-        if clean_gpu in PAID_ONLY_GPUS and allow_free_fallback:
-            print(
-                f"[pool] Paid {clean_gpu} unavailable; auto-falling back to Free T4 Pool...",
-                flush=True,
-            )
+        if (clean_gpu in PAID_ONLY_GPUS or is_auto) and effective_free_fallback:
+            if clean_account:
+                print(
+                    f"[pool] Paid {clean_gpu} unavailable on '{clean_account}'; "
+                    "auto-falling back to Free T4 Pool...",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[pool] Paid {clean_gpu} unavailable; auto-falling back to Free T4 Pool...",
+                    flush=True,
+                )
             return self.allocate_session(
                 colab_bin=colab_bin,
                 session=session,
@@ -1060,6 +1164,7 @@ class ColabPool:
                 fallback_proxy=fallback_proxy,
                 start_offset=start_offset,
                 allow_free_fallback=False,
+                account=clean_account,
             )
 
         raise RuntimeError(

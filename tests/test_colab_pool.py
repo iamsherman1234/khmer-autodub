@@ -16,10 +16,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from colab_pool import (
     ColabPool,
     ColabProfile,
+    colab_config_args,
+    colab_sessions_path_for_env,
     fetch_keyring_email,
     find_duplicate_emails,
     safe_stop_colab_session,
 )
+
+
+def _strip_cfg(cmd: list[str]) -> list[str]:
+    """Strip leading global `--config <path>` so mock assertions inspect the subcommand cleanly."""
+    if len(cmd) >= 3 and cmd[1] == "--config":
+        return [cmd[0], *cmd[3:]]
+    return cmd
 
 
 class TestColabPool(unittest.TestCase):
@@ -49,7 +58,7 @@ class TestColabPool(unittest.TestCase):
             seen_envs: list[str] = []
 
             def fake_run(cmd, env=None, **_kwargs):
-                if cmd[1] == "new":
+                if _strip_cfg(cmd)[1] == "new":
                     xdg = (env or {}).get("XDG_DATA_HOME", "default")
                     seen_envs.append(xdg)
                     if xdg == "default":
@@ -74,7 +83,7 @@ class TestColabPool(unittest.TestCase):
             seen_envs: list[str] = []
 
             def fake_run(cmd, env=None, **_kwargs):
-                if cmd[1] == "new":
+                if _strip_cfg(cmd)[1] == "new":
                     seen_envs.append((env or {}).get("XDG_DATA_HOME", "default"))
                     return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Creating session...\n")
                 return subprocess.CompletedProcess(cmd, 0, stdout="")
@@ -102,7 +111,7 @@ class TestColabPool(unittest.TestCase):
 
             def fake_run(cmd, env=None, **kwargs):
                 xdg = (env or {}).get("XDG_DATA_HOME", "default")
-                if cmd[1] == "stop":
+                if _strip_cfg(cmd)[1] == "stop":
                     stop_envs.append(xdg)
                     return subprocess.CompletedProcess(cmd, 0, stdout="")
                 seen_calls.append((xdg, kwargs.get("stdin"), kwargs.get("timeout")))
@@ -247,7 +256,7 @@ class TestColabPool(unittest.TestCase):
             seen_envs: list[str] = []
 
             def fake_run(cmd, env=None, **_kwargs):
-                if cmd[1] == "new":
+                if _strip_cfg(cmd)[1] == "new":
                     xdg = (env or {}).get("XDG_DATA_HOME", "default")
                     seen_envs.append(xdg)
                     if xdg == "default":
@@ -350,7 +359,7 @@ class TestColabPool(unittest.TestCase):
                 fb_calls: list[tuple[str, str]] = []
 
                 def fake_fallback(cmd, env=None, **_kwargs):
-                    if cmd[1] == "stop":
+                    if _strip_cfg(cmd)[1] == "stop":
                         return subprocess.CompletedProcess(cmd, 0, stdout="")
                     xdg = (env or {}).get("XDG_DATA_HOME", "default")
                     gpu_flag = cmd[cmd.index("--gpu") + 1]
@@ -511,12 +520,13 @@ class TestColabPool(unittest.TestCase):
                     recorded.append(("detach", cmd[3]))
                     self.assertNotIn("unassign", cmd[2])
                     return subprocess.CompletedProcess(cmd, 0, stdout="")
-                if cmd[1] == "new":
-                    gpu_flag = cmd[cmd.index("--gpu") + 1]
+                scmd = _strip_cfg(cmd)
+                if scmd[1] == "new":
+                    gpu_flag = scmd[scmd.index("--gpu") + 1]
                     recorded.append(("new", gpu_flag))
                     return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
-                if cmd[1] == "stop":
-                    recorded.append(("stop", cmd[3]))
+                if scmd[1] == "stop":
+                    recorded.append(("stop", scmd[3]))
                     return subprocess.CompletedProcess(cmd, 0, stdout="")
                 raise AssertionError(f"Unexpected cmd: {cmd}")
 
@@ -577,7 +587,7 @@ class TestColabPool(unittest.TestCase):
             def fake_t4_new(cmd, env=None, **_kwargs):
                 if cmd[1] == "-c":
                     return subprocess.CompletedProcess(cmd, 1, stdout="")
-                if cmd[1] == "new":
+                if _strip_cfg(cmd)[1] == "new":
                     return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
                 return subprocess.CompletedProcess(cmd, 0, stdout="")
 
@@ -620,8 +630,9 @@ class TestColabPool(unittest.TestCase):
                             stdout='{"sessions": [{"endpoint": "ep-a100-1", "accelerator": "A100", "shape": "HIGH_RAM", "variant": "GPU"}]}\n',
                         )
                     return subprocess.CompletedProcess(cmd, 1, stdout="")
-                if cmd[1] == "new":
-                    gpu_flag = cmd[cmd.index("--gpu") + 1]
+                scmd = _strip_cfg(cmd)
+                if scmd[1] == "new":
+                    gpu_flag = scmd[scmd.index("--gpu") + 1]
                     seen_new.append((xdg, gpu_flag))
                     if gpu_flag in {"A100", "L4"}:
                         return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
@@ -658,6 +669,201 @@ class TestColabPool(unittest.TestCase):
                 disc = pool.disconnect_all_paid_sessions(str(fake_colab))
                 self.assertEqual(disc, {"pro1": ["ep-a100-1"]})
                 self.assertEqual(disc_calls, [(str(pro_dir / "data"), "")])
+
+    def test_auto_gpu_best_to_t4_cascade_and_pinned_account(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_home.mkdir()
+            pool_dir = Path(tmp) / "pool"
+            pool_dir.mkdir(parents=True)
+            (pool_dir / "default_email.txt").write_text("free_main@example.com\n", encoding="utf-8")
+
+            pro_dir = pool_dir / "pro_chumlayan"
+            kr = pro_dir / "data" / "python_keyring" / "keyring_pass.cfg"
+            kr.parent.mkdir(parents=True)
+            kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+            (pro_dir / "email.txt").write_text("chumlayan95@gmail.com\n", encoding="utf-8")
+            # Intentionally mark tier.txt as 'free' on disk to verify account pinning overrides pool tier filtering.
+            (pro_dir / "tier.txt").write_text("free\n", encoding="utf-8")
+
+            paid_dir = pool_dir / "acc11"
+            kr2 = paid_dir / "data" / "python_keyring" / "keyring_pass.cfg"
+            kr2.parent.mkdir(parents=True)
+            kr2.write_text("[google-colab-cli]\noauth=dummy_token_9999999999\n", encoding="utf-8")
+            (paid_dir / "email.txt").write_text("paid_other@example.com\n", encoding="utf-8")
+            (paid_dir / "tier.txt").write_text("paid\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+
+            # 1) Pinned account AUTO cascade: H100 (400 rejected) -> G4 (503) -> A100 --high-mem (allocated)
+            seen_1: list[tuple[str, str, bool]] = []
+            stop_calls: list[str] = []
+
+            def fake_run_1(cmd, env=None, **_kwargs):
+                xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                if _strip_cfg(cmd)[1] == "stop":
+                    stop_calls.append(xdg)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="")
+                gpu_flag = cmd[cmd.index("--gpu") + 1]
+                seen_1.append((xdg, gpu_flag, "--high-mem" in cmd))
+                if gpu_flag == "H100":
+                    return subprocess.CompletedProcess(
+                        cmd, 1, stdout="[colab] Backend rejected accelerator 'H100'."
+                    )
+                if gpu_flag == "G4":
+                    return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
+                return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_run_1),
+            ):
+                picked_a100 = pool.allocate_session(
+                    "colab", "s_auto_1", gpu="AUTO", account="pro_chumlayan"
+                )
+            self.assertEqual(picked_a100.name, "pro_chumlayan")
+            self.assertEqual(picked_a100.adopted_gpu, "A100")
+            self.assertEqual(
+                seen_1,
+                [
+                    (str(pro_dir / "data"), "H100", False),
+                    (str(pro_dir / "data"), "G4", False),
+                    (str(pro_dir / "data"), "A100", True),
+                ],
+            )
+            # 400 Backend rejected skips stop cleanup; 503 G4 still calls stop cleanup.
+            self.assertEqual(stop_calls, [str(pro_dir / "data")])
+
+            # 1b) Post-timeout reconciliation: G4 client read times out while backend assigns A100
+            def fake_timeout_reconcile(cmd, env=None, **_kwargs):
+                gpu_flag = cmd[cmd.index("--gpu") + 1]
+                if gpu_flag == "G4":
+                    return subprocess.CompletedProcess(
+                        cmd, 1, stdout="[colab] Allocation request for G4 timed out."
+                    )
+                raise AssertionError(f"Unexpected cmd: {cmd}")
+
+            adopt_seq = iter(["", "", "gpu-a100-hm-reconciled"])
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch.object(ColabPool, "_try_adopt_browser_session", side_effect=lambda *_a: next(adopt_seq)),
+                patch("colab_pool.subprocess.run", side_effect=fake_timeout_reconcile),
+            ):
+                picked_rec = pool.allocate_session(
+                    "colab", "s_rec", gpu="G4", account="acc11", wait_cycles=1
+                )
+            self.assertEqual(picked_rec.name, "acc11")
+            self.assertEqual(picked_rec.adopted_gpu, "A100")
+            self.assertEqual(picked_rec.adopted_endpoint, "")
+
+            # 2) Pinned account AUTO cascade all the way down to T4 on the SAME pinned account
+            seen_2: list[tuple[str, str]] = []
+
+            def fake_run_2(cmd, env=None, **_kwargs):
+                if _strip_cfg(cmd)[1] == "stop":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="")
+                xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                gpu_flag = cmd[cmd.index("--gpu") + 1]
+                seen_2.append((xdg, gpu_flag))
+                if gpu_flag in {"H100", "G4", "A100", "L4"}:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
+                return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_run_2),
+            ):
+                picked_t4 = pool.allocate_session(
+                    "colab", "s_auto_2", gpu="AUTO", account="pro_chumlayan"
+                )
+            self.assertEqual(picked_t4.name, "pro_chumlayan")
+            self.assertEqual(picked_t4.adopted_gpu, "T4")
+            self.assertEqual(
+                seen_2,
+                [
+                    (str(pro_dir / "data"), "H100"),
+                    (str(pro_dir / "data"), "G4"),
+                    (str(pro_dir / "data"), "A100"),
+                    (str(pro_dir / "data"), "L4"),
+                    (str(pro_dir / "data"), "T4"),
+                ],
+            )
+
+            # 3) Unpinned pool AUTO cascade: paid waterfall on acc11, T4 fallback to default free pool
+            seen_3: list[tuple[str, str]] = []
+
+            def fake_run_3(cmd, env=None, **_kwargs):
+                if _strip_cfg(cmd)[1] == "stop":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="")
+                xdg = (env or {}).get("XDG_DATA_HOME", "default")
+                gpu_flag = cmd[cmd.index("--gpu") + 1]
+                seen_3.append((xdg, gpu_flag))
+                if gpu_flag != "T4":
+                    return subprocess.CompletedProcess(cmd, 1, stdout="HTTP 503 capacity unavailable")
+                return subprocess.CompletedProcess(cmd, 0, stdout="[colab] Session READY.\n")
+
+            with (
+                patch("colab_pool.Path.home", return_value=fake_home),
+                patch.object(ColabProfile, "is_authenticated", return_value=True),
+                patch("colab_pool.subprocess.run", side_effect=fake_run_3),
+            ):
+                picked_pool = pool.allocate_session("colab", "s_auto_3", gpu="AUTO")
+            self.assertEqual(picked_pool.name, "default")
+            self.assertEqual(picked_pool.adopted_gpu, "T4")
+            self.assertEqual(
+                seen_3,
+                [
+                    (str(paid_dir / "data"), "H100"),
+                    (str(paid_dir / "data"), "G4"),
+                    (str(paid_dir / "data"), "A100"),
+                    (str(paid_dir / "data"), "L4"),
+                    ("default", "T4"),
+                ],
+            )
+
+    def test_per_account_sessions_json_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            acc = ColabProfile(
+                name="acc10",
+                config_home=Path(tmp) / "acc10" / "config",
+                data_home=Path(tmp) / "acc10" / "data",
+            )
+            default_prof = ColabProfile(name="default")
+            expected_sp = str(Path(tmp) / "acc10" / "config" / "colab-cli" / "sessions.json")
+
+            acc_env = acc.build_env(base_env={"PATH": "/usr/bin", "COLAB_CLI_CONFIG_PATH": "/stale/sessions.json"})
+            self.assertEqual(acc_env["COLAB_CLI_CONFIG_PATH"], expected_sp)
+            self.assertEqual(colab_sessions_path_for_env(acc_env), expected_sp)
+            self.assertEqual(colab_config_args(acc_env), ["--config", expected_sp])
+            self.assertTrue(Path(expected_sp).parent.is_dir())
+
+            # Fallback derives from XDG_CONFIG_HOME when COLAB_CLI_CONFIG_PATH is omitted.
+            xdg_only = {"XDG_CONFIG_HOME": str(Path(tmp) / "acc11" / "config")}
+            self.assertEqual(
+                colab_config_args(xdg_only),
+                ["--config", str(Path(tmp) / "acc11" / "config" / "colab-cli" / "sessions.json")],
+            )
+
+            # Default profile clears stale COLAB_CLI_CONFIG_PATH and uses no --config flag.
+            def_env = default_prof.build_env(base_env={"PATH": "/usr/bin", "COLAB_CLI_CONFIG_PATH": expected_sp})
+            self.assertNotIn("COLAB_CLI_CONFIG_PATH", def_env)
+            self.assertEqual(colab_config_args(def_env), [])
+
+            # safe_stop_colab_session forwards --config for isolated accounts.
+            seen_stop: list[list[str]] = []
+
+            def fake_stop(cmd, **_kwargs):
+                seen_stop.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+            with patch("colab_pool.subprocess.run", side_effect=fake_stop):
+                safe_stop_colab_session("colab", "autodub_abc", acc_env)
+                safe_stop_colab_session("colab", "autodub_def", def_env)
+            self.assertEqual(seen_stop[0], ["colab", "--config", expected_sp, "stop", "-s", "autodub_abc"])
+            self.assertEqual(seen_stop[1], ["colab", "stop", "-s", "autodub_def"])
 
 
 if __name__ == "__main__":

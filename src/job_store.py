@@ -73,6 +73,10 @@ class JobStore:
                 conn.execute(
                     "ALTER TABLE dub_jobs ADD COLUMN gpu TEXT NOT NULL DEFAULT 'T4'"
                 )
+            if "colab_account" not in cols:
+                conn.execute(
+                    "ALTER TABLE dub_jobs ADD COLUMN colab_account TEXT NOT NULL DEFAULT ''"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0)
@@ -109,6 +113,7 @@ class JobStore:
         subtitle_source: str = "autosub",
         audio_lang: str = "eng",
         gpu: str = "T4",
+        colab_account: str = "",
     ) -> dict[str, Any]:
         if mode not in {"llm-cast", "cast-diarize", "auto-clone", "clone-actors"}:
             raise ValueError(f"Unsupported dubbing mode: {mode}")
@@ -122,8 +127,11 @@ class JobStore:
         if not re.match(r"^[a-z]{2,4}$", clean_lang):
             raise ValueError(f"Unsupported audio_lang: {audio_lang}")
         clean_gpu = (gpu or "T4").strip().upper() or "T4"
-        if clean_gpu not in {"T4", "L4", "A100", "G4", "H100"}:
+        if clean_gpu not in {"AUTO", "T4", "L4", "A100", "G4", "H100"}:
             raise ValueError(f"Unsupported gpu: {gpu}")
+        clean_account = (colab_account or "").strip()
+        if clean_account and not re.match(r"^[A-Za-z0-9_-]{1,32}$", clean_account):
+            raise ValueError(f"Unsupported colab_account: {colab_account}")
 
         now = int(time.time())
         job_id = uuid.uuid4().hex[:12]
@@ -133,9 +141,9 @@ class JobStore:
                 """
                 INSERT INTO dub_jobs (
                     id, title, media_id, autosub_key, video_url, mode, steps,
-                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, subtitle_source, audio_lang, gpu, state,
+                    separate, bed_volume, max_seconds, output_format, cast_json, voice_profile, subtitle_source, audio_lang, gpu, colab_account, state,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?)
                 """,
                 (
                     job_id,
@@ -154,6 +162,7 @@ class JobStore:
                     subtitle_source,
                     clean_lang,
                     clean_gpu,
+                    clean_account,
                     now,
                     now,
                 ),
@@ -338,7 +347,7 @@ class JobStore:
             row = conn.execute(
                 "SELECT 1 FROM dub_jobs WHERE state IN "
                 "('QUEUED', 'TRANSCRIBING', 'TRANSLATING_SUB', 'TAGGING', 'DUBBING', 'MUXING', 'UPLOADING') "
-                "AND gpu IN ('L4', 'A100', 'G4', 'H100') LIMIT 1"
+                "AND gpu IN ('AUTO', 'L4', 'A100', 'G4', 'H100') LIMIT 1"
             ).fetchone()
         return row is not None
 

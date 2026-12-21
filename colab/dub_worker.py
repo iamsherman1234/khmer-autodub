@@ -15,6 +15,8 @@ from pathlib import Path
 
 WORK_DIR = Path(__file__).resolve().parent
 SRC_DIR = WORK_DIR / "src"
+if not SRC_DIR.is_dir():
+    SRC_DIR = WORK_DIR.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 if str(WORK_DIR) not in sys.path:
@@ -1493,6 +1495,113 @@ class VoxCPMSpeakerCache:
         return _to_float32_array(self.model.generate(**gen_kwargs))
 
 
+def load_lora_config_from_dir(lora_path: str | None):
+    """Load LoRAConfig from lora_config.json inside lora_path so VoxCPM matches trained rank/modules."""
+    if not lora_path:
+        return None
+    cfg_file = Path(lora_path) / "lora_config.json"
+    if not cfg_file.is_file():
+        return None
+    try:
+        raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+        cfg_dict = raw.get("lora_config") if isinstance(raw.get("lora_config"), dict) else raw
+        if not isinstance(cfg_dict, dict) or not cfg_dict:
+            return None
+        lora_cfg_cls = None
+        for mod_name in ("voxcpm.model.voxcpm2", "voxcpm.model.voxcpm"):
+            try:
+                mod = __import__(mod_name, fromlist=["LoRAConfig"])
+                lora_cfg_cls = getattr(mod, "LoRAConfig", None)
+                if lora_cfg_cls is not None:
+                    break
+            except ImportError:
+                continue
+        if lora_cfg_cls is None:
+            log(f"[tts] Warning: LoRAConfig class not found in voxcpm; letting VoxCPM auto-create config.")
+            return None
+        if hasattr(lora_cfg_cls, "model_fields"):
+            valid_keys = set(lora_cfg_cls.model_fields.keys())
+            filtered = {k: v for k, v in cfg_dict.items() if k in valid_keys}
+        elif hasattr(lora_cfg_cls, "__dataclass_fields__"):
+            valid_keys = set(lora_cfg_cls.__dataclass_fields__.keys())
+            filtered = {k: v for k, v in cfg_dict.items() if k in valid_keys}
+        else:
+            filtered = dict(cfg_dict)
+        if not filtered:
+            return None
+        cfg_obj = lora_cfg_cls(**filtered)
+        log(
+            f"[tts] Loaded LoRAConfig from {cfg_file.name}: "
+            f"r={filtered.get('r')}, alpha={filtered.get('alpha')}, "
+            f"lm={filtered.get('enable_lm')}, dit={filtered.get('enable_dit')}, "
+            f"proj={filtered.get('enable_proj')}"
+        )
+        return cfg_obj
+    except Exception as exc:
+        log(f"[tts] Warning: failed parsing {cfg_file} ({exc}); falling back to default LoRAConfig.")
+        return None
+
+
+def release_torch_memory(torch_mod) -> None:
+    """Force GC + CUDA cache release between model load retries to prevent T4 OOM (exit 247)."""
+    import gc
+
+    gc.collect()
+    cuda = getattr(torch_mod, "cuda", None)
+    if cuda is not None and callable(getattr(cuda, "is_available", None)) and cuda.is_available():
+        empty_cache = getattr(cuda, "empty_cache", None)
+        if callable(empty_cache):
+            empty_cache()
+
+
+def load_voxcpm_with_fallback(
+    voxcpm_cls,
+    torch_mod,
+    model_id: str,
+    device: str,
+    use_optimize: bool,
+    lora_arg: str | None,
+    lora_cfg=None,
+):
+    """Load VoxCPM with explicit LoRAConfig, freeing memory outside except frames before any fallback."""
+    def _attempt(opt_flag: bool, lora_path: str | None):
+        kw = {
+            "load_denoiser": False,
+            "device": device,
+            "optimize": opt_flag,
+        }
+        if lora_path:
+            kw["lora_weights_path"] = lora_path
+            if lora_cfg is not None:
+                kw["lora_config"] = lora_cfg
+        return voxcpm_cls.from_pretrained(model_id, **kw)
+
+    attempts: list[tuple[bool, str | None, str]] = [(use_optimize, lora_arg, "")]
+    if lora_arg and use_optimize:
+        attempts.append((False, lora_arg, "optimize=True failed with LoRA ({err}); retrying LoRA with optimize=False..."))
+        attempts.append((False, None, "failed loading with LoRA ({err}); retrying base model (optimize=False)..."))
+    elif lora_arg:
+        attempts.append((False, None, "failed loading with LoRA ({err}); retrying base model (optimize=False)..."))
+    elif use_optimize:
+        attempts.append((False, None, "torch.compile optimize=True failed ({err}); retrying with optimize=False..."))
+
+    last_err_msg = ""
+    for idx, (opt_flag, lora_path, warn_tpl) in enumerate(attempts):
+        if idx > 0:
+            log(f"[tts] Warning: {warn_tpl.format(err=last_err_msg)}")
+            release_torch_memory(torch_mod)
+        err_msg: str | None = None
+        try:
+            model = _attempt(opt_flag, lora_path)
+            return model, opt_flag, lora_path
+        except Exception as exc:
+            err_msg = str(exc)
+            if idx == len(attempts) - 1:
+                raise
+        last_err_msg = err_msg or ""
+    raise RuntimeError(last_err_msg or "Failed to load VoxCPM model")
+
+
 def ensure_deps(need_demucs: bool) -> None:
     pkgs = []
     for mod, pkg in (("voxcpm", "voxcpm"), ("soundfile", "soundfile")):
@@ -2063,6 +2172,7 @@ def main() -> None:
     parser.add_argument("--extract-wavlm-dir", default="", help="Internal isolated WavLM speaker embedding extractor directory")
     parser.add_argument("--wavlm-device", default="cuda", help="Device for --extract-wavlm-dir")
     parser.add_argument("--model", default="ravuthz/VoxCPM2-khmer")
+    parser.add_argument("--lora-path", default=os.environ.get("VOXCPM_LORA_PATH", ""), help="Optional VoxCPM2 LoRA weights directory")
     parser.add_argument("--style", default="Warm, clear movie dubbing voice, natural pace")
     parser.add_argument("--reference-wav", default=None)
     parser.add_argument("--steps", type=int, default=8)
@@ -2296,26 +2406,26 @@ def main() -> None:
         f"(cc {accel['major']}.{accel['minor']}, vram={accel['vram_gb']:.1f}GB, "
         f"tf32={'on' if accel['tf32'] else 'off'}, optimize={use_optimize})"
     )
-    log(f"[tts] Loading {args.model} on {device} (optimize={use_optimize})...")
+    lora_arg: str | None = None
+    lora_cfg = None
+    if args.lora_path and Path(args.lora_path).exists():
+        lora_arg = str(Path(args.lora_path))
+        log(f"[tts] Using fine-tuned LoRA adapter: {lora_arg}")
+        lora_cfg = load_lora_config_from_dir(lora_arg)
+    elif args.lora_path:
+        log(f"[tts] Warning: --lora-path '{args.lora_path}' not found; falling back to base model.")
+
+    log(f"[tts] Loading {args.model} on {device} (optimize={use_optimize}, lora={'on' if lora_arg else 'off'})...")
     t0 = time.perf_counter()
-    try:
-        model = VoxCPM.from_pretrained(
-            args.model,
-            load_denoiser=False,
-            device=device,
-            optimize=use_optimize,
-        )
-    except Exception as exc:
-        if not use_optimize:
-            raise
-        log(f"[tts] Warning: torch.compile optimize=True failed ({exc}); retrying with optimize=False...")
-        use_optimize = False
-        model = VoxCPM.from_pretrained(
-            args.model,
-            load_denoiser=False,
-            device=device,
-            optimize=False,
-        )
+    model, use_optimize, lora_arg = load_voxcpm_with_fallback(
+        VoxCPM,
+        torch,
+        args.model,
+        device,
+        use_optimize,
+        lora_arg,
+        lora_cfg=lora_cfg,
+    )
     tts_cache = VoxCPMSpeakerCache(model)
     sr = getattr(getattr(model, "tts_model", None), "sample_rate", 48000)
     log(f"[tts] Loaded in {time.perf_counter() - t0:.1f}s @ {sr} Hz")
