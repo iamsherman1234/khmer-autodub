@@ -916,6 +916,132 @@ class TestDashboardServer(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_voice_bank_review_verify_rename_and_delete(self) -> None:
+        import wave
+
+        def _make_wav(p: Path, sr: int = 48000, secs: float = 3.0) -> None:
+            with wave.open(str(p), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(b"\x00\x00" * int(sr * secs))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            bank = td / "voice_bank"
+            cdir = bank / "candidates"
+            edir = cdir / "emotions"
+            edir.mkdir(parents=True)
+            old_fn = "male_adult__testactor1.wav"
+            emo_fn = "male_adult__testactor1__urgent.wav"
+            bad_fn = "male_brisk__badmix1.wav"
+            _make_wav(cdir / old_fn)
+            _make_wav(edir / emo_fn)
+            _make_wav(cdir / bad_fn, secs=1.5)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"local_file": old_fn, "archetype": "male_adult", "f0_hz": 250.0, "age_group": "adult", "source_movie": "kr_test", "emotions": ["urgent"]},
+                            {"local_file": bad_fn, "archetype": "male_brisk", "f0_hz": 140.0, "age_group": "adult"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (cdir / "embeddings.json").write_text(
+                json.dumps({"model": "microsoft/wavlm-base-plus-sv", "dim": 512, "dtype": "float16_le_b64", "embeddings": {old_fn: "AAAA", bad_fn: "BBBB"}}),
+                encoding="utf-8",
+            )
+            (bank / "active_selections.json").write_text(json.dumps({"male_adult": old_fn}), encoding="utf-8")
+
+            server, _store, _ = create_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=td / "jobs.db",
+                start_worker=False,
+                autosub_client=_FakeAutosub(),  # type: ignore[arg-type]
+                admin_token="",
+                voice_bank_dir=bank,
+            )
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                with urllib.request.urlopen(f"{base}/api/voice-bank") as r:
+                    data = json.loads(r.read().decode())
+                self.assertEqual(data["review_stats"]["total"], 2)
+                self.assertEqual(data["review_stats"]["needs_check"], 2)
+                first = next(c for c in data["all_candidates"] if c["name"] == old_fn)
+                self.assertTrue(first["needs_check"])
+                self.assertIn("woman or child", first["hint"])
+                self.assertEqual(first["emotions"][0]["file"], emo_fn)
+
+                with urllib.request.urlopen(f"{base}{first['emotions'][0]['url']}") as er:
+                    self.assertEqual(er.status, 200)
+                    self.assertEqual(er.headers.get("Content-Type"), "audio/wav")
+
+                # Re-categorize & verify -> renames WAV + emotion WAV + updates manifest/embeddings/aliases/active_selections
+                vreq = urllib.request.Request(
+                    f"{base}/api/voice-bank/review",
+                    data=json.dumps({
+                        "action": "verify",
+                        "candidate": old_fn,
+                        "archetype": "female_warm",
+                        "style_region": "korean",
+                        "age_group": "young",
+                    }).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(vreq) as vr:
+                    vres = json.loads(vr.read().decode())
+                new_fn = "female_warm__testactor1.wav"
+                new_emo = "female_warm__testactor1__urgent.wav"
+                self.assertEqual(vres["candidate"], new_fn)
+                self.assertTrue((cdir / new_fn).is_file())
+                self.assertTrue((edir / new_emo).is_file())
+                self.assertFalse((cdir / old_fn).exists())
+                aliases = json.loads((cdir / "aliases.json").read_text())
+                self.assertEqual(aliases[old_fn], new_fn)
+                embs = json.loads((cdir / "embeddings.json").read_text())["embeddings"]
+                self.assertIn(new_fn, embs)
+                self.assertNotIn(old_fn, embs)
+                sels = json.loads((bank / "active_selections.json").read_text())
+                self.assertEqual(sels["male_adult"], new_fn)
+
+                # Delete noisy emotion clip only
+                ereq = urllib.request.Request(
+                    f"{base}/api/voice-bank/review",
+                    data=json.dumps({"action": "delete_emotion", "candidate": new_fn, "emotion_file": new_emo}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ereq) as er2:
+                    self.assertEqual(er2.status, 200)
+                self.assertFalse((edir / new_emo).exists())
+                self.assertTrue((bank / "_deleted" / "emotions" / new_emo).is_file())
+
+                # Delete bad/mixed voice completely (moves to _deleted/rejected/)
+                dreq = urllib.request.Request(
+                    f"{base}/api/voice-bank/review",
+                    data=json.dumps({"action": "delete", "candidate": bad_fn}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(dreq) as dr:
+                    self.assertEqual(dr.status, 200)
+                self.assertFalse((cdir / bad_fn).exists())
+                self.assertTrue((bank / "_deleted" / "rejected" / bad_fn).is_file())
+                with urllib.request.urlopen(f"{base}/api/voice-bank") as r2:
+                    data2 = json.loads(r2.read().decode())
+                self.assertEqual(data2["review_stats"]["total"], 1)
+                self.assertEqual(data2["review_stats"]["verified"], 1)
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -150,8 +150,15 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
         embs = diarizer.load_candidate_embeddings(bank_dir)
         manifest = json.loads((bank_dir / "candidates" / "manifest.json").read_text(encoding="utf-8"))
         expected = {str(v["local_file"]) for v in (manifest.get("voices") or []) if v.get("local_file")}
-        self.assertGreaterEqual(len(embs), 189)
+        self.assertGreaterEqual(len(embs), 91)
         self.assertEqual(expected - set(embs.keys()), set())
+        sels = json.loads((bank_dir / "active_selections.json").read_text(encoding="utf-8"))
+        for arch, fn in sels.items():
+            self.assertIn(fn, expected)
+            self.assertTrue(fn.startswith(f"{arch}__"), f"slot {arch} mapped to wrong archetype {fn}")
+        aliases = json.loads((bank_dir / "candidates" / "aliases.json").read_text(encoding="utf-8"))
+        for old_fn, target_fn in aliases.items():
+            self.assertIn(target_fn, expected, f"broken alias {old_fn} -> {target_fn}")
         first_vec = next(iter(embs.values()))
         self.assertEqual(len(first_vec), 512)
         self.assertAlmostEqual(diarizer.cosine_similarity(first_vec, first_vec), 1.0, places=3)

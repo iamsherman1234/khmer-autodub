@@ -24,6 +24,13 @@ let currentView = 'studio';
 let queueFilter = 'all';
 let vbActiveTab = 'roles';
 let vbCacheData = null;
+let vrFilter = 'needs_check';
+let vrCursor = 0;
+let vrDraft = { arch: '', region: '', age: 'adult' };
+let vrSaving = false;
+let vrAutoPlay = true;
+let vrAudio = null;
+let vrCurrentList = [];
 let lastJobsData = [];
 let selectedMovieId = '';
 let selectedStreamUrl = '';
@@ -876,6 +883,11 @@ function renderVoiceBank() {
   };
   const archSet = new Set(archetypes);
 
+  if (vbActiveTab === 'review') {
+    renderVoiceReview(box, allCandidates, data.review_stats || {});
+    return;
+  }
+
   if (vbActiveTab === 'roles') {
     const shownArchs = archetypes.filter(arch => {
       if (!search) return true;
@@ -964,9 +976,322 @@ function renderVoiceBank() {
   box.innerHTML = `<div class="jobs">${candRows}</div>`;
 }
 
+const VR_ROLE_GROUPS = [
+  { title: 'Men', items: [
+    ['male_adult', 'Man — Normal'],
+    ['male_deep', 'Man — Deep'],
+    ['male_commander', 'Man — Hero / Leader'],
+    ['male_gruff', 'Man — Rough / Villain'],
+    ['male_brisk', 'Man — Fast / Energetic'],
+    ['male_young', 'Young Man'],
+  ]},
+  { title: 'Women', items: [
+    ['female_warm', 'Woman — Warm / Normal'],
+    ['female_soft', 'Woman — Soft / Gentle'],
+    ['female_warrior', 'Woman — Strong'],
+    ['female_young', 'Young Woman'],
+  ]},
+  { title: 'Kids', items: [
+    ['male_boy', 'Boy'],
+    ['female_child', 'Girl'],
+  ]},
+  { title: 'Elders', items: [
+    ['male_elder', 'Older Man'],
+    ['female_mature', 'Older Woman'],
+  ]},
+];
+const VR_REGIONS = [
+  ['', 'Any / Unset'],
+  ['western', 'Western'],
+  ['korean', 'Korean'],
+  ['chinese', 'Chinese'],
+  ['asian', 'Asian'],
+  ['indian', 'Indian'],
+  ['animation', 'Animation'],
+];
+const VR_AGES = [
+  ['child', 'Child'],
+  ['young', 'Young'],
+  ['adult', 'Adult'],
+  ['elder', 'Elder'],
+];
+
+function getVrFilteredList(allCandidates) {
+  let list = allCandidates.slice();
+  if (vrFilter === 'needs_check') {
+    list = list.filter(c => !c.verified && c.needs_check);
+  } else if (vrFilter === 'unverified') {
+    list = list.filter(c => !c.verified);
+    list.sort((a, b) => (b.needs_check ? 1 : 0) - (a.needs_check ? 1 : 0) || a.name.localeCompare(b.name));
+  } else if (vrFilter === 'verified') {
+    list = list.filter(c => c.verified);
+  }
+  return list;
+}
+
+function updateVrTabBadge(stats) {
+  const btn = document.getElementById('vbReviewTabBtn');
+  if (!btn) return;
+  const total = stats.total || 0;
+  const verified = stats.verified || 0;
+  btn.textContent = total ? `1-by-1 Review (${verified}/${total})` : '1-by-1 Review';
+}
+
+function stopVrAudio() {
+  if (vrAudio) {
+    vrAudio.pause();
+    vrAudio = null;
+  }
+}
+
+function vrPlayUrl(url) {
+  stopVrAudio();
+  const audioEl = document.getElementById('vrAudioEl');
+  if (audioEl && !url.includes('/emotion/')) {
+    audioEl.currentTime = 0;
+    audioEl.play().catch(() => {});
+    return;
+  }
+  vrAudio = new Audio(url);
+  vrAudio.play().catch(() => {});
+}
+
+function vrToggleMainPlay() {
+  const audioEl = document.getElementById('vrAudioEl');
+  if (!audioEl) return;
+  if (audioEl.paused) audioEl.play().catch(() => {});
+  else audioEl.pause();
+}
+
+function vrSetFilter(next) {
+  vrFilter = next;
+  vrCursor = 0;
+  vrDraft = { arch: '', region: '', age: 'adult' };
+  renderVoiceBank();
+}
+
+function vrJump(delta) {
+  if (!vrCurrentList.length) return;
+  stopVrAudio();
+  vrCursor = (vrCursor + delta + vrCurrentList.length) % vrCurrentList.length;
+  vrDraft = { arch: '', region: '', age: 'adult' };
+  renderVoiceBank();
+}
+
+function vrPickField(field, val) {
+  vrDraft[field] = val;
+  document.querySelectorAll(`[data-vr-${field}]`).forEach(el => {
+    el.classList.toggle('is-selected', el.getAttribute(`data-vr-${field}`) === val);
+  });
+}
+
+async function vrDeleteEmotion(candName, emoFile) {
+  const res = await fetch('/api/voice-bank/review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'delete_emotion', candidate: candName, emotion_file: emoFile })
+  });
+  if (res.ok) {
+    toast('Removed noisy emotion clip', 'ok');
+    await loadVoiceBank();
+  } else {
+    const d = await res.json().catch(() => ({}));
+    toast(d.error || 'Could not remove clip', 'err');
+  }
+}
+
+async function vrSubmit(action) {
+  if (vrSaving) return;
+  const cur = vrCurrentList[vrCursor];
+  if (!cur) return;
+  const hasDraft = vrDraft._for === cur.name;
+  stopVrAudio();
+  const payload = action === 'delete'
+    ? { action: 'delete', candidate: cur.name }
+    : {
+        action: 'verify',
+        candidate: cur.name,
+        archetype: (hasDraft && vrDraft.arch) ? vrDraft.arch : (cur.guessed_archetype || 'male_adult'),
+        style_region: hasDraft ? vrDraft.region : (cur.style_region || ''),
+        age_group: (hasDraft && vrDraft.age) ? vrDraft.age : (cur.age_group || 'adult'),
+      };
+  const msg = document.getElementById('voiceBankMsg');
+  vrSaving = true;
+  document.querySelectorAll('.vr-save, .vr-danger').forEach(b => { b.disabled = true; });
+  try {
+    const res = await fetch('/api/voice-bank/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast(data.error || 'Save failed', 'err');
+      if (msg) msg.textContent = 'Error: ' + (data.error || res.status);
+      return;
+    }
+    if (action === 'delete') {
+      toast(`Deleted ${cur.label} (moved to _deleted/)`, 'warn');
+      if (msg) msg.textContent = `Deleted ${cur.name}.`;
+    } else {
+      const renamed = data.old_name !== data.candidate ? ` → ${data.candidate}` : '';
+      toast(`Saved ${data.archetype}${renamed}`, 'ok');
+      if (msg) msg.textContent = `Verified ${data.candidate}.`;
+      if (vrFilter === 'all' || vrFilter === 'verified') vrCursor += 1;
+    }
+    vrDraft = { arch: '', region: '', age: 'adult' };
+    await loadVoiceBank();
+  } finally {
+    vrSaving = false;
+    document.querySelectorAll('.vr-save, .vr-danger').forEach(b => { b.disabled = false; });
+  }
+}
+
+function renderVoiceReview(box, allCandidates, stats) {
+  updateVrTabBadge(stats);
+  const total = stats.total || allCandidates.length;
+  const verified = stats.verified || allCandidates.filter(c => c.verified).length;
+  const needsCheck = stats.needs_check || allCandidates.filter(c => !c.verified && c.needs_check).length;
+  const pct = total ? Math.round((verified / total) * 100) : 0;
+
+  vrCurrentList = getVrFilteredList(allCandidates);
+  if (vrFilter === 'needs_check' && !vrCurrentList.length && allCandidates.some(c => !c.verified)) {
+    vrFilter = 'unverified';
+    vrCurrentList = getVrFilteredList(allCandidates);
+  }
+  if (vrCursor >= vrCurrentList.length) vrCursor = 0;
+
+  const filterBar = `
+    <div class="vr-top">
+      <div class="seg-tabs">
+        <button type="button" class="seg-btn ${vrFilter === 'needs_check' ? 'is-active' : ''}" onclick="vrSetFilter('needs_check')">Check First (${needsCheck})</button>
+        <button type="button" class="seg-btn ${vrFilter === 'unverified' ? 'is-active' : ''}" onclick="vrSetFilter('unverified')">Unverified (${Math.max(0, total - verified)})</button>
+        <button type="button" class="seg-btn ${vrFilter === 'verified' ? 'is-active' : ''}" onclick="vrSetFilter('verified')">Verified (${verified})</button>
+        <button type="button" class="seg-btn ${vrFilter === 'all' ? 'is-active' : ''}" onclick="vrSetFilter('all')">All (${total})</button>
+      </div>
+      <div class="toolbar" style="gap:14px;">
+        <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--text-secondary); cursor:pointer;">
+          <input type="checkbox" id="vrAutoPlayChk" ${vrAutoPlay ? 'checked' : ''} onchange="vrAutoPlay = this.checked" />
+          Auto-play next
+        </label>
+        <div class="vr-progress"><strong>${verified}</strong> / ${total} verified (${pct}%)</div>
+      </div>
+    </div>
+    <div class="vr-bar"><div style="width:${pct}%;"></div></div>
+  `;
+
+  if (!vrCurrentList.length) {
+    box.innerHTML = `<div class="vr-wrap">${filterBar}<div class="vr-card"><div class="vr-title">All caught up in this filter!</div><div class="vr-sub">Switch to <strong>Unverified</strong> or <strong>All</strong> to review more voices.</div></div></div>`;
+    return;
+  }
+
+  const cur = vrCurrentList[vrCursor];
+  if (!vrDraft.arch || vrDraft._for !== cur.name) {
+    vrDraft = {
+      _for: cur.name,
+      arch: cur.guessed_archetype || 'male_adult',
+      region: cur.style_region || '',
+      age: cur.age_group || 'adult',
+    };
+  }
+  const ts = Date.now();
+  const metaParts = [
+    cur.source_movie ? `Movie: ${cur.source_movie}` : '',
+    cur.dur_s != null ? `${cur.dur_s}s clip` : '',
+    cur.verified ? 'Already verified' : 'Not verified yet',
+  ].filter(Boolean).join(' · ');
+
+  const roleGroupsHtml = VR_ROLE_GROUPS.map(g => `
+    <div class="vr-group-box">
+      <div class="vr-section-label">${esc(g.title)}</div>
+      <div class="vr-chip-row">
+        ${g.items.map(([id, lbl]) => `
+          <button type="button" class="vr-chip ${vrDraft.arch === id ? 'is-selected' : ''}" data-vr-arch="${esc(id)}" onclick="vrPickField('arch', '${esc(id)}')">${esc(lbl)}</button>
+        `).join('')}
+      </div>
+    </div>
+  `).join('');
+
+  const regionHtml = VR_REGIONS.map(([id, lbl]) => `
+    <button type="button" class="vr-chip ${vrDraft.region === id ? 'is-selected' : ''}" data-vr-region="${esc(id)}" onclick="vrPickField('region', '${esc(id)}')">${esc(lbl)}</button>
+  `).join('');
+
+  const ageHtml = VR_AGES.map(([id, lbl]) => `
+    <button type="button" class="vr-chip ${vrDraft.age === id ? 'is-selected' : ''}" data-vr-age="${esc(id)}" onclick="vrPickField('age', '${esc(id)}')">${esc(lbl)}</button>
+  `).join('');
+
+  const emos = cur.emotions || [];
+  const emoHtml = emos.length ? `
+    <div>
+      <div class="vr-section-label">Emotion Clips Attached (${emos.length}) — delete any noisy or mixed one</div>
+      <div class="vr-emos">
+        ${emos.map(em => `
+          <div class="vr-emo-pill">
+            <span>${esc(em.name)}</span>
+            <button type="button" class="sec sm" onclick="vrPlayUrl('${esc(em.url)}?v=${ts}')">▶</button>
+            <button type="button" class="sec sm vr-danger" title="Remove this emotion clip" onclick="vrDeleteEmotion('${esc(cur.name)}', '${esc(em.file)}')">✕</button>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  box.innerHTML = `
+    <div class="vr-wrap">
+      ${filterBar}
+      <div class="vr-card">
+        <div class="vr-head">
+          <div>
+            <div class="vr-title">${esc(cur.label || cur.name)}</div>
+            <div class="vr-sub">${esc(metaParts)}</div>
+          </div>
+          <span class="pill ${cur.verified ? 'ok' : (cur.needs_check ? 'warn' : '')}">${vrCursor + 1} of ${vrCurrentList.length}</span>
+        </div>
+        ${cur.hint ? `<div class="vr-hint">⚠ ${esc(cur.hint)}</div>` : ''}
+        <div class="vr-player-row">
+          <button type="button" class="vr-play-btn" onclick="vrToggleMainPlay()">▶ Play / Pause</button>
+          <audio id="vrAudioEl" controls preload="auto" src="${esc(cur.url)}?v=${ts}" style="flex:1; min-width:220px;"></audio>
+        </div>
+        ${emoHtml}
+        <div>
+          <div class="vr-section-label">Who does this voice sound like? (Pick 1 clean single person)</div>
+          <div class="vr-group-grid">${roleGroupsHtml}</div>
+        </div>
+        <div class="row" style="gap:16px;">
+          <div>
+            <div class="vr-section-label">Movie Style</div>
+            <div class="vr-chip-row">${regionHtml}</div>
+          </div>
+          <div>
+            <div class="vr-section-label">Age Sound</div>
+            <div class="vr-chip-row">${ageHtml}</div>
+          </div>
+        </div>
+        <div class="vr-actions">
+          <div class="toolbar">
+            <button type="button" class="sec sm" onclick="vrJump(-1)">← Prev</button>
+            <button type="button" class="sec sm" onclick="vrJump(1)">Skip →</button>
+          </div>
+          <div class="vr-kbd">Keys: Space play · Enter save · ←/→ move</div>
+          <div class="toolbar">
+            <button type="button" class="sm vr-danger" onclick="vrSubmit('delete')">🗑 Delete (Mixed / Bad)</button>
+            <button type="button" class="sm vr-save" onclick="vrSubmit('verify')">✓ Save &amp; Next</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (vrAutoPlay) {
+    const audioEl = document.getElementById('vrAudioEl');
+    if (audioEl) audioEl.play().catch(() => {});
+  }
+}
+
 async function loadVoiceBank() {
   const res = await fetch('/api/voice-bank');
   vbCacheData = await res.json();
+  updateVrTabBadge((vbCacheData && vbCacheData.review_stats) || {});
   renderVoiceBank();
 }
 
@@ -1337,6 +1662,16 @@ function wireEvents() {
     };
   });
   document.getElementById('vbSearch').oninput = () => renderVoiceBank();
+
+  document.addEventListener('keydown', (e) => {
+    if (currentView !== 'voices' || vbActiveTab !== 'review') return;
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.code === 'Space') { e.preventDefault(); vrToggleMainPlay(); }
+    else if (e.key === 'Enter') { e.preventDefault(); vrSubmit('verify'); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); vrJump(1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); vrJump(-1); }
+  });
 
   // Peer modal
   document.getElementById('peerCfgBtn').onclick = () => {

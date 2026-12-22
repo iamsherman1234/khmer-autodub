@@ -16,7 +16,9 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import wave
 from collections import Counter
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -212,18 +214,65 @@ def make_handler(
             encoding="utf-8",
         )
 
+    _ARCH_CHECK_BANDS: dict[str, tuple[float, float]] = {
+        "male_commander": (75, 160), "male_gruff": (70, 155), "male_deep": (65, 130),
+        "male_adult": (78, 158), "male_brisk": (105, 185), "male_young": (115, 200),
+        "male_elder": (65, 148), "male_boy": (165, 310),
+        "female_warrior": (165, 315), "female_warm": (175, 305), "female_soft": (185, 325),
+        "female_young": (210, 385), "female_mature": (155, 285), "female_child": (215, 420),
+    }
+
+    def _wav_duration_s(p: Path) -> float | None:
+        try:
+            with wave.open(str(p), "rb") as wf:
+                sr = wf.getframerate()
+                return round(wf.getnframes() / float(sr), 1) if sr > 0 else None
+        except Exception:
+            return None
+
+    def _plain_voice_check_hint(arch: str, f0: Any, dur_s: float | None, age_group: str) -> tuple[bool, str]:
+        hints: list[str] = []
+        f0_v = float(f0) if isinstance(f0, (int, float)) else 0.0
+        if arch.startswith("male_") and arch != "male_boy" and f0_v >= 195:
+            hints.append("Check: may sound like a woman or child")
+        elif arch.startswith("female_") and 0 < f0_v <= 160:
+            hints.append("Check: may sound like a man")
+        elif arch in _ARCH_CHECK_BANDS and f0_v > 0:
+            lo, hi = _ARCH_CHECK_BANDS[arch]
+            if f0_v < lo:
+                hints.append("Check: sounds deeper than this group")
+            elif f0_v > hi:
+                hints.append("Check: sounds higher than this group")
+        if dur_s is not None and dur_s < 2.2:
+            hints.append("Short clip — check if clean")
+        if arch in ("male_boy", "female_child") and age_group and age_group != "child":
+            hints.append("Check: labeled kid, may sound older")
+        return (bool(hints), " · ".join(hints))
+
+    def _purge_vb_cache() -> None:
+        if DEFAULT_CACHE_DIR.is_dir():
+            for p in DEFAULT_CACHE_DIR.glob("voice_bank_bundle*.tar"):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     def _build_voice_bank_payload() -> dict[str, Any]:
         f0_lookup: dict[str, Any] = {}
         pd_lookup: dict[str, str] = {}
+        meta_lookup: dict[str, dict[str, Any]] = {}
         for mpath in (bank_dir / "manifest.json", bank_dir / "candidates" / "manifest.json"):
             if mpath.is_file():
                 try:
                     data = json.loads(mpath.read_text(encoding="utf-8"))
                     for item in data.get("voices") or []:
                         fn = str(item.get("local_file") or item.get("file") or "")
-                        if fn and item.get("f0_hz") is not None:
+                        if not fn:
+                            continue
+                        meta_lookup[fn] = item
+                        if item.get("f0_hz") is not None:
                             f0_lookup[fn] = item["f0_hz"]
-                        if fn and item.get("pixeldrain_url"):
+                        if item.get("pixeldrain_url"):
                             pd_lookup[fn] = str(item["pixeldrain_url"])
                 except ValueError:
                     pass
@@ -234,25 +283,63 @@ def make_handler(
             assigned_lookup.setdefault(cand_name, []).append(arch_k)
 
         cand_root = bank_dir / "candidates"
+        emo_root = cand_root / "emotions"
+        emo_by_stem: dict[str, list[dict[str, str]]] = {}
+        if emo_root.is_dir():
+            for ep in sorted(emo_root.glob("*.wav")):
+                stem_part, sep, emo_name = ep.stem.rpartition("__")
+                if sep and stem_part:
+                    emo_by_stem.setdefault(stem_part, []).append(
+                        {
+                            "name": emo_name,
+                            "file": ep.name,
+                            "url": f"/api/voice-bank/emotion/{urllib.parse.quote(ep.name, safe='')}",
+                        }
+                    )
+
         all_candidates: list[dict[str, Any]] = []
         by_arch: dict[str, list[dict[str, Any]]] = {}
+        verified_count = 0
+        needs_check_count = 0
         if cand_root.is_dir():
             for cp in sorted(cand_root.glob("*.wav")):
                 guessed_arch, sep, raw_label = cp.name[:-4].partition("__")
                 guessed_arch = guessed_arch if sep else ""
                 label = raw_label if sep else cp.stem
+                meta = meta_lookup.get(cp.name) or {}
+                arch = str(meta.get("archetype") or guessed_arch or "")
+                f0_val = f0_lookup.get(cp.name)
+                dur_s = _wav_duration_s(cp)
+                age_group = str(meta.get("age_group") or "adult")
+                style_region = str(meta.get("style_region") or "").strip().lower()
+                if style_region == "human":
+                    style_region = ""
+                verified = bool(meta.get("verified"))
+                needs_check, hint = _plain_voice_check_hint(arch, f0_val, dur_s, age_group)
+                if verified:
+                    verified_count += 1
+                elif needs_check:
+                    needs_check_count += 1
                 item = {
                     "name": cp.name,
                     "label": label,
-                    "guessed_archetype": guessed_arch,
-                    "f0_hz": f0_lookup.get(cp.name),
+                    "guessed_archetype": arch or guessed_arch,
+                    "f0_hz": f0_val,
+                    "dur_s": dur_s,
+                    "age_group": age_group,
+                    "style_region": style_region,
+                    "source_movie": str(meta.get("source_movie") or ""),
+                    "emotions": emo_by_stem.get(cp.stem, []),
+                    "verified": verified,
+                    "needs_check": needs_check,
+                    "hint": hint,
                     "pixeldrain_url": pd_lookup.get(cp.name, ""),
                     "url": f"/api/voice-bank/file/{urllib.parse.quote(cp.name, safe='')}",
                     "assigned_to": sorted(assigned_lookup.get(cp.name, [])),
                 }
                 all_candidates.append(item)
-                if guessed_arch in VALID_ARCHETYPES:
-                    by_arch.setdefault(guessed_arch, []).append(item)
+                if item["guessed_archetype"] in VALID_ARCHETYPES:
+                    by_arch.setdefault(item["guessed_archetype"], []).append(item)
 
         entries: list[dict[str, Any]] = []
         for arch in VALID_ARCHETYPES:
@@ -280,6 +367,11 @@ def make_handler(
             "archetypes": list(VALID_ARCHETYPES),
             "all_candidates": all_candidates,
             "active_selections": active_selections,
+            "review_stats": {
+                "total": len(all_candidates),
+                "verified": verified_count,
+                "needs_check": needs_check_count,
+            },
         }
 
     def _serve_voice_file(handler: BaseHTTPRequestHandler, raw_name: str, head_only: bool) -> None:
@@ -295,6 +387,18 @@ def make_handler(
                 target = bank_dir / "candidates" / aliased
         if not target.is_file():
             return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
+        return _stream_wav_file(handler, target, head_only)
+
+    def _serve_emotion_file(handler: BaseHTTPRequestHandler, raw_name: str, head_only: bool) -> None:
+        safe_name = Path(urllib.parse.unquote(raw_name)).name
+        if not safe_name or "/" in safe_name or "\\" in safe_name or not safe_name.endswith(".wav"):
+            return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
+        target = bank_dir / "candidates" / "emotions" / safe_name
+        if not target.is_file():
+            return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
+        return _stream_wav_file(handler, target, head_only)
+
+    def _stream_wav_file(handler: BaseHTTPRequestHandler, target: Path, head_only: bool) -> None:
 
         data = target.read_bytes()
         total = len(data)
@@ -342,6 +446,9 @@ def make_handler(
         target = stage_cache_dir / safe_name
         if not target.is_file():
             return handler._send_json(404, {"error": "not_found"})  # type: ignore[attr-defined]
+        return _stream_stage_file(handler, target, head_only)
+
+    def _stream_stage_file(handler: BaseHTTPRequestHandler, target: Path, head_only: bool) -> None:
 
         total = target.stat().st_size
         range_hdr = handler.headers.get("Range") or ""
@@ -595,6 +702,16 @@ def make_handler(
                     head_only=(self.command == "HEAD"),
                 )
 
+            m_efile = re.match(r"^/api/voice-bank/emotion/([^/]+)$", path)
+            if m_efile:
+                if not self._require_admin():
+                    return
+                return _serve_emotion_file(
+                    self,
+                    m_efile.group(1),
+                    head_only=(self.command == "HEAD"),
+                )
+
             if path == "/api/colab-pool":
                 if not self._require_admin():
                     return
@@ -813,6 +930,147 @@ def make_handler(
                     }
                     saved = store.save_series_cast(mid, clean_cast, merge=bool(body.get("merge", True)))
                     return self._send_json(200, {"series_id": store.base_series_id(mid), "saved_cast": saved})
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
+            if path == "/api/voice-bank/review":
+                try:
+                    body = self._read_json()
+                    action = str(body.get("action", "verify")).strip().lower()
+                    raw_cand = str(body.get("candidate", "")).strip()
+                    cand = Path(raw_cand).name
+                    if not raw_cand or cand != raw_cand or "/" in raw_cand or "\\" in raw_cand or not cand.endswith(".wav"):
+                        raise ValueError(f"Invalid candidate filename: {raw_cand}")
+                    cdir = bank_dir / "candidates"
+                    edir = cdir / "emotions"
+                    src = cdir / cand
+                    if not src.is_file():
+                        return self._send_json(404, {"error": "candidate_not_found"})
+
+                    manifest_p = cdir / "manifest.json"
+                    emb_p = cdir / "embeddings.json"
+                    alias_p = cdir / "aliases.json"
+                    manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.is_file() else {"voices": []}
+                    emb_doc = json.loads(emb_p.read_text(encoding="utf-8")) if emb_p.is_file() else {"model": "microsoft/wavlm-base-plus-sv", "dim": 512, "dtype": "float16_le_b64", "embeddings": {}}
+                    aliases = json.loads(alias_p.read_text(encoding="utf-8")) if alias_p.is_file() else {}
+                    voices_list = list(manifest.get("voices") or [])
+                    entry = next((v for v in voices_list if v.get("local_file") == cand), None)
+
+                    if action == "delete_emotion":
+                        emo_raw = str(body.get("emotion_file", "")).strip()
+                        emo_name = Path(emo_raw).name
+                        if not emo_raw or emo_name != emo_raw or not emo_name.startswith(src.stem + "__") or not emo_name.endswith(".wav"):
+                            raise ValueError(f"Invalid emotion file: {emo_raw}")
+                        ep = edir / emo_name
+                        if ep.is_file():
+                            trash_dir = bank_dir / "_deleted" / "emotions"
+                            trash_dir.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(ep), str(trash_dir / emo_name))
+                        if entry is not None:
+                            emo_label = ep.stem.rpartition("__")[2]
+                            entry["emotions"] = [e for e in (entry.get("emotions") or []) if e != emo_label]
+                            manifest["voices"] = voices_list
+                            manifest_p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        _purge_vb_cache()
+                        return self._send_json(200, {"ok": True, "action": action, "candidate": cand, "removed_emotion": emo_name})
+
+                    if action == "delete":
+                        trash_dir = bank_dir / "_deleted" / "rejected"
+                        trash_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(src), str(trash_dir / cand))
+                        moved_emos = []
+                        if edir.is_dir():
+                            emo_trash = bank_dir / "_deleted" / "emotions"
+                            emo_trash.mkdir(parents=True, exist_ok=True)
+                            for ep in sorted(edir.glob(f"{src.stem}__*.wav")):
+                                shutil.move(str(ep), str(emo_trash / ep.name))
+                                moved_emos.append(ep.name)
+                        manifest["voices"] = [v for v in voices_list if v.get("local_file") != cand]
+                        manifest_p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        if isinstance(emb_doc.get("embeddings"), dict):
+                            emb_doc["embeddings"].pop(cand, None)
+                        if isinstance(emb_doc.get("vectors"), dict):
+                            emb_doc["vectors"].pop(cand, None)
+                        emb_p.write_text(json.dumps(emb_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        sels = _load_active_selections()
+                        changed_sels = {k: v for k, v in sels.items() if v != cand}
+                        if len(changed_sels) != len(sels):
+                            _save_active_selections(changed_sels)
+                        _purge_vb_cache()
+                        return self._send_json(200, {"ok": True, "action": action, "deleted": cand, "moved_emotions": moved_emos})
+
+                    if action != "verify":
+                        raise ValueError(f"Unsupported review action: {action}")
+
+                    new_arch = str(body.get("archetype", "")).strip()
+                    if new_arch not in VALID_ARCHETYPES:
+                        raise ValueError(f"Invalid archetype: {new_arch}")
+                    valid_regions = {"", "western", "korean", "chinese", "asian", "indian", "animation"}
+                    new_region = str(body.get("style_region", "")).strip().lower()
+                    if new_region not in valid_regions:
+                        raise ValueError(f"Invalid style_region: {new_region}")
+                    valid_ages = {"child", "young", "adult", "elder"}
+                    new_age = str(body.get("age_group", "adult")).strip().lower()
+                    if new_age not in valid_ages:
+                        raise ValueError(f"Invalid age_group: {new_age}")
+
+                    old_arch, sep, label_part = cand[:-4].partition("__")
+                    label_part = label_part if sep else src.stem
+                    new_name = cand
+                    if old_arch != new_arch:
+                        target_name = f"{new_arch}__{label_part}.wav"
+                        idx = 2
+                        while (cdir / target_name).exists() and target_name != cand:
+                            target_name = f"{new_arch}__{label_part}_{idx}.wav"
+                            idx += 1
+                        new_name = target_name
+                        shutil.move(str(src), str(cdir / new_name))
+                        new_stem = Path(new_name).stem
+                        if edir.is_dir():
+                            for ep in sorted(edir.glob(f"{src.stem}__*.wav")):
+                                emo_suffix = ep.stem[len(src.stem):]
+                                shutil.move(str(ep), str(edir / f"{new_stem}{emo_suffix}.wav"))
+                        aliases[cand] = new_name
+                        for k, v in list(aliases.items()):
+                            if v == cand:
+                                aliases[k] = new_name
+                        alias_p.write_text(json.dumps(aliases, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                        if isinstance(emb_doc.get("embeddings"), dict) and cand in emb_doc["embeddings"]:
+                            emb_doc["embeddings"][new_name] = emb_doc["embeddings"].pop(cand)
+                            emb_p.write_text(json.dumps(emb_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        sels_p = bank_dir / "active_selections.json"
+                        if sels_p.is_file():
+                            try:
+                                raw_sels = json.loads(sels_p.read_text(encoding="utf-8"))
+                            except ValueError:
+                                raw_sels = {}
+                            if isinstance(raw_sels, dict):
+                                updated_sels = {
+                                    str(k): (new_name if str(v) == cand else str(v))
+                                    for k, v in raw_sels.items()
+                                    if str(k) in VALID_ARCHETYPES and str(v).endswith(".wav")
+                                }
+                                if updated_sels != {str(k): str(v) for k, v in raw_sels.items() if str(k) in VALID_ARCHETYPES and str(v).endswith(".wav")}:
+                                    _save_active_selections(updated_sels)
+
+                    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                    if entry is None:
+                        entry = {"local_file": new_name}
+                        voices_list.append(entry)
+                    entry["local_file"] = new_name
+                    entry["archetype"] = new_arch
+                    entry["age_group"] = new_age
+                    if new_region:
+                        entry["style_region"] = new_region
+                        entry["source_kind"] = "animation" if new_region == "animation" else "human"
+                    else:
+                        entry.pop("style_region", None)
+                    entry["verified"] = True
+                    entry["verified_at"] = now_iso
+                    manifest["voices"] = voices_list
+                    manifest_p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    _purge_vb_cache()
+                    return self._send_json(200, {"ok": True, "action": action, "old_name": cand, "candidate": new_name, "archetype": new_arch, "style_region": new_region, "age_group": new_age})
                 except (KeyError, TypeError, ValueError) as exc:
                     return self._send_json(400, {"error": str(exc)})
 

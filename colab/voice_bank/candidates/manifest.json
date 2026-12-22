@@ -1,32 +1,6 @@
 {
   "voices": [
     {
-      "archetype": "male_commander",
-      "candidate": "khdv5_human10",
-      "local_file": "male_commander__khdv5_human10.wav",
-      "f0_hz": 264.7,
-      "band_dist": 112.7,
-      "source_kind": "human",
-      "source_snr_db": 12.3,
-      "clips_used": 1,
-      "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
-      "zcr_hz": 906.2,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khdv6_human6",
-      "local_file": "male_commander__khdv6_human6.wav",
-      "f0_hz": 208.1,
-      "band_dist": 56.1,
-      "source_kind": "human",
-      "source_snr_db": 24.8,
-      "clips_used": 4,
-      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
-      "zcr_hz": 787.5,
-      "age_group": "adult"
-    },
-    {
       "archetype": "male_gruff",
       "candidate": "khdv4_animation1",
       "local_file": "male_gruff__khdv4_animation1.wav",
@@ -37,25 +11,14 @@
       "clips_used": 5,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 387.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:47:20+00:00"
     },
     {
-      "archetype": "male_gruff",
-      "candidate": "khdv5_human6",
-      "local_file": "male_gruff__khdv5_human6.wav",
-      "f0_hz": 168.1,
-      "band_dist": 16.1,
-      "source_kind": "human",
-      "source_snr_db": 12.1,
-      "clips_used": 2,
-      "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
-      "zcr_hz": 631.2,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "male_gruff",
+      "archetype": "male_elder",
       "candidate": "khdv6_human2",
-      "local_file": "male_gruff__khdv6_human2.wav",
+      "local_file": "male_elder__khdv6_human2.wav",
       "f0_hz": 218.8,
       "band_dist": 66.8,
       "source_kind": "human",
@@ -63,12 +26,14 @@
       "clips_used": 2,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 1006.2,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:30:33+00:00"
     },
     {
-      "archetype": "male_gruff",
+      "archetype": "male_elder",
       "candidate": "khdv7_human5",
-      "local_file": "male_gruff__khdv7_human5.wav",
+      "local_file": "male_elder__khdv7_human5.wav",
       "f0_hz": 201.5,
       "band_dist": 49.5,
       "source_kind": "human",
@@ -76,12 +41,14 @@
       "clips_used": 3,
       "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
       "zcr_hz": 2212.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:30:37+00:00"
     },
     {
-      "archetype": "male_gruff",
+      "archetype": "male_brisk",
       "candidate": "khdv8_animation2",
-      "local_file": "male_gruff__khdv8_animation2.wav",
+      "local_file": "male_brisk__khdv8_animation2.wav",
       "f0_hz": 176.5,
       "band_dist": 24.5,
       "source_kind": "animation",
@@ -89,7 +56,9 @@
       "clips_used": 1,
       "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
       "zcr_hz": 450.0,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:30:45+00:00"
     },
     {
       "archetype": "male_gruff",
@@ -102,12 +71,14 @@
       "clips_used": 5,
       "spoken_text": "កុំគិតថាឯងអាចរត់រួចពីទីនេះឱ្យសោះ បើហ៊ានបោះជំហានមួយទៀត នឹងដឹងខ្លួនហើយ។",
       "zcr_hz": 487.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:47:25+00:00"
     },
     {
-      "archetype": "male_deep",
+      "archetype": "male_brisk",
       "candidate": "khdv2_human1",
-      "local_file": "male_deep__khdv2_human1.wav",
+      "local_file": "male_brisk__khdv2_human1.wav",
       "f0_hz": 86.7,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -115,7 +86,9 @@
       "clips_used": 4,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 500.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:45:10+00:00"
     },
     {
       "archetype": "male_deep",
@@ -128,12 +101,14 @@
       "clips_used": 4,
       "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
       "zcr_hz": 662.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:45:15+00:00"
     },
     {
-      "archetype": "male_deep",
+      "archetype": "male_brisk",
       "candidate": "khdv7_human4",
-      "local_file": "male_deep__khdv7_human4.wav",
+      "local_file": "male_brisk__khdv7_human4.wav",
       "f0_hz": 137.2,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -141,12 +116,14 @@
       "clips_used": 2,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 562.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:29:54+00:00"
     },
     {
-      "archetype": "male_deep",
+      "archetype": "male_elder",
       "candidate": "khdv8_human2",
-      "local_file": "male_deep__khdv8_human2.wav",
+      "local_file": "male_elder__khdv8_human2.wav",
       "f0_hz": 131.8,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -154,18 +131,22 @@
       "clips_used": 2,
       "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
       "zcr_hz": 875.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:30:04+00:00"
     },
     {
-      "archetype": "male_adult",
+      "archetype": "male_brisk",
       "candidate": "khd_anim1",
-      "local_file": "male_adult__khd_anim1.wav",
+      "local_file": "male_brisk__khd_anim1.wav",
       "f0_hz": 162.6,
       "pixeldrain_url": "https://pixeldrain.com/u/zGtc8VWY",
       "band_dist": 4.6,
       "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
       "zcr_hz": 587.5,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:25:44+00:00"
     },
     {
       "archetype": "male_adult",
@@ -176,18 +157,22 @@
       "band_dist": 0.0,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 875.0,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:39:35+00:00"
     },
     {
-      "archetype": "male_adult",
+      "archetype": "male_young",
       "candidate": "khd_human1",
-      "local_file": "male_adult__khd_human1.wav",
+      "local_file": "male_young__khd_human1.wav",
       "f0_hz": 152.4,
       "pixeldrain_url": "https://pixeldrain.com/u/qvDVU565",
       "band_dist": 0.0,
       "spoken_text": "មែនហើយ! ខ្ញុំគិតថារឿងនេះពិតជាគួរឱ្យចាប់អារម្មណ៍ណាស់ តោះពួកយើងទៅមើលឥឡូវនេះ!",
       "zcr_hz": 518.8,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:39:43+00:00"
     },
     {
       "archetype": "male_adult",
@@ -200,7 +185,9 @@
       "clips_used": 6,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 412.5,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:40:27+00:00"
     },
     {
       "archetype": "male_adult",
@@ -213,12 +200,14 @@
       "clips_used": 4,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 487.5,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:40:33+00:00"
     },
     {
-      "archetype": "male_adult",
+      "archetype": "male_gruff",
       "candidate": "khdv5_human4",
-      "local_file": "male_adult__khdv5_human4.wav",
+      "local_file": "male_gruff__khdv5_human4.wav",
       "f0_hz": 124.4,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -226,12 +215,14 @@
       "clips_used": 5,
       "spoken_text": "កូនស្តាប់ប៉ានិយាយណា ថ្ងៃនេះយើងត្រូវតែប្រុងប្រយ័ត្នឱ្យបានខ្ពស់បំផុត ហើយកុំចូលទៅជិតព្រៃនោះឱ្យសោះ។",
       "zcr_hz": 475.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:40:42+00:00"
     },
     {
-      "archetype": "male_adult",
+      "archetype": "male_gruff",
       "candidate": "khdv5_human5",
-      "local_file": "male_adult__khdv5_human5.wav",
+      "local_file": "male_gruff__khdv5_human5.wav",
       "f0_hz": 157.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -239,12 +230,14 @@
       "clips_used": 2,
       "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។",
       "zcr_hz": 475.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:40:51+00:00"
     },
     {
-      "archetype": "male_adult",
+      "archetype": "male_gruff",
       "candidate": "khdv6_human5",
-      "local_file": "male_adult__khdv6_human5.wav",
+      "local_file": "male_gruff__khdv6_human5.wav",
       "f0_hz": 117.1,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -252,12 +245,14 @@
       "clips_used": 4,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 650.0,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:41:02+00:00"
     },
     {
-      "archetype": "male_adult",
+      "archetype": "male_brisk",
       "candidate": "khdv7_human7",
-      "local_file": "male_adult__khdv7_human7.wav",
+      "local_file": "male_brisk__khdv7_human7.wav",
       "f0_hz": 246.4,
       "band_dist": 88.4,
       "source_kind": "human",
@@ -265,12 +260,14 @@
       "clips_used": 3,
       "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
       "zcr_hz": 2162.5,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:25:56+00:00"
     },
     {
-      "archetype": "male_adult",
+      "archetype": "male_brisk",
       "candidate": "khdv8_human5",
-      "local_file": "male_adult__khdv8_human5.wav",
+      "local_file": "male_brisk__khdv8_human5.wav",
       "f0_hz": 166.3,
       "band_dist": 8.3,
       "source_kind": "human",
@@ -278,12 +275,14 @@
       "clips_used": 3,
       "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
       "zcr_hz": 406.2,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:26:06+00:00"
     },
     {
-      "archetype": "male_brisk",
+      "archetype": "female_mature",
       "candidate": "khdv3_human1",
-      "local_file": "male_brisk__khdv3_human1.wav",
+      "local_file": "female_mature__khdv3_human1.wav",
       "f0_hz": 213.5,
       "band_dist": 53.5,
       "source_kind": "human",
@@ -291,12 +290,14 @@
       "clips_used": 4,
       "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
       "zcr_hz": 575.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:49:58+00:00"
     },
     {
-      "archetype": "male_brisk",
+      "archetype": "female_mature",
       "candidate": "khdv4_human5",
-      "local_file": "male_brisk__khdv4_human5.wav",
+      "local_file": "female_mature__khdv4_human5.wav",
       "f0_hz": 274.9,
       "band_dist": 114.9,
       "source_kind": "human",
@@ -304,12 +305,14 @@
       "clips_used": 2,
       "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
       "zcr_hz": 612.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:50:01+00:00"
     },
     {
-      "archetype": "male_brisk",
+      "archetype": "male_adult",
       "candidate": "khdv5_human8",
-      "local_file": "male_brisk__khdv5_human8.wav",
+      "local_file": "male_adult__khdv5_human8.wav",
       "f0_hz": 150.4,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -317,25 +320,14 @@
       "clips_used": 1,
       "spoken_text": "កងទ័ពទាំងអស់ត្រៀមខ្លួន! កុំដកថយជាដាច់ខាត យើងត្រូវតែការពារតំបន់នេះឱ្យបាន!",
       "zcr_hz": 562.5,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:42:43+00:00"
     },
     {
-      "archetype": "male_brisk",
-      "candidate": "khdv5_human9",
-      "local_file": "male_brisk__khdv5_human9.wav",
-      "f0_hz": 261.6,
-      "band_dist": 101.6,
-      "source_kind": "human",
-      "source_snr_db": 21.1,
-      "clips_used": 1,
-      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
-      "zcr_hz": 1137.5,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "male_brisk",
+      "archetype": "female_warrior",
       "candidate": "khdv7_human10",
-      "local_file": "male_brisk__khdv7_human10.wav",
+      "local_file": "female_warrior__khdv7_human10.wav",
       "f0_hz": 228.4,
       "band_dist": 68.4,
       "source_kind": "human",
@@ -343,12 +335,14 @@
       "clips_used": 1,
       "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
       "zcr_hz": 1825.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:41+00:00"
     },
     {
-      "archetype": "male_brisk",
+      "archetype": "male_adult",
       "candidate": "khdv7_human2",
-      "local_file": "male_brisk__khdv7_human2.wav",
+      "local_file": "male_adult__khdv7_human2.wav",
       "f0_hz": 154.0,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -356,7 +350,9 @@
       "clips_used": 5,
       "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។",
       "zcr_hz": 1087.5,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:42:50+00:00"
     },
     {
       "archetype": "male_brisk",
@@ -369,7 +365,9 @@
       "clips_used": 4,
       "spoken_text": "រាយការណ៍បន្ទាន់! ក្រុមទីពីរបានទៅដល់ចំណុចគោលដៅហើយ កំពុងរង់ចាំបញ្ជាបន្ទាប់។",
       "zcr_hz": 525.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:42:56+00:00"
     },
     {
       "archetype": "male_young",
@@ -384,12 +382,14 @@
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/1NtzeDbz",
       "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
       "zcr_hz": 800.0,
-      "age_group": "young"
+      "age_group": "young",
+      "verified": true,
+      "verified_at": "2026-12-22T06:47:36+00:00"
     },
     {
-      "archetype": "male_young",
+      "archetype": "male_boy",
       "candidate": "khdv5_human3",
-      "local_file": "male_young__khdv5_human3.wav",
+      "local_file": "male_boy__khdv5_human3.wav",
       "f0_hz": 195.4,
       "band_dist": 0.4,
       "source_kind": "human",
@@ -397,12 +397,14 @@
       "clips_used": 2,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 425.0,
-      "age_group": "young"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:30:54+00:00"
     },
     {
-      "archetype": "male_young",
+      "archetype": "male_gruff",
       "candidate": "khdv7_human3",
-      "local_file": "male_young__khdv7_human3.wav",
+      "local_file": "male_gruff__khdv7_human3.wav",
       "f0_hz": 215.9,
       "band_dist": 20.9,
       "source_kind": "human",
@@ -410,12 +412,14 @@
       "clips_used": 3,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 1712.5,
-      "age_group": "young"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:31:09+00:00"
     },
     {
-      "archetype": "male_elder",
+      "archetype": "male_brisk",
       "candidate": "khdv4_human3",
-      "local_file": "male_elder__khdv4_human3.wav",
+      "local_file": "male_brisk__khdv4_human3.wav",
       "f0_hz": 182.6,
       "band_dist": 27.6,
       "source_kind": "human",
@@ -423,12 +427,14 @@
       "clips_used": 3,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 637.5,
-      "age_group": "elder"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:30:12+00:00"
     },
     {
-      "archetype": "male_elder",
+      "archetype": "male_young",
       "candidate": "khdv4_human6",
-      "local_file": "male_elder__khdv4_human6.wav",
+      "local_file": "male_young__khdv4_human6.wav",
       "f0_hz": 124.2,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -436,12 +442,14 @@
       "clips_used": 5,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 412.5,
-      "age_group": "elder"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:46:29+00:00"
     },
     {
-      "archetype": "male_elder",
+      "archetype": "male_commander",
       "candidate": "khdv7_human9",
-      "local_file": "male_elder__khdv7_human9.wav",
+      "local_file": "male_commander__khdv7_human9.wav",
       "f0_hz": 150.4,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -449,22 +457,9 @@
       "clips_used": 2,
       "spoken_text": "កូនស្តាប់ប៉ានិយាយណា ថ្ងៃនេះយើងត្រូវតែប្រុងប្រយ័ត្នឱ្យបានខ្ពស់បំផុត ហើយកុំចូលទៅជិតព្រៃនោះឱ្យសោះ។",
       "zcr_hz": 681.2,
-      "age_group": "elder"
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": 1,
-      "file": "cast_male_boy__cand1.wav",
-      "f0_hz": 212.0,
-      "band_dist": 0.0,
-      "start_s": 0.0,
-      "end_s": 5.29,
-      "local_file": "male_boy__cand1.wav",
-      "pixeldrain_url": "https://pixeldrain.com/u/89oQJEyM",
-      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/89oQJEyM",
-      "spoken_text": "បងប្រុស! មើលទៅខាងនោះមើល តើមានអ្វីកើតឡើងនៅលើមេឃហ្នឹង?",
-      "zcr_hz": 562.5,
-      "age_group": "child"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:30:20+00:00"
     },
     {
       "archetype": "male_boy",
@@ -477,7 +472,9 @@
       "clips_used": 4,
       "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
       "zcr_hz": 1937.5,
-      "age_group": "child"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:41:16+00:00"
     },
     {
       "archetype": "male_boy",
@@ -490,12 +487,14 @@
       "clips_used": 2,
       "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
       "zcr_hz": 1962.5,
-      "age_group": "child"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:41:20+00:00"
     },
     {
-      "archetype": "male_boy",
+      "archetype": "male_gruff",
       "candidate": "khdv8_animation4",
-      "local_file": "male_boy__khdv8_animation4.wav",
+      "local_file": "male_gruff__khdv8_animation4.wav",
       "f0_hz": 261.3,
       "band_dist": 26.3,
       "source_kind": "animation",
@@ -503,12 +502,14 @@
       "clips_used": 1,
       "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
       "zcr_hz": 543.8,
-      "age_group": "child"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:27:41+00:00"
     },
     {
-      "archetype": "female_warrior",
+      "archetype": "male_boy",
       "candidate": "khdv6_human7",
-      "local_file": "female_warrior__khdv6_human7.wav",
+      "local_file": "male_boy__khdv6_human7.wav",
       "f0_hz": 256.8,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -516,7 +517,9 @@
       "clips_used": 5,
       "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
       "zcr_hz": 937.5,
-      "age_group": "adult"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:37:34+00:00"
     },
     {
       "archetype": "female_warrior",
@@ -529,25 +532,14 @@
       "clips_used": 4,
       "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
       "zcr_hz": 1100.0,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:11+00:00"
     },
     {
-      "archetype": "female_warrior",
-      "candidate": "khdv7_human1",
-      "local_file": "female_warrior__khdv7_human1.wav",
-      "f0_hz": 317.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 38.1,
-      "clips_used": 4,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
-      "zcr_hz": 1425.0,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "female_warrior",
+      "archetype": "female_mature",
       "candidate": "khdv8_animation1",
-      "local_file": "female_warrior__khdv8_animation1.wav",
+      "local_file": "female_mature__khdv8_animation1.wav",
       "f0_hz": 222.5,
       "band_dist": 0.0,
       "source_kind": "animation",
@@ -555,38 +547,14 @@
       "clips_used": 5,
       "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
       "zcr_hz": 537.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:50:19+00:00"
     },
     {
-      "archetype": "female_warrior",
-      "candidate": "khdv8_human7",
-      "local_file": "female_warrior__khdv8_human7.wav",
-      "f0_hz": 302.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 46.5,
-      "clips_used": 1,
-      "spoken_text": "តាមខ្ញុំមក! កុំឈរស្ទាក់ស្ទើរនៅទីនេះទៀត ត្រូវប្រញាប់ចេញដំណើរឥឡូវនេះ!",
-      "zcr_hz": 862.5,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khdv2_human2",
-      "local_file": "female_warm__khdv2_human2.wav",
-      "f0_hz": 259.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 32.6,
-      "clips_used": 3,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
-      "zcr_hz": 787.5,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "female_warm",
+      "archetype": "male_boy",
       "candidate": "khdv4_human2",
-      "local_file": "female_warm__khdv4_human2.wav",
+      "local_file": "male_boy__khdv4_human2.wav",
       "f0_hz": 313.6,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -594,12 +562,14 @@
       "clips_used": 3,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 775.0,
-      "age_group": "adult"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:24:54+00:00"
     },
     {
-      "archetype": "female_warm",
+      "archetype": "male_brisk",
       "candidate": "khdv4_human4",
-      "local_file": "female_warm__khdv4_human4.wav",
+      "local_file": "male_brisk__khdv4_human4.wav",
       "f0_hz": 210.6,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -607,12 +577,14 @@
       "clips_used": 3,
       "spoken_text": "បងយល់ហើយ អូនកុំបារម្ភអី ពួកយើងនឹងដោះស្រាយរឿងនេះជាមួយគ្នាឱ្យបានល្អ។",
       "zcr_hz": 500.0,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:36:10+00:00"
     },
     {
-      "archetype": "female_warm",
+      "archetype": "female_warrior",
       "candidate": "khdv5_human2",
-      "local_file": "female_warm__khdv5_human2.wav",
+      "local_file": "female_warrior__khdv5_human2.wav",
       "f0_hz": 209.4,
       "band_dist": 0.6,
       "source_kind": "human",
@@ -620,7 +592,9 @@
       "clips_used": 3,
       "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
       "zcr_hz": 562.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:03+00:00"
     },
     {
       "archetype": "female_soft",
@@ -632,23 +606,14 @@
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/yns9FUZj",
       "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
       "zcr_hz": 487.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:50:29+00:00"
     },
     {
-      "archetype": "female_soft",
-      "candidate": "khd_human2",
-      "local_file": "female_soft__khd_human2.wav",
-      "f0_hz": 328.0,
-      "pixeldrain_url": "https://pixeldrain.com/u/aa86NbDg",
-      "band_dist": 0.0,
-      "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
-      "zcr_hz": 537.5,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "female_soft",
+      "archetype": "female_warrior",
       "candidate": "khdv5_human7",
-      "local_file": "female_soft__khdv5_human7.wav",
+      "local_file": "female_warrior__khdv5_human7.wav",
       "f0_hz": 271.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -656,25 +621,14 @@
       "clips_used": 1,
       "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
       "zcr_hz": 787.5,
-      "age_group": "adult"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:06+00:00"
     },
     {
-      "archetype": "female_soft",
-      "candidate": "khdv6_human4",
-      "local_file": "female_soft__khdv6_human4.wav",
-      "f0_hz": 299.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 31.1,
-      "clips_used": 4,
-      "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
-      "zcr_hz": 662.5,
-      "age_group": "adult"
-    },
-    {
-      "archetype": "female_soft",
+      "archetype": "female_young",
       "candidate": "khdv8_human4",
-      "local_file": "female_soft__khdv8_human4.wav",
+      "local_file": "female_young__khdv8_human4.wav",
       "f0_hz": 297.0,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -682,24 +636,28 @@
       "clips_used": 3,
       "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
       "zcr_hz": 612.5,
-      "age_group": "adult"
+      "age_group": "adult",
+      "verified": true,
+      "verified_at": "2026-12-22T06:51:48+00:00"
     },
     {
-      "archetype": "female_young",
+      "archetype": "female_child",
       "candidate": 1,
-      "local_file": "female_young__cand1.wav",
+      "local_file": "female_child__cand1.wav",
       "f0_hz": 242.0,
       "band_dist": 0.0,
       "pixeldrain_url": "https://pixeldrain.com/u/X8LWiWBS",
       "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/X8LWiWBS",
       "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
       "zcr_hz": 618.8,
-      "age_group": "young"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:49:31+00:00"
     },
     {
-      "archetype": "female_young",
+      "archetype": "female_warrior",
       "candidate": "khdv4_human1",
-      "local_file": "female_young__khdv4_human1.wav",
+      "local_file": "female_warrior__khdv4_human1.wav",
       "f0_hz": 305.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -707,12 +665,14 @@
       "clips_used": 5,
       "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
       "zcr_hz": 775.0,
-      "age_group": "young"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:00+00:00"
     },
     {
-      "archetype": "female_young",
+      "archetype": "female_child",
       "candidate": "khdv4_human7",
-      "local_file": "female_young__khdv4_human7.wav",
+      "local_file": "female_child__khdv4_human7.wav",
       "f0_hz": 285.1,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -720,12 +680,14 @@
       "clips_used": 1,
       "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
       "zcr_hz": 950.0,
-      "age_group": "young"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:53:09+00:00"
     },
     {
-      "archetype": "female_young",
+      "archetype": "male_boy",
       "candidate": "khdv8_animation3",
-      "local_file": "female_young__khdv8_animation3.wav",
+      "local_file": "male_boy__khdv8_animation3.wav",
       "f0_hz": 270.9,
       "band_dist": 0.0,
       "source_kind": "animation",
@@ -733,12 +695,14 @@
       "clips_used": 1,
       "spoken_text": "ខ្ញុំសុំទោសផង ខ្ញុំមិននឹកស្មានថារឿងគ្រប់យ៉ាងនឹងក្លាយទៅជាបែបនេះសោះ។",
       "zcr_hz": 1143.8,
-      "age_group": "young"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:49:54+00:00"
     },
     {
-      "archetype": "female_young",
+      "archetype": "male_boy",
       "candidate": "khdv8_animation5",
-      "local_file": "female_young__khdv8_animation5.wav",
+      "local_file": "male_boy__khdv8_animation5.wav",
       "f0_hz": 316.8,
       "band_dist": 0.0,
       "source_kind": "animation",
@@ -746,20 +710,9 @@
       "clips_used": 1,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 587.5,
-      "age_group": "young"
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khdv8_human8",
-      "local_file": "female_young__khdv8_human8.wav",
-      "f0_hz": 226.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 40.9,
-      "clips_used": 1,
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
-      "zcr_hz": 537.5,
-      "age_group": "young"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:53:27+00:00"
     },
     {
       "archetype": "female_mature",
@@ -772,7 +725,9 @@
       "clips_used": 5,
       "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
       "zcr_hz": 512.5,
-      "age_group": "elder"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:32:47+00:00"
     },
     {
       "archetype": "female_mature",
@@ -785,7 +740,9 @@
       "clips_used": 2,
       "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
       "zcr_hz": 725.0,
-      "age_group": "elder"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:50:14+00:00"
     },
     {
       "archetype": "female_mature",
@@ -798,19 +755,9 @@
       "clips_used": 2,
       "spoken_text": "ចៅសម្លាញ់ ចូរចាំពាក្យយាយណា គ្រប់យ៉ាងនៅលើលោកនេះសុទ្ធតែមានហេតុផលរបស់វា។",
       "zcr_hz": 775.0,
-      "age_group": "elder"
-    },
-    {
-      "archetype": "female_child",
-      "candidate": 3,
-      "local_file": "female_child__cand3.wav",
-      "f0_hz": 261.3,
-      "band_dist": 0.0,
-      "pixeldrain_url": "https://pixeldrain.com/u/5ccTZLRw",
-      "pixeldrain_cdn": "https://cdn.pixeldrain.eu.cc/5ccTZLRw",
-      "spoken_text": "ម៉ាក់ កូនចង់ទៅលេងនៅសួនច្បារជាមួយម៉ាក់ដែរ។",
-      "zcr_hz": 562.5,
-      "age_group": "child"
+      "age_group": "elder",
+      "verified": true,
+      "verified_at": "2026-12-22T06:50:24+00:00"
     },
     {
       "archetype": "female_child",
@@ -823,12 +770,14 @@
       "clips_used": 1,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 1087.5,
-      "age_group": "child"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:49:48+00:00"
     },
     {
-      "archetype": "female_child",
+      "archetype": "male_boy",
       "candidate": "khdv4_animation2",
-      "local_file": "female_child__khdv4_animation2.wav",
+      "local_file": "male_boy__khdv4_animation2.wav",
       "f0_hz": 223.0,
       "band_dist": 0.0,
       "source_kind": "animation",
@@ -836,20 +785,9 @@
       "clips_used": 1,
       "spoken_text": "ប៉ា! កុំបារម្ភពេកអី កូនធំហើយ កូនចេះមើលថែខ្លួនឯងបានតើ។",
       "zcr_hz": 1187.5,
-      "age_group": "child"
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khdv6_human10",
-      "local_file": "female_child__khdv6_human10.wav",
-      "f0_hz": 306.0,
-      "band_dist": 34.0,
-      "source_kind": "human",
-      "source_snr_db": 30.2,
-      "clips_used": 1,
-      "spoken_text": "កូនធ្វើលំហាត់រួចហើយឬនៅ? កុំភ្លេចរៀបចំបន្ទប់ និងស្រោចទឹកផ្កាផងណាកូន។",
-      "zcr_hz": 2125.0,
-      "age_group": "child"
+      "age_group": "child",
+      "verified": true,
+      "verified_at": "2026-12-22T06:31:24+00:00"
     },
     {
       "archetype": "male_commander",
@@ -862,15 +800,17 @@
       "clips_used": 5,
       "spoken_text": "",
       "zcr_hz": 1037.5,
-      "age_group": "adult",
+      "age_group": "elder",
       "delivery_style": "energetic",
       "direct_reference": true,
-      "source_movie": "zootopia"
+      "source_movie": "zootopia",
+      "verified": true,
+      "verified_at": "2026-12-22T06:43:09+00:00"
     },
     {
-      "archetype": "male_commander",
+      "archetype": "male_adult",
       "candidate": "khddir_human2",
-      "local_file": "male_commander__khddir_human2.wav",
+      "local_file": "male_adult__khddir_human2.wav",
       "f0_hz": 129.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -878,15 +818,17 @@
       "clips_used": 6,
       "spoken_text": "អស់",
       "zcr_hz": 918.5,
-      "age_group": "adult",
+      "age_group": "elder",
       "delivery_style": "energetic",
       "direct_reference": true,
-      "source_movie": "avengers"
+      "source_movie": "avengers",
+      "verified": true,
+      "verified_at": "2026-12-22T06:43:59+00:00"
     },
     {
-      "archetype": "male_elder",
+      "archetype": "male_adult",
       "candidate": "khddir_animation3",
-      "local_file": "male_elder__khddir_animation3.wav",
+      "local_file": "male_adult__khddir_animation3.wav",
       "f0_hz": 122.1,
       "band_dist": 0.0,
       "source_kind": "animation",
@@ -894,47 +836,17 @@
       "clips_used": 5,
       "spoken_text": "គាត់ជាអ្នករកឃើញទីនេះ ហើយនឹងគ្រប់គ្នា មកដល់សព្វថ្ងៃនេះ ឥឡូវ។",
       "zcr_hz": 1364.1,
-      "age_group": "adult",
+      "age_group": "elder",
       "delivery_style": "warm",
       "direct_reference": true,
-      "source_movie": "zootopia"
+      "source_movie": "zootopia",
+      "verified": true,
+      "verified_at": "2026-12-22T06:45:24+00:00"
     },
     {
-      "archetype": "female_mature",
-      "candidate": "khddir_human4",
-      "local_file": "female_mature__khddir_human4.wav",
-      "f0_hz": 216.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 33.2,
-      "clips_used": 3,
-      "spoken_text": "គាត់ មិន បាន ប្រាប់ ខ្ញុំ ទេ។ ចុះ គេ ប្រាប់ នាង គ្រប់ យ៉ាង។",
-      "zcr_hz": 863.5,
-      "age_group": "adult",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "avengers"
-    },
-    {
-      "archetype": "male_elder",
-      "candidate": "khddir_human5",
-      "local_file": "male_elder__khddir_human5.wav",
-      "f0_hz": 139.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 29.8,
-      "clips_used": 2,
-      "spoken_text": "អញ្ចឹង ស៊ូរី មិន តាម បីសាច។",
-      "zcr_hz": 1220.0,
-      "age_group": "adult",
-      "delivery_style": "warm",
-      "direct_reference": true,
-      "source_movie": "avengers"
-    },
-    {
-      "archetype": "female_child",
+      "archetype": "female_warm",
       "candidate": "khddir_human6",
-      "local_file": "female_child__khddir_human6.wav",
+      "local_file": "female_warm__khddir_human6.wav",
       "f0_hz": 270.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -942,26 +854,12 @@
       "clips_used": 5,
       "spoken_text": "លោក ដឹង ហើយ ចំពោះ បុរស ដែល ព្យាយាម បញ្ជា ស្រី ក៏ សុខចិត្ត មក ក្លាយ ជា ស្រី មិន មែន ជា ការ សម្ងាត់",
       "zcr_hz": 998.6,
-      "age_group": "young",
+      "age_group": "elder",
       "delivery_style": "dramatic",
       "direct_reference": true,
-      "source_movie": "avengers"
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khddir_animation7",
-      "local_file": "female_child__khddir_animation7.wav",
-      "f0_hz": 316.6,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 41.4,
-      "clips_used": 5,
-      "spoken_text": "រឿង​អី​ហ្នឹង​?​ ចាំបាច់​ត្រូវ​អត់​?​ ចុះ​បី​",
-      "zcr_hz": 1206.8,
-      "age_group": "young",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "zootopia"
+      "source_movie": "avengers",
+      "verified": true,
+      "verified_at": "2026-12-22T06:51:12+00:00"
     },
     {
       "archetype": "male_young",
@@ -978,24 +876,9 @@
       "delivery_style": "warm",
       "direct_reference": true,
       "source_movie": "cn_wandering_earth",
+      "verified": true,
+      "verified_at": "2026-12-22T06:47:47+00:00",
       "style_region": "chinese"
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_korean2",
-      "local_file": "male_young__khddir_korean2.wav",
-      "f0_hz": 137.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 41.2,
-      "clips_used": 3,
-      "spoken_text": "ម៉ោង ពួក យើង ទៅ ញ៉ាំ ហាំបឺហ្គ័រ ពេល ល្ងាច ជុំ គ្នា វិញ។",
-      "zcr_hz": 1052.1,
-      "age_group": "adult",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "kr_top_intern",
-      "style_region": "korean"
     },
     {
       "archetype": "male_young",
@@ -1012,29 +895,14 @@
       "delivery_style": "dramatic",
       "direct_reference": true,
       "source_movie": "kr_new_life",
+      "verified": true,
+      "verified_at": "2026-12-22T06:48:27+00:00",
       "style_region": "korean"
     },
     {
-      "archetype": "male_young",
-      "candidate": "khddir_chinese4",
-      "local_file": "male_young__khddir_chinese4.wav",
-      "f0_hz": 158.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 36.1,
-      "clips_used": 5,
-      "spoken_text": "ខ្ញុំ ធ្វើ មនុស្ស ច្រើន ជាង។",
-      "zcr_hz": 1609.4,
-      "age_group": "adult",
-      "delivery_style": "warm",
-      "direct_reference": true,
-      "source_movie": "cn_king_comedy",
-      "style_region": "chinese"
-    },
-    {
-      "archetype": "male_young",
+      "archetype": "female_mature",
       "candidate": "khddir_chinese5",
-      "local_file": "male_young__khddir_chinese5.wav",
+      "local_file": "female_mature__khddir_chinese5.wav",
       "f0_hz": 173.2,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1042,82 +910,18 @@
       "clips_used": 2,
       "spoken_text": "នេះជិននាំគេមកបង្កទរឿង។",
       "zcr_hz": 1428.5,
-      "age_group": "adult",
+      "age_group": "elder",
       "delivery_style": "dramatic",
       "direct_reference": true,
       "source_movie": "cn_blind_swordsman",
+      "verified": true,
+      "verified_at": "2026-12-22T06:48:02+00:00",
       "style_region": "chinese"
     },
     {
-      "archetype": "male_commander",
-      "candidate": "khddir_animation6",
-      "local_file": "male_commander__khddir_animation6.wav",
-      "f0_hz": 146.9,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 45.3,
-      "clips_used": 5,
-      "spoken_text": "",
-      "zcr_hz": 1037.5,
-      "age_group": "adult",
-      "delivery_style": "energetic",
-      "direct_reference": true,
-      "source_movie": "zootopia"
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khddir_human7",
-      "local_file": "male_commander__khddir_human7.wav",
-      "f0_hz": 129.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 41.2,
-      "clips_used": 6,
-      "spoken_text": "អស់",
-      "zcr_hz": 918.5,
-      "age_group": "adult",
-      "delivery_style": "energetic",
-      "direct_reference": true,
-      "source_movie": "avengers"
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khddir_chinese8",
-      "local_file": "male_commander__khddir_chinese8.wav",
-      "f0_hz": 129.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 37.4,
-      "clips_used": 2,
-      "spoken_text": "ចាំ បើ ថា រក ពេទ្យ ជនារី ភេទ ខ្លះ មក បាន ខ្ញុំ ថា រក ពេទ្យ ជនារី ភេទ យូរ ហើយ គេ ជា បុរាណ ផង ចាំ ទៅ លោក ម៉ា មួយ ម៉ាត់ ហ្នឹង តើ",
-      "zcr_hz": 1600.8,
-      "age_group": "adult",
-      "delivery_style": "warm",
-      "direct_reference": true,
-      "source_movie": "cn_king_comedy",
-      "style_region": "chinese"
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khddir_korean9",
-      "local_file": "male_commander__khddir_korean9.wav",
-      "f0_hz": 156.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 36.8,
-      "clips_used": 1,
-      "spoken_text": "បាន ចាំ ខ្ញុំ ឲ្យ កាត ក្រុមហ៊ុន ទៅ មាន ណា៎ ហ៎ យើង មិន ទៅ ជាមួយ ទេ អ្ហី?",
-      "zcr_hz": 1064.4,
-      "age_group": "adult",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "kr_top_intern",
-      "style_region": "korean"
-    },
-    {
-      "archetype": "male_commander",
+      "archetype": "male_elder",
       "candidate": "khddir_chinese10",
-      "local_file": "male_commander__khddir_chinese10.wav",
+      "local_file": "male_elder__khddir_chinese10.wav",
       "f0_hz": 146.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1125,164 +929,18 @@
       "clips_used": 2,
       "spoken_text": "ផ្លូវដឹកជញ្ជូនចន្លោះរបស់រដ្ឋដែលមានតម្លៃខ្ពស់ណាស់ ការឱ្យកាត់ឡានទៅគេខ្ចីបែបនេះ ក៏មានទោសធ្ងន់ណាស់។",
       "zcr_hz": 855.2,
-      "age_group": "adult",
+      "age_group": "elder",
       "delivery_style": "dramatic",
       "direct_reference": true,
       "source_movie": "cn_wandering_earth",
+      "verified": true,
+      "verified_at": "2026-12-22T06:43:18+00:00",
       "style_region": "chinese"
     },
     {
-      "archetype": "female_mature",
-      "candidate": "khddir_human11",
-      "local_file": "female_mature__khddir_human11.wav",
-      "f0_hz": 216.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 33.2,
-      "clips_used": 3,
-      "spoken_text": "គាត់ មិន បាន ប្រាប់ ខ្ញុំ ទេ។ ចុះ គេ ប្រាប់ នាង គ្រប់ យ៉ាង។",
-      "zcr_hz": 863.5,
-      "age_group": "adult",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "avengers"
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khddir_chinese12",
-      "local_file": "female_mature__khddir_chinese12.wav",
-      "f0_hz": 215.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 31.5,
-      "clips_used": 1,
-      "spoken_text": "",
-      "zcr_hz": 1933.0,
-      "age_group": "adult",
-      "delivery_style": "warm",
-      "direct_reference": true,
-      "source_movie": "cn_king_comedy",
-      "style_region": "chinese"
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_korean13",
-      "local_file": "male_boy__khddir_korean13.wav",
-      "f0_hz": 176.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 27.1,
-      "clips_used": 1,
-      "spoken_text": "មិនជឿរឿងអី?",
-      "zcr_hz": 1660.2,
-      "age_group": "adult",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "kr_top_intern",
-      "style_region": "korean"
-    },
-    {
-      "archetype": "male_elder",
-      "candidate": "khddir_animation14",
-      "local_file": "male_elder__khddir_animation14.wav",
-      "f0_hz": 122.1,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 37.9,
-      "clips_used": 5,
-      "spoken_text": "គាត់ជាអ្នករកឃើញទីនេះ ហើយនឹងគ្រប់គ្នា មកដល់សព្វថ្ងៃនេះ ឥឡូវ។",
-      "zcr_hz": 1364.1,
-      "age_group": "adult",
-      "delivery_style": "warm",
-      "direct_reference": true,
-      "source_movie": "zootopia"
-    },
-    {
-      "archetype": "male_elder",
-      "candidate": "khddir_human15",
-      "local_file": "male_elder__khddir_human15.wav",
-      "f0_hz": 139.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 29.8,
-      "clips_used": 2,
-      "spoken_text": "អញ្ចឹង ស៊ូរី មិន តាម បីសាច។",
-      "zcr_hz": 1220.0,
-      "age_group": "adult",
-      "delivery_style": "warm",
-      "direct_reference": true,
-      "source_movie": "avengers"
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khddir_human16",
-      "local_file": "female_child__khddir_human16.wav",
-      "f0_hz": 270.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 43.2,
-      "clips_used": 5,
-      "spoken_text": "លោក ដឹង ហើយ ចំពោះ បុរស ដែល ព្យាយាម បញ្ជា ស្រី ក៏ សុខចិត្ត មក ក្លាយ ជា ស្រី មិន មែន ជា ការ សម្ងាត់",
-      "zcr_hz": 998.6,
-      "age_group": "young",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "avengers"
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khddir_korean17",
-      "local_file": "female_child__khddir_korean17.wav",
-      "f0_hz": 315.6,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 42.5,
-      "clips_used": 5,
-      "spoken_text": "ប្រៀប ដូចជា ការ លាក់ អារម្មណ៍ របស់ យើង អញ្ចឹង។",
-      "zcr_hz": 1316.2,
-      "age_group": "young",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "kr_top_intern",
-      "style_region": "korean"
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khddir_animation18",
-      "local_file": "female_child__khddir_animation18.wav",
-      "f0_hz": 316.6,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 41.4,
-      "clips_used": 5,
-      "spoken_text": "រឿង​អី​ហ្នឹង​?​ ចាំបាច់​ត្រូវ​អត់​?​ ចុះ​បី​",
-      "zcr_hz": 1206.8,
-      "age_group": "young",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "zootopia"
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khddir_korean19",
-      "local_file": "female_child__khddir_korean19.wav",
-      "f0_hz": 315.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 37.0,
-      "clips_used": 4,
-      "spoken_text": "",
-      "zcr_hz": 1271.8,
-      "age_group": "young",
-      "delivery_style": "dramatic",
-      "direct_reference": true,
-      "source_movie": "kr_new_life",
-      "style_region": "korean"
-    },
-    {
-      "archetype": "female_child",
+      "archetype": "female_young",
       "candidate": "khddir_chinese20",
-      "local_file": "female_child__khddir_chinese20.wav",
+      "local_file": "female_young__khddir_chinese20.wav",
       "f0_hz": 323.0,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1294,28 +952,9 @@
       "delivery_style": "dramatic",
       "direct_reference": true,
       "source_movie": "cn_king_comedy",
-      "style_region": "chinese"
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khddir_animationb1",
-      "local_file": "female_warm__khddir_animationb1.wav",
-      "f0_hz": 229.6,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 43.8,
-      "clips_used": 3,
-      "spoken_text": "ហប្ផា? អឺ យើង ប្រើ ឧបករណ៍ ប្រើ ជិត បញ្ជា ពី ចម្ងាយ ដើម្បី ឲ្យ លោត ចូល ទៅ ក្នុង កាបូប រូប ជំនួស ដែល ដូច ពិតៗ ចូល អា នេះ ហ្នឹងៗៗ អា នេះ",
-      "zcr_hz": 1113.1,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "anim_angry_beast",
-      "style_region": "animation",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
+      "style_region": "chinese",
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:46+00:00"
     },
     {
       "archetype": "male_deep",
@@ -1328,19 +967,21 @@
       "clips_used": 3,
       "spoken_text": "ហើយ មួយ ខែ នឹង ការ វឹកវរ នេះ ពួក គេ ហ្នឹង ស្ទើរ តែ គ្មាន ពេល សម្រាក នៅ ទី នេះ ទេ អាច មើល ឃើញ បាន",
       "zcr_hz": 1386.7,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "cn_wandering_earth2",
-      "style_region": "chinese",
       "emotions": [
         "urgent",
         "soft"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:44:28+00:00",
+      "style_region": "chinese"
     },
     {
-      "archetype": "female_warm",
+      "archetype": "female_young",
       "candidate": "khddir_koreanb3",
-      "local_file": "female_warm__khddir_koreanb3.wav",
+      "local_file": "female_young__khddir_koreanb3.wav",
       "f0_hz": 249.8,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1348,18 +989,20 @@
       "clips_used": 6,
       "spoken_text": "ចាំ សង ខ្ញុំ ពេល ក្រោយ ក៏ បាន។",
       "zcr_hz": 1506.6,
-      "age_group": "young",
+      "age_group": "adult",
       "direct_reference": true,
       "source_movie": "kr_lucky_key",
-      "style_region": "korean",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:53:00+00:00",
+      "style_region": "korean"
     },
     {
-      "archetype": "female_warm",
+      "archetype": "female_young",
       "candidate": "khddir_koreanb4",
-      "local_file": "female_warm__khddir_koreanb4.wav",
+      "local_file": "female_young__khddir_koreanb4.wav",
       "f0_hz": 245.6,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1367,96 +1010,20 @@
       "clips_used": 3,
       "spoken_text": "បើ យើង រៀប ពី ជីវិត ខ្លួនឯង ផ្ទាល់។",
       "zcr_hz": 1367.5,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "kr_raw_artist",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_deep",
-      "candidate": "khddir_chineseb5",
-      "local_file": "male_deep__khddir_chineseb5.wav",
-      "f0_hz": 113.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 31.1,
-      "clips_used": 3,
-      "spoken_text": "",
-      "zcr_hz": 733.8,
-      "age_group": "elder",
-      "direct_reference": true,
-      "source_movie": "cn_chess_king",
-      "style_region": "chinese",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_koreanb6",
-      "local_file": "male_boy__khddir_koreanb6.wav",
-      "f0_hz": 177.6,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 48.8,
-      "clips_used": 5,
-      "spoken_text": "ម៉ាហ្វីយ៉ា សាមសិប ឆ្នាំ ម្នាក់ ដែល មិន ស្គាល់ អាស័យដ្ឋាន ត្រូវ បាន គេ ប្រទះ ឃើញ នៅ ម៉ោង ៤ ព្រឹក នេះ។",
-      "zcr_hz": 906.7,
       "age_group": "adult",
       "direct_reference": true,
       "source_movie": "kr_raw_artist",
-      "style_region": "korean",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_koreanb7",
-      "local_file": "male_boy__khddir_koreanb7.wav",
-      "f0_hz": 181.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 50.7,
-      "clips_used": 4,
-      "spoken_text": "ខ្ញុំ យក របស់ ម្ចាស់ ដើម វិញ ដោយសារ គាត់ ដូចជា បាត់ការ ចងចាំ ទប់ដុះ ខោអាវ ធំ ប៉ុន ផ្ទះ ជួល ខ្ញុំ ទៅ ហើយ ហ្នឹង អាវ ភ្លេច ទៅ ដូច គាត់ យក ទៅ ធ្វើ អី ទៅ",
-      "zcr_hz": 1000.6,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_lucky_key",
-      "style_region": "korean",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:53:02+00:00",
+      "style_region": "korean"
     },
     {
-      "archetype": "female_warrior",
-      "candidate": "khddir_westernb8",
-      "local_file": "female_warrior__khddir_westernb8.wav",
-      "f0_hz": 211.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 47.4,
-      "clips_used": 5,
-      "spoken_text": "អា ហ្នឹង គេ ហៅ ថាមពល អេស នៅ លិច ហា",
-      "zcr_hz": 1196.6,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "gotg2",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_soft",
+      "archetype": "female_warm",
       "candidate": "khddir_chineseb9",
-      "local_file": "female_soft__khddir_chineseb9.wav",
+      "local_file": "female_warm__khddir_chineseb9.wav",
       "f0_hz": 260.4,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1464,13 +1031,15 @@
       "clips_used": 3,
       "spoken_text": "ការប្រុសដូចជាលោកខ្ញុំអស់អារម្មណ៍ស្អីទៀតហើយ ពីពេលនេះទៅពួកយើងបែកគ្នាជាផ្លូវការ។",
       "zcr_hz": 1590.2,
-      "age_group": "young",
+      "age_group": "adult",
       "direct_reference": true,
       "source_movie": "cn_heart_romance",
-      "style_region": "chinese",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:51:05+00:00",
+      "style_region": "chinese"
     },
     {
       "archetype": "female_soft",
@@ -1486,15 +1055,17 @@
       "age_group": "young",
       "direct_reference": true,
       "source_movie": "kr_lucky_key",
-      "style_region": "korean",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:33:43+00:00",
+      "style_region": "korean"
     },
     {
-      "archetype": "female_warrior",
+      "archetype": "female_young",
       "candidate": "khddir_koreanb11",
-      "local_file": "female_warrior__khddir_koreanb11.wav",
+      "local_file": "female_young__khddir_koreanb11.wav",
       "f0_hz": 246.5,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1502,37 +1073,20 @@
       "clips_used": 3,
       "spoken_text": "លោក សម្អាត ស្អាត អស់ ហើយ",
       "zcr_hz": 1983.4,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "kr_lucky_key",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_warrior",
-      "candidate": "khddir_westernb12",
-      "local_file": "female_warrior__khddir_westernb12.wav",
-      "f0_hz": 218.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 43.3,
-      "clips_used": 5,
-      "spoken_text": "មួយ​នោះ​មក​ពី​អំបូរ​អ៊ីដូ​នៃ​រដ្ឋ​បេនីន សតវត្សរ៍​ទី១៦",
-      "zcr_hz": 1083.3,
       "age_group": "adult",
       "direct_reference": true,
-      "source_movie": "black_panther",
-      "style_region": "western",
+      "source_movie": "kr_lucky_key",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:58+00:00",
+      "style_region": "korean"
     },
     {
-      "archetype": "female_soft",
+      "archetype": "male_boy",
       "candidate": "khddir_animationb13",
-      "local_file": "female_soft__khddir_animationb13.wav",
+      "local_file": "male_boy__khddir_animationb13.wav",
       "f0_hz": 269.4,
       "band_dist": 0.0,
       "source_kind": "animation",
@@ -1540,214 +1094,20 @@
       "clips_used": 3,
       "spoken_text": "កូនធា សូមពរ!",
       "zcr_hz": 1574.0,
-      "age_group": "young",
+      "age_group": "child",
       "direct_reference": true,
       "source_movie": "anim_angry_beast",
       "style_region": "animation",
       "emotions": [
         "urgent"
-      ]
-    },
-    {
-      "archetype": "female_warrior",
-      "candidate": "khddir_chineseb14",
-      "local_file": "female_warrior__khddir_chineseb14.wav",
-      "f0_hz": 245.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 33.0,
-      "clips_used": 2,
-      "spoken_text": "បាន",
-      "zcr_hz": 1612.5,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "cn_chess_king",
-      "style_region": "chinese",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_gruff",
-      "candidate": "khddir_chineseb15",
-      "local_file": "male_gruff__khddir_chineseb15.wav",
-      "f0_hz": 132.6,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 44.0,
-      "clips_used": 5,
-      "spoken_text": "រក អ្នក ទទួល ទោស ជំនួស បាន ធ្វើ មិន បាន ទេ សម្លាប់ ចោល",
-      "zcr_hz": 928.7,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "cn_lychee_road",
-      "style_region": "chinese",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khddir_animationb16",
-      "local_file": "female_young__khddir_animationb16.wav",
-      "f0_hz": 296.8,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 47.6,
-      "clips_used": 4,
-      "spoken_text": "ដែល អាច ឲ្យ សត្វ ផ្សេង គិត ថា អ្នក គ្រូ ជា សត្វ ចុះ អ្នក ទាំង ពីរ",
-      "zcr_hz": 1678.8,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "anim_angry_beast",
-      "style_region": "animation",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khddir_westernb17",
-      "local_file": "female_young__khddir_westernb17.wav",
-      "f0_hz": 297.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 40.4,
-      "clips_used": 3,
-      "spoken_text": "យានខ្ញុំ",
-      "zcr_hz": 1210.3,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "gotg2",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khddir_chineseb18",
-      "local_file": "female_young__khddir_chineseb18.wav",
-      "f0_hz": 301.0,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 28.8,
-      "clips_used": 3,
-      "spoken_text": "ចុះ ឲ្យ ខ្ញុំ ដៃ ជញ្ជូន ជំនួស លោក ទេ? អ្នក ណា?",
-      "zcr_hz": 956.8,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "cn_wandering_earth2",
-      "style_region": "chinese",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_brisk",
-      "candidate": "khddir_koreanb19",
-      "local_file": "male_brisk__khddir_koreanb19.wav",
-      "f0_hz": 147.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 51.8,
-      "clips_used": 5,
-      "spoken_text": "អ្ហ៎ ខ្ញុំ នៅ ជាន់ ខាង លើ ខ្ញុំ មិន ត្រូវការ ទេ ខ្ញុំ មិន មែន មក លក់ អី ទេ",
-      "zcr_hz": 1173.1,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_lucky_key",
-      "style_region": "korean",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "male_brisk",
-      "candidate": "khddir_westernb20",
-      "local_file": "male_brisk__khddir_westernb20.wav",
-      "f0_hz": 148.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 38.9,
-      "clips_used": 5,
-      "spoken_text": "អូ! កំពុងតែ​ជួយ​មើល​វត្ថុ​ទាំង​អស់​នេះ គេ​ប្រាប់​ខ្ញុំ​ថា​នេះ​ជា​ជំនាញ",
-      "zcr_hz": 1065.3,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "black_panther",
-      "style_region": "western",
-      "emotions": [
-        "angry",
-        "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:33:12+00:00"
     },
     {
       "archetype": "male_elder",
-      "candidate": "khddir_chineseb21",
-      "local_file": "male_elder__khddir_chineseb21.wav",
-      "f0_hz": 124.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 21.3,
-      "clips_used": 2,
-      "spoken_text": "បើក ទ្វារ លក់ ម៉ែ",
-      "zcr_hz": 1463.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "cn_wandering_earth2",
-      "style_region": "chinese",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_koreanb22",
-      "local_file": "male_young__khddir_koreanb22.wav",
-      "f0_hz": 164.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 49.1,
-      "clips_used": 2,
-      "spoken_text": "គឺ ត្រូវ ម៉ាត់ ជាមួយ នឹង ហាង យើង តែ ម្ដង មិន ត្រូវការ ដៃ បន្ថែម អី ទេ ម៉ាក់ នឹង ខ្ញុំ ចាត់ចែង បាន ល្អ ណាស់ នែ អ្វី ដែល ឯង ត្រូវ ធ្វើ គឺ រៀន មិន មែន ធ្វើការ ទេ",
-      "zcr_hz": 1231.2,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_lucky_key",
-      "style_region": "korean",
-      "emotions": [
-        "angry",
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_westernb23",
-      "local_file": "male_young__khddir_westernb23.wav",
-      "f0_hz": 151.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 35.4,
-      "clips_used": 3,
-      "spoken_text": "បងចង់ដឹងថាឯងហ្នឹងដំឡើងអ្វីខ្លះទៅលើឈុតក្នុងពិធីអភិសេកនោះ?",
-      "zcr_hz": 879.5,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "black_panther",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_commander",
       "candidate": "khddir_chineseb24",
-      "local_file": "male_commander__khddir_chineseb24.wav",
+      "local_file": "male_elder__khddir_chineseb24.wav",
       "f0_hz": 147.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1755,7 +1115,7 @@
       "clips_used": 3,
       "spoken_text": "បើ ហ៊ាន យឺត ជើង មក ជាក់ ថា គេ ជឿជាក់ ថា នឹង ត្រូវ ឈ្នះ ហើយ។",
       "zcr_hz": 1434.0,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "cn_chess_king",
       "style_region": "chinese",
@@ -1763,51 +1123,14 @@
         "angry",
         "urgent",
         "soft"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:43:44+00:00"
     },
     {
-      "archetype": "male_commander",
-      "candidate": "khddir_chineseb25",
-      "local_file": "male_commander__khddir_chineseb25.wav",
-      "f0_hz": 157.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 45.6,
-      "clips_used": 4,
-      "spoken_text": "សម្លាប់ ក្បត់ ចោល ទៅ។ យក វាយ ខែត។",
-      "zcr_hz": 1247.7,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "cn_lychee_road",
-      "style_region": "chinese",
-      "emotions": [
-        "angry",
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khddir_indianb26",
-      "local_file": "male_commander__khddir_indianb26.wav",
-      "f0_hz": 155.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 45.4,
-      "clips_used": 5,
-      "spoken_text": "រួស បាល់ បោះ ចូល កន្ត្រក ថា ព្រឹង។",
-      "zcr_hz": 945.1,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "in_sitare_bball",
-      "style_region": "indian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_adult",
+      "archetype": "male_gruff",
       "candidate": "khddir_indianb27",
-      "local_file": "male_adult__khddir_indianb27.wav",
+      "local_file": "male_gruff__khddir_indianb27.wav",
       "f0_hz": 146.3,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -1821,7 +1144,9 @@
       "style_region": "indian",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:40:01+00:00"
     },
     {
       "archetype": "female_child",
@@ -1837,108 +1162,12 @@
       "age_group": "young",
       "direct_reference": true,
       "source_movie": "cn_lychee_road",
-      "style_region": "chinese",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khddir_koreanc1",
-      "local_file": "female_mature__khddir_koreanc1.wav",
-      "f0_hz": 239.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 42.9,
-      "clips_used": 4,
-      "spoken_text": "ម៉េច ហ៊ាន ជក់ បារី នៅ ផ្លូវ ដើរ អញ្ចឹង? មីង ប្រហែល មិន មែន ពួក ឯង ណា មីង បាន មិន អញ្ចឹង មុខ របស់ នាង ស្អាត អញ្ចឹង?",
-      "zcr_hz": 980.4,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "kr_hello_ghost",
       "style_region": "korean",
       "emotions": [
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khddir_humanc2",
-      "local_file": "female_mature__khddir_humanc2.wav",
-      "f0_hz": 208.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 38.5,
-      "clips_used": 5,
-      "spoken_text": "តើ មាន រឿង អី?",
-      "zcr_hz": 1219.7,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "fire_anger",
-      "style_region": "asian",
-      "emotions": [
         "urgent"
-      ]
-    },
-    {
-      "archetype": "male_deep",
-      "candidate": "khddir_westernc3",
-      "local_file": "male_deep__khddir_westernc3.wav",
-      "f0_hz": 104.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 25.5,
-      "clips_used": 5,
-      "spoken_text": "យើង ដឹង ថា ឯង ជា អ្នក ណា។ ម៉េច ក៏ ពួក ឯង ចូល មក ដល់ អាសក្ការ បាន?",
-      "zcr_hz": 652.6,
-      "age_group": "elder",
-      "direct_reference": true,
-      "source_movie": "thor1",
-      "style_region": "western",
-      "emotions": [
-        "angry"
-      ]
-    },
-    {
-      "archetype": "male_gruff",
-      "candidate": "khddir_westernc4",
-      "local_file": "male_gruff__khddir_westernc4.wav",
-      "f0_hz": 136.6,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 45.0,
-      "clips_used": 2,
-      "spoken_text": "អត់ ទេ ពីព្រោះ អូន យើង ក៏ ព្រោះ តែ កាន់ ឡើង ហើយ តើ អត់ ទេ បើសិន ជា អញ អាណិត ច្រើន អញ្ចឹង បោះ ទៅ ពី តង់ តែម្តង ទៅ ដូរ រឿង និយាយ វិញ ទៅ អូ៎ ទេៗៗៗ",
-      "zcr_hz": 916.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "ironman2",
-      "style_region": "western",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_humanc5",
-      "local_file": "male_boy__khddir_humanc5.wav",
-      "f0_hz": 192.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 37.8,
-      "clips_used": 3,
-      "spoken_text": "ឱ ព្រលឹង ចាយ អ្ហា! បាទ ចាំ មើល មួយថ្ងៃ ពីរ ទៀត ណា ចាំ ម៉ែ ដាក់ ឲ្យ បាទ",
-      "zcr_hz": 2577.2,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "think_movie",
-      "style_region": "asian",
-      "emotions": [
-        "angry"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:23:23+00:00"
     },
     {
       "archetype": "male_gruff",
@@ -1951,56 +1180,20 @@
       "clips_used": 3,
       "spoken_text": "ម៉ាស៊ីន ប្រើ ប្រេង សាង ហើយ ធុង ស្អុយ ត្រូវការ លាង សម្អាត ពី អាទិត្យ ម្ដង។ ខ្ញុំ ប្រាប់ ជាង ចងចាំ ឲ្យ មក លាង រួច ហើយ នាង ត្រូវ ដឹក សម្រាម ទៅ ចោល ក្នុង ក្រុង ចម្ងាយ ប្រហែល ជា មួយ នាទី ប៉ុណ្ណោះ ទេ។",
       "zcr_hz": 1794.2,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "black_widow",
-      "style_region": "western",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:46:55+00:00",
+      "style_region": "western"
     },
     {
-      "archetype": "male_gruff",
-      "candidate": "khddir_humanc7",
-      "local_file": "male_gruff__khddir_humanc7.wav",
-      "f0_hz": 136.6,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 30.0,
-      "clips_used": 2,
-      "spoken_text": "",
-      "zcr_hz": 1165.8,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "think_movie",
-      "style_region": "asian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khddir_westernc8",
-      "local_file": "female_warm__khddir_westernc8.wav",
-      "f0_hz": 243.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 29.5,
-      "clips_used": 3,
-      "spoken_text": "ហ្វែន នេះ ឡើង បទ ធំ ម៉េច អញ្ចឹង លោក កូន ក្មេង មែន? អូ ជាមួយ នេះ គឺ សាមញ្ញ ល្មម ទទួល យក បាន នៅ ខាង ក្រៅ ក៏ មាន ម៉ាស៊ីន ភ្លើង ដែរ។",
-      "zcr_hz": 1523.6,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "black_widow",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_gruff",
+      "archetype": "male_brisk",
       "candidate": "khddir_westernc9",
-      "local_file": "male_gruff__khddir_westernc9.wav",
+      "local_file": "male_brisk__khddir_westernc9.wav",
       "f0_hz": 125.0,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2008,95 +1201,20 @@
       "clips_used": 5,
       "spoken_text": "មើល",
       "zcr_hz": 788.8,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "cap_winter",
       "style_region": "western",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:47:07+00:00"
     },
     {
-      "archetype": "female_warm",
-      "candidate": "khddir_westernc10",
-      "local_file": "female_warm__khddir_westernc10.wav",
-      "f0_hz": 244.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 24.9,
-      "clips_used": 5,
-      "spoken_text": "មើល ទៅ លោក ជា បុរស ដែល មាន សច្ចា",
-      "zcr_hz": 1125.9,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "gotg1",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_westernc11",
-      "local_file": "male_boy__khddir_westernc11.wav",
-      "f0_hz": 193.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 21.2,
-      "clips_used": 1,
-      "spoken_text": "ខ្ញុំ ក៏ ជា កូន ស្រី របស់ ឋាន រ៉ូណាន់ បាន ប្រកាស រួចហើយ ថា ខ្ញុំ កុំ និយាយ ជំនួស យើង",
-      "zcr_hz": 995.2,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "gotg1",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_elder",
-      "candidate": "khddir_westernc12",
-      "local_file": "male_elder__khddir_westernc12.wav",
-      "f0_hz": 141.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 45.9,
-      "clips_used": 4,
-      "spoken_text": "ដើម្បី ដោះស្រាយ បញ្ហា ប្រឈម ធំៗ",
-      "zcr_hz": 848.8,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "cap_civil_war",
-      "style_region": "western",
-      "emotions": [
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "female_soft",
-      "candidate": "khddir_westernc13",
-      "local_file": "female_soft__khddir_westernc13.wav",
-      "f0_hz": 261.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 42.7,
-      "clips_used": 5,
-      "spoken_text": "រៀបចំ សង វា មាន ១៨០ រឿង ទៀត",
-      "zcr_hz": 1178.0,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "ironman2",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_elder",
+      "archetype": "male_adult",
       "candidate": "khddir_westernc14",
-      "local_file": "male_elder__khddir_westernc14.wav",
+      "local_file": "male_adult__khddir_westernc14.wav",
       "f0_hz": 139.2,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2107,34 +1225,17 @@
       "age_group": "adult",
       "direct_reference": true,
       "source_movie": "cap_winter",
-      "style_region": "western",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:46:09+00:00",
+      "style_region": "western"
     },
     {
-      "archetype": "female_soft",
-      "candidate": "khddir_chinesec15",
-      "local_file": "female_soft__khddir_chinesec15.wav",
-      "f0_hz": 270.0,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 22.3,
-      "clips_used": 2,
-      "spoken_text": "ឯង ជា និយាយ ពាក្យ ផ្អែម ល្ហែម នេះ មក ពី ណា?",
-      "zcr_hz": 1418.8,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "cn_exec_blade",
-      "style_region": "chinese",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_brisk",
+      "archetype": "male_elder",
       "candidate": "khddir_westernc16",
-      "local_file": "male_brisk__khddir_westernc16.wav",
+      "local_file": "male_elder__khddir_westernc16.wav",
       "f0_hz": 164.7,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2142,41 +1243,22 @@
       "clips_used": 4,
       "spoken_text": "ខ្ញុំ មើល ឃើញ នាង ចាប់ផ្ដើម ហ្វឹកហាត់ មាន់ ថ្មី ហើយ ពិត ជា ល្អ ណាស់។",
       "zcr_hz": 882.4,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "cap_first",
-      "style_region": "western",
       "emotions": [
         "angry",
         "urgent",
         "soft"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:42:37+00:00",
+      "style_region": "western"
     },
     {
-      "archetype": "male_brisk",
-      "candidate": "khddir_chinesec17",
-      "local_file": "male_brisk__khddir_chinesec17.wav",
-      "f0_hz": 143.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 40.9,
-      "clips_used": 4,
-      "spoken_text": "ម្យ៉ាងខ្ញុំនៅក្រោមការមើលថែរបស់លោកច្រើនឆ្នាំហើយ។",
-      "zcr_hz": 950.0,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "cn_exec_blade",
-      "style_region": "chinese",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "female_young",
+      "archetype": "female_soft",
       "candidate": "khddir_westernc18",
-      "local_file": "female_young__khddir_westernc18.wav",
+      "local_file": "female_soft__khddir_westernc18.wav",
       "f0_hz": 275.8,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2184,14 +1266,16 @@
       "clips_used": 5,
       "spoken_text": "ប៉ុន្តែ តាម ខ្ញុំ ស្ដាប់ ទៅ វា ពិត ជា អាច បង្ក ទៅ ជា អាវុធ គ្រោះថ្នាក់ ដូចជា",
       "zcr_hz": 1095.0,
-      "age_group": "young",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "ironman3",
-      "style_region": "western",
       "emotions": [
         "urgent",
         "soft"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:50:51+00:00",
+      "style_region": "western"
     },
     {
       "archetype": "male_brisk",
@@ -2211,149 +1295,14 @@
       "emotions": [
         "angry",
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:41:55+00:00"
     },
     {
-      "archetype": "male_brisk",
-      "candidate": "khddir_koreanc20",
-      "local_file": "male_brisk__khddir_koreanc20.wav",
-      "f0_hz": 152.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 34.7,
-      "clips_used": 4,
-      "spoken_text": "",
-      "zcr_hz": 911.0,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_hello_ghost",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khddir_humanc21",
-      "local_file": "female_young__khddir_humanc21.wav",
-      "f0_hz": 281.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 32.6,
-      "clips_used": 4,
-      "spoken_text": "ខ្ញុំ មិន ដឹង ទេ មាន អ្នក ចាប់ ចម្រើន អី មួយ ខ្ញុំ ប្រាប់ ថា គេ ចាប់ តើ តើ មាន រឿង ឆ្កួត ស្អី នៅ ទី នេះ?",
-      "zcr_hz": 1067.4,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "fire_anger",
-      "style_region": "asian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_westernc22",
-      "local_file": "male_young__khddir_westernc22.wav",
-      "f0_hz": 167.6,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 38.7,
-      "clips_used": 2,
-      "spoken_text": "ខ្ញុំ ក៏ នឹករលឹក ដល់ លោក ដែរ ឲ្យ ខ្ញុំ ផ្ដើម ប្រាប់ លោក ថា លោក មេធាវី ចាប់ ស្អាត ជាង គេ បំផុត ក្នុង វិស័យ នេះ គោលការណ៍ រកស៊ី របស់ ខ្ញុំ គឺ មិន និយាយ ដើម ភ្ញៀវ និង គោលបំណង ភ្ញៀវ ជា ដាច់ខាត",
-      "zcr_hz": 959.2,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "gotg1",
-      "style_region": "western",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_koreanc23",
-      "local_file": "male_young__khddir_koreanc23.wav",
-      "f0_hz": 164.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 33.7,
-      "clips_used": 5,
-      "spoken_text": "អ្នក ទៅ បួន ស្លៀកពាក់ គ្រាន់ ជាង ខ្ញុំ។",
-      "zcr_hz": 937.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_hello_ghost",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_westernc24",
-      "local_file": "male_young__khddir_westernc24.wav",
-      "f0_hz": 171.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 23.1,
-      "clips_used": 3,
-      "spoken_text": "យើង​នឹង​បាន​ជួប​គ្នា​ម្ដង​ទៀត ភែបភឺ",
-      "zcr_hz": 1032.5,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "ironman3",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khddir_westernc25",
-      "local_file": "male_adult__khddir_westernc25.wav",
-      "f0_hz": 146.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 47.6,
-      "clips_used": 4,
-      "spoken_text": "",
-      "zcr_hz": 920.7,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "ironman3",
-      "style_region": "western",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "male_adult",
-      "candidate": "khddir_westernc26",
-      "local_file": "male_adult__khddir_westernc26.wav",
-      "f0_hz": 151.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 36.9,
-      "clips_used": 4,
-      "spoken_text": "អ្វី ដែល លោក ផ្ដល់ ឲ្យ សិស្ស ពិត ជា",
-      "zcr_hz": 980.0,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "cap_civil_war",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_adult",
+      "archetype": "male_deep",
       "candidate": "khddir_westernc27",
-      "local_file": "male_adult__khddir_westernc27.wav",
+      "local_file": "male_deep__khddir_westernc27.wav",
       "f0_hz": 154.6,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2361,32 +1310,15 @@
       "clips_used": 2,
       "spoken_text": "ហើយ ចូល មក ជា អេក្រង់ លោក បាន",
       "zcr_hz": 1233.0,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "ironman2",
       "style_region": "western",
       "emotions": [
         "urgent"
-      ]
-    },
-    {
-      "archetype": "female_child",
-      "candidate": "khddir_chinesec28",
-      "local_file": "female_child__khddir_chinesec28.wav",
-      "f0_hz": 306.9,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 23.2,
-      "clips_used": 5,
-      "spoken_text": "បង ស្រី ជា ស្រី ស្អាត បំផុត នៅ ភាគ ខាង លិច។",
-      "zcr_hz": 1380.7,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "cn_exec_blade",
-      "style_region": "chinese",
-      "emotions": [
-        "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:40:18+00:00"
     },
     {
       "archetype": "male_deep",
@@ -2399,47 +1331,17 @@
       "clips_used": 1,
       "spoken_text": "ត ទៅ សុំ មុខ នោះ ធ្វើ រួច រាល់។",
       "zcr_hz": 967.2,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "kgf1",
+      "verified": true,
+      "verified_at": "2026-12-22T06:44:40+00:00",
       "style_region": "indian"
     },
     {
-      "archetype": "female_mature",
-      "candidate": "khddir_westernc30",
-      "local_file": "female_mature__khddir_westernc30.wav",
-      "f0_hz": 239.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 35.0,
-      "clips_used": 2,
-      "spoken_text": "ឥឡូវ ចូល ជួរ វិញ លឿន ឡើង ចូល ជួរ។",
-      "zcr_hz": 806.7,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "cap_first",
-      "style_region": "western"
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khddir_humanc31",
-      "local_file": "female_mature__khddir_humanc31.wav",
-      "f0_hz": 209.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 32.0,
-      "clips_used": 2,
-      "spoken_text": "ម៉ែ ម្ចាស់ ហ្នឹង សុខសប្បាយ រីកចម្រើន អត់ ទេ ម៉ែ អា",
-      "zcr_hz": 1706.2,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "think_movie",
-      "style_region": "asian"
-    },
-    {
-      "archetype": "female_mature",
+      "archetype": "female_warrior",
       "candidate": "khddir_westernc32",
-      "local_file": "female_mature__khddir_westernc32.wav",
+      "local_file": "female_warrior__khddir_westernc32.wav",
       "f0_hz": 207.9,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2447,10 +1349,12 @@
       "clips_used": 3,
       "spoken_text": "",
       "zcr_hz": 1390.4,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "cap_civil_war",
-      "style_region": "western"
+      "style_region": "western",
+      "verified": true,
+      "verified_at": "2026-12-22T06:51:54+00:00"
     },
     {
       "archetype": "male_deep",
@@ -2467,55 +1371,14 @@
       "direct_reference": true,
       "source_movie": "ironman1",
       "style_region": "western",
-      "emotions": [
-        "angry",
-        "urgent"
-      ]
+      "emotions": [],
+      "verified": true,
+      "verified_at": "2026-12-22T06:29:30+00:00"
     },
     {
-      "archetype": "male_deep",
-      "candidate": "khddir_koreanv52",
-      "local_file": "male_deep__khddir_koreanv52.wav",
-      "f0_hz": 126.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 40.3,
-      "clips_used": 4,
-      "spoken_text": "ថ្លៃ សេវា កាត់ ដេរ នៃ ទាន របស់ ក្រុមហ៊ុន សប្តាហ៍ មុន លោក ចាយ លើ ៥ ថ្ងៃ ត្រង់ អស់ ៩៥០០០ វ៉ុន",
-      "zcr_hz": 926.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_agent_kim_ep1",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khddir_westernv53",
-      "local_file": "female_warm__khddir_westernv53.wav",
-      "f0_hz": 211.6,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 45.7,
-      "clips_used": 2,
-      "spoken_text": "លោក ស្តាត ដឹង ព្រោះ គាត់ ជា អ្នក ធ្វើ ឈុត ឲ្យ យើង។ ទៅ នេះ ស្តាត ជា អ្នក បង្កើត ឯង ចឹង ឯង ជា ក្រុម អី មាន ជឿ មែន?",
-      "zcr_hz": 925.1,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "spiderman_homecoming",
-      "style_region": "western",
-      "emotions": [
-        "angry",
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "male_boy",
+      "archetype": "male_gruff",
       "candidate": "khddir_humanv54",
-      "local_file": "male_boy__khddir_humanv54.wav",
+      "local_file": "male_gruff__khddir_humanv54.wav",
       "f0_hz": 181.3,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2523,52 +1386,16 @@
       "clips_used": 4,
       "spoken_text": "",
       "zcr_hz": 1058.0,
-      "age_group": "adult",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "as_show_truth_ep2",
-      "style_region": "asian",
       "emotions": [
         "urgent",
         "soft"
-      ]
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_humanv55",
-      "local_file": "male_boy__khddir_humanv55.wav",
-      "f0_hz": 197.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 40.5,
-      "clips_used": 2,
-      "spoken_text": "មិន អញ្ចឹង ទេ អើយៗៗ បង បង រៀន រិយាត ទៅ សោះសាយ យាយ ខំ សូរី ហើយ តា ៎។",
-      "zcr_hz": 1044.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "as_show_truth_ep1",
-      "style_region": "asian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_animationv56",
-      "local_file": "male_boy__khddir_animationv56.wav",
-      "f0_hz": 222.4,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 32.3,
-      "clips_used": 2,
-      "spoken_text": "បាទ ជើង ពូកែ គ្រប់ ជំនាន់ ល្អ ណាស់ កូន ប៉ាប៉ា",
-      "zcr_hz": 1326.4,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "anim_coco",
-      "style_region": "animation",
-      "emotions": [
-        "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:26:48+00:00",
+      "style_region": "asian"
     },
     {
       "archetype": "female_warm",
@@ -2581,37 +1408,20 @@
       "clips_used": 4,
       "spoken_text": "វ៉ាន់ដា និង ភាស៍ ធោស មេកស៊ីម៉ូស។",
       "zcr_hz": 1192.7,
-      "age_group": "young",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "avengers_ultron",
-      "style_region": "western",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:51:37+00:00",
+      "style_region": "western"
     },
     {
-      "archetype": "female_warm",
-      "candidate": "khddir_westernv58",
-      "local_file": "female_warm__khddir_westernv58.wav",
-      "f0_hz": 219.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 26.2,
-      "clips_used": 4,
-      "spoken_text": "",
-      "zcr_hz": 846.5,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "captain_marvel",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_elder",
+      "archetype": "male_young",
       "candidate": "khddir_westernv59",
-      "local_file": "male_elder__khddir_westernv59.wav",
+      "local_file": "male_young__khddir_westernv59.wav",
       "f0_hz": 131.2,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2622,209 +1432,17 @@
       "age_group": "adult",
       "direct_reference": true,
       "source_movie": "avengers_ultron",
-      "style_region": "western",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:46:19+00:00",
+      "style_region": "western"
     },
     {
-      "archetype": "male_elder",
-      "candidate": "khddir_koreanv510",
-      "local_file": "male_elder__khddir_koreanv510.wav",
-      "f0_hz": 118.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 36.0,
-      "clips_used": 3,
-      "spoken_text": "ក្រដាស អី លោក គួរតែ អូន ឲ្យ បាន ល្អ។",
-      "zcr_hz": 1149.4,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_agent_kim_ep1",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_soft",
-      "candidate": "khddir_koreanv511",
-      "local_file": "female_soft__khddir_koreanv511.wav",
-      "f0_hz": 264.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 20.0,
-      "clips_used": 3,
-      "spoken_text": "រស់នៅធ្វើជាប៉ារបស់មីនជី។",
-      "zcr_hz": 848.6,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "kr_agent_kim_ep2",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_mature",
-      "candidate": "khddir_westernv512",
-      "local_file": "female_mature__khddir_westernv512.wav",
-      "f0_hz": 210.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 41.0,
-      "clips_used": 3,
-      "spoken_text": "មីងហា វា កាត់ អ៊ីទីលីស សាអាន ណាស់ ណា។",
-      "zcr_hz": 904.5,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "spiderman_homecoming",
-      "style_region": "western",
-      "emotions": [
-        "angry",
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_gruff",
-      "candidate": "khddir_westernv513",
-      "local_file": "male_gruff__khddir_westernv513.wav",
-      "f0_hz": 101.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 24.4,
-      "clips_used": 2,
-      "spoken_text": "",
-      "zcr_hz": 949.8,
-      "age_group": "elder",
-      "direct_reference": true,
-      "source_movie": "avengers_ultron",
-      "style_region": "western",
-      "emotions": [
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khddir_humanv514",
-      "local_file": "female_young__khddir_humanv514.wav",
-      "f0_hz": 288.8,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 46.9,
-      "clips_used": 4,
-      "spoken_text": "ដក ហូន អីយ៉ា អ្នក គ្រូ!",
-      "zcr_hz": 1049.8,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "as_show_truth_ep3",
-      "style_region": "asian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khddir_koreanv515",
-      "local_file": "female_young__khddir_koreanv515.wav",
-      "f0_hz": 285.0,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 43.2,
-      "clips_used": 2,
-      "spoken_text": "ហេ រីន លើក មុន ឯង ខ្ចី ខ្ញុំ មិន ទាន់ សង វិញ ទេ ខ្ញុំ រៀប នឹង ទៅ ទារ ឯង ល្មម នែ ពួក យើង ជា មិត្ត នឹង គ្នា សុំ ខ្ចី សិន មក",
-      "zcr_hz": 1634.1,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "kr_agent_kim_ep1",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_gruff",
-      "candidate": "khddir_koreanv516",
-      "local_file": "male_gruff__khddir_koreanv516.wav",
-      "f0_hz": 124.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 37.4,
-      "clips_used": 2,
-      "spoken_text": "ពួកយើងកំពុងរក",
-      "zcr_hz": 1184.6,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_agent_kim_ep3",
-      "style_region": "korean",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_young",
-      "candidate": "khddir_westernv517",
-      "local_file": "female_young__khddir_westernv517.wav",
-      "f0_hz": 289.0,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 30.6,
-      "clips_used": 3,
-      "spoken_text": "កំពុង រវល់ ខក ក្បាល ខ្លាំង គាត់ មិន ខ្វល់ ទេ យើង ក៏ មិន ខ្វល់ ឯង ល្មម ទៅ វិញ ហើយ",
-      "zcr_hz": 1232.6,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "thor2_dark_world",
-      "style_region": "western",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khddir_humanv518",
-      "local_file": "male_commander__khddir_humanv518.wav",
-      "f0_hz": 162.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 48.3,
-      "clips_used": 3,
-      "spoken_text": "សិស្ស ភក្តី សុខ នៅ",
-      "zcr_hz": 1020.7,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "as_show_truth_ep1",
-      "style_region": "asian",
-      "emotions": [
-        "angry",
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_commander",
-      "candidate": "khddir_westernv519",
-      "local_file": "male_commander__khddir_westernv519.wav",
-      "f0_hz": 164.5,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 29.5,
-      "clips_used": 3,
-      "spoken_text": "ណាត់ ទៅ ចាប់ គេ ហើយ ចុះ ពី អ្នក ទៀត។",
-      "zcr_hz": 926.5,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "avengers_ultron",
-      "style_region": "western",
-      "emotions": [
-        "urgent",
-        "soft"
-      ]
-    },
-    {
-      "archetype": "male_commander",
+      "archetype": "male_brisk",
       "candidate": "khddir_westernv520",
-      "local_file": "male_commander__khddir_westernv520.wav",
+      "local_file": "male_brisk__khddir_westernv520.wav",
       "f0_hz": 157.8,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2835,54 +1453,17 @@
       "age_group": "adult",
       "direct_reference": true,
       "source_movie": "thor2_dark_world",
-      "style_region": "western",
       "emotions": [
         "urgent"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:44:21+00:00",
+      "style_region": "western"
     },
     {
-      "archetype": "female_child",
-      "candidate": "khddir_animationv521",
-      "local_file": "female_child__khddir_animationv521.wav",
-      "f0_hz": 278.9,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 45.4,
-      "clips_used": 3,
-      "spoken_text": "បុរស ក្នុង រូប នេះ គឺ ជា អេនេស្តូ ដេឡា គ្រូស",
-      "zcr_hz": 1272.2,
-      "age_group": "young",
-      "direct_reference": true,
-      "source_movie": "anim_coco",
-      "style_region": "animation",
-      "emotions": [
-        "urgent",
-        "sad"
-      ]
-    },
-    {
-      "archetype": "male_brisk",
-      "candidate": "khddir_humanv522",
-      "local_file": "male_brisk__khddir_humanv522.wav",
-      "f0_hz": 153.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 47.0,
-      "clips_used": 4,
-      "spoken_text": "មើល ទៅ នាង មាន ចេតនា កាត់ ត វីដេអូ ខ្លះ ជា បែប នេះ ករណី លោក គ្រូ ហន ឆ្នាំ ទៅ",
-      "zcr_hz": 1029.1,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "as_show_truth_ep3",
-      "style_region": "asian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "female_child",
+      "archetype": "female_young",
       "candidate": "khddir_humanv523",
-      "local_file": "female_child__khddir_humanv523.wav",
+      "local_file": "female_young__khddir_humanv523.wav",
       "f0_hz": 275.2,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -2893,67 +1474,12 @@
       "age_group": "young",
       "direct_reference": true,
       "source_movie": "as_show_truth_ep3",
-      "style_region": "asian",
       "emotions": [
         "urgent"
-      ]
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_humanv524",
-      "local_file": "male_young__khddir_humanv524.wav",
-      "f0_hz": 173.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 32.8,
-      "clips_used": 2,
-      "spoken_text": "",
-      "zcr_hz": 1163.8,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "as_show_truth_ep1",
-      "style_region": "asian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_brisk",
-      "candidate": "khddir_humanv525",
-      "local_file": "male_brisk__khddir_humanv525.wav",
-      "f0_hz": 170.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 31.3,
-      "clips_used": 3,
-      "spoken_text": "ខ្ញុំ សុំ ម៉េច",
-      "zcr_hz": 1519.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "as_show_truth_ep2",
-      "style_region": "asian",
-      "emotions": [
-        "urgent"
-      ]
-    },
-    {
-      "archetype": "male_young",
-      "candidate": "khddir_westernv526",
-      "local_file": "male_young__khddir_westernv526.wav",
-      "f0_hz": 144.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 23.1,
-      "clips_used": 3,
-      "spoken_text": "នោះ លាន់ សន្ធឹក ឆ្លងកាត់ លោកការ រំជួយ ដល់ ឋាន ព្រះ ច័ន្ទ រួមទាំង ព្រះ អាទិត្យ និង តារា នៅ លើ មេឃ ឆែមឆាវ ក្នុង ម៉ោង ដល់ ពេល ញ៉ាំ ហាយ",
-      "zcr_hz": 989.5,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "captain_marvel",
-      "style_region": "western",
-      "emotions": [
-        "angry"
-      ]
+      ],
+      "verified": true,
+      "verified_at": "2026-12-22T06:52:53+00:00",
+      "style_region": "asian"
     },
     {
       "archetype": "male_deep",
@@ -2969,28 +1495,14 @@
       "age_group": "adult",
       "direct_reference": true,
       "source_movie": "kr_agent_kim_ep3",
-      "style_region": "korean"
+      "style_region": "korean",
+      "verified": true,
+      "verified_at": "2026-12-22T06:29:03+00:00"
     },
     {
-      "archetype": "male_deep",
-      "candidate": "khddir_westernv528",
-      "local_file": "male_deep__khddir_westernv528.wav",
-      "f0_hz": 127.7,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 21.5,
-      "clips_used": 5,
-      "spoken_text": "ខ្ញុំនឹងបន្តដំណើរការបែងចែកផ្ទៃ",
-      "zcr_hz": 1540.6,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "avengers_ultron",
-      "style_region": "western"
-    },
-    {
-      "archetype": "male_deep",
+      "archetype": "male_adult",
       "candidate": "khddir_westernv529",
-      "local_file": "male_deep__khddir_westernv529.wav",
+      "local_file": "male_adult__khddir_westernv529.wav",
       "f0_hz": 116.4,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -3001,6 +1513,8 @@
       "age_group": "adult",
       "direct_reference": true,
       "source_movie": "captain_marvel",
+      "verified": true,
+      "verified_at": "2026-12-22T06:29:42+00:00",
       "style_region": "western"
     },
     {
@@ -3014,15 +1528,17 @@
       "clips_used": 1,
       "spoken_text": "",
       "zcr_hz": 1287.7,
-      "age_group": "young",
+      "age_group": "adult",
       "direct_reference": true,
       "source_movie": "as_show_truth_ep3",
+      "verified": true,
+      "verified_at": "2026-12-22T06:25:07+00:00",
       "style_region": "asian"
     },
     {
-      "archetype": "female_warrior",
+      "archetype": "female_warm",
       "candidate": "khddir_westernv531",
-      "local_file": "female_warrior__khddir_westernv531.wav",
+      "local_file": "female_warm__khddir_westernv531.wav",
       "f0_hz": 257.6,
       "band_dist": 0.0,
       "source_kind": "human",
@@ -3030,90 +1546,12 @@
       "clips_used": 4,
       "spoken_text": "ស្នាដៃ ខ ជើង ជ្រូក លើក ដំបូង ខ្លោច ហើយ ពេញ ផ្ទះ",
       "zcr_hz": 1089.5,
-      "age_group": "young",
+      "age_group": "elder",
       "direct_reference": true,
       "source_movie": "spiderman_homecoming",
-      "style_region": "western"
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khddir_animationv532",
-      "local_file": "female_warm__khddir_animationv532.wav",
-      "f0_hz": 197.9,
-      "band_dist": 0.0,
-      "source_kind": "animation",
-      "source_snr_db": 38.2,
-      "clips_used": 2,
-      "spoken_text": "អ្នក ធ្លាប់ មាន ឈ្មោះ ជា បុរស បោះបង់ គ្រួសារ ចោល ដដែល ហ្នឹង មែន ជា អនាគត កូន ប្រុស ប៉ា ច្បាស់ ណាស់ តែ ប៉ាប៉ា ប្រាប់ ថា គ្រួសារ នឹង ចាប់ បង្ហាញ ផ្លូវ កូន",
-      "zcr_hz": 1190.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "anim_coco",
-      "style_region": "animation"
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_westernv533",
-      "local_file": "male_boy__khddir_westernv533.wav",
-      "f0_hz": 192.3,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 29.1,
-      "clips_used": 1,
-      "spoken_text": "ឯង មិន សម ធ្វើ អញ្ចឹង ទេ យើង បុក ទៅ ឆ្ងាយ ពេក ហើយ លោក អ្ហ៎ គេ បើក វីរៈ ឈប់ៗ ស្តាប់ មួយ សិន ដឹង មាន ទេ ថា រដ្ឋ អី ក៏ គេ ចង់ បាន",
-      "zcr_hz": 1124.0,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "captain_marvel",
-      "style_region": "western"
-    },
-    {
-      "archetype": "female_warrior",
-      "candidate": "khddir_westernv534",
-      "local_file": "female_warrior__khddir_westernv534.wav",
-      "f0_hz": 214.2,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 27.8,
-      "clips_used": 1,
-      "spoken_text": "ទីប គួរ ឱ្យ ខ្លាំង នាង ត្រូវការ ជំនួយ",
-      "zcr_hz": 696.4,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "thor2_dark_world",
-      "style_region": "western"
-    },
-    {
-      "archetype": "female_warm",
-      "candidate": "khddir_koreanv535",
-      "local_file": "female_warm__khddir_koreanv535.wav",
-      "f0_hz": 211.4,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 22.2,
-      "clips_used": 1,
-      "spoken_text": "មួយ ពីរ បី",
-      "zcr_hz": 606.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "kr_agent_kim_ep2",
-      "style_region": "korean"
-    },
-    {
-      "archetype": "male_boy",
-      "candidate": "khddir_westernv536",
-      "local_file": "male_boy__khddir_westernv536.wav",
-      "f0_hz": 190.1,
-      "band_dist": 0.0,
-      "source_kind": "human",
-      "source_snr_db": 18.6,
-      "clips_used": 1,
-      "spoken_text": "អូ!",
-      "zcr_hz": 726.9,
-      "age_group": "adult",
-      "direct_reference": true,
-      "source_movie": "spiderman_homecoming",
-      "style_region": "western"
+      "style_region": "western",
+      "verified": true,
+      "verified_at": "2026-12-22T06:51:24+00:00"
     }
   ]
 }
