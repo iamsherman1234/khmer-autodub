@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from khmer_text import (
+    expand_khmer_reduplication,
     integer_to_khmer,
     is_music_lyric_cue,
     is_nonverbal_vocal_cue,
@@ -167,6 +168,49 @@ class TestKhmerText(unittest.TestCase):
             normalize_khmer_for_tts("តើអូនឈ្មោះអ្វីដែរ? / ឯងឈ្មោះអ្វី?"),
             "តើអូនឈ្មោះអ្វីដែរ?",
         )
+
+    def test_expand_khmer_reduplication_for_tts(self) -> None:
+        # LO's exact cases
+        self.assertEqual(
+            normalize_khmer_for_tts("អូ ចាំតិចៗ ចាំមួយភ្លែតសិន។"),
+            "អូ ចាំតិច ចាំតិច ចាំមួយភ្លែតសិន។",
+        )
+        self.assertEqual(normalize_khmer_for_tts("ទីណាៗ?"), "ទីណា ទីណា?")
+        self.assertEqual(normalize_khmer_for_tts("ទីណាៗក៏បានដែរ"), "ទីណា ទីណា ក៏បានដែរ")
+
+        # Standalone vs glued តិចៗ
+        self.assertEqual(normalize_khmer_for_tts("និយាយតិចៗ"), "និយាយតិច តិច")
+        self.assertEqual(normalize_khmer_for_tts("ចាំតិចៗ"), "ចាំតិច ចាំតិច")
+
+        # Real movie subtitle phrases & multi-syllable words
+        self.assertEqual(expand_khmer_reduplication("ប៉ាដឹងហើយៗ..."), "ប៉ាដឹងហើយ ដឹងហើយ...")
+        self.assertEqual(expand_khmer_reduplication("បានហើយៗ"), "បានហើយ បានហើយ")
+        self.assertEqual(expand_khmer_reduplication("ចូលមកៗ។"), "ចូលមក ចូលមក។")
+        self.assertEqual(expand_khmer_reduplication("ម្តងទៀតៗ។"), "ម្តងទៀត ម្តងទៀត។")
+        self.assertEqual(expand_khmer_reduplication("បន្តិចម្តងៗ"), "បន្តិចម្តង បន្តិចម្តង")
+        self.assertEqual(expand_khmer_reduplication("បន្តិចម្ដងៗ"), "បន្តិចម្ដង បន្តិចម្ដង")
+        self.assertEqual(expand_khmer_reduplication("នីមួយៗ"), "នីមួយ នីមួយ")
+        self.assertEqual(expand_khmer_reduplication("អត់ទេៗៗៗៗ។"), "អត់ទេ អត់ទេ អត់ទេ។")
+        self.assertEqual(expand_khmer_reduplication("តោះៗៗ..."), "តោះ តោះ តោះ...")
+        self.assertEqual(expand_khmer_reduplication("ពិបាកៗ"), "ពិបាក ពិបាក")
+        self.assertEqual(expand_khmer_reduplication("ធម្មតាៗ"), "ធម្មតា ធម្មតា")
+
+        # Glued single-syllable & bantoc-coda preservation
+        self.assertEqual(
+            normalize_khmer_for_tts("ខ្ញុំត្រូវហូបបាយសាលាអន់ៗ។"),
+            "ខ្ញុំត្រូវហូបបាយសាលាអន់ អន់។",
+        )
+        self.assertEqual(
+            normalize_khmer_for_tts("រឿងល្អៗច្រើនណាស់!"),
+            "រឿងល្អ ល្អ ច្រើនណាស់!",
+        )
+        self.assertEqual(
+            normalize_khmer_for_tts("កូនៗខ្ញុំនៅក្នុងឡានទេ"),
+            "កូន កូន ខ្ញុំនៅក្នុងឡានទេ",
+        )
+
+        # Stage direction stripping still runs before reduplication expansion
+        self.assertEqual(normalize_khmer_for_tts("(តិចៗ) កុំប្រាប់អ្នកណា"), "កុំប្រាប់អ្នកណា")
 
 
 if __name__ == "__main__":

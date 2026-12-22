@@ -233,13 +233,97 @@ def _strip_stage_directions(text: str) -> str:
 
 _SLASH_ALT_RE = re.compile(r"([ក-អឥ-ឳ][^\n/]{1,120}?)\s+/\s+[^\n/]*[ក-អឥ-ឳ][^\n/]*")
 
+# Common multi-syllable Khmer words & spoken dialogue phrases that repeat as a whole with ៗ.
+# Sorted longest-first so full phrases (e.g. ចាំតិច, អត់ទេ, ប៉ាដឹងហើយ -> ដឹងហើយ) win over shorter suffixes.
+_REDUPLICATION_MULTI_UNITS: tuple[str, ...] = tuple(
+    sorted(
+        {
+            # Location / wh- / time / manner compounds
+            "ទីណា", "អ្នកណា", "ពេលណា", "យ៉ាងណា", "ត្រង់ណា", "ទៅណា", "នៅណា", "បែបណា", "ឯណា", "ពីណា", "ថ្ងៃណា",
+            # Wait / stop / common movie dialogue phrases
+            "ចាំតិច", "ចាំបន្តិច", "ចាំសិន", "ចាំមួយភ្លែត", "ចាំមើល",
+            "ឈប់សិន", "ស្តាប់សិន", "ស្ដាប់សិន", "មើលសិន", "គិតសិន", "នៅសិន", "ទៅសិន", "មកសិន", "ទុកសិន",
+            # Negations & affirmations
+            "អត់ទេ", "មិនមែនទេ", "មិនអីទេ", "អត់អីទេ", "មិនបានទេ", "អត់មានទេ", "អត់ដឹងទេ", "មិនដឹងទេ", "គ្មានអីទេ",
+            "មិនអី", "អត់អី",
+            "បានហើយ", "ដឹងហើយ", "មកហើយ", "ទៅហើយ", "ត្រូវហើយ", "មែនហើយ", "មែនតើ", "ពិតមែន", "មែនទែន",
+            "ល្អហើយ", "រួចហើយ", "ចប់ហើយ", "អស់ហើយ", "ដល់ហើយ", "ជិតហើយ", "យល់ហើយ", "ឃើញហើយ", "ឮហើយ",
+            "ហ្នឹងហើយ", "អញ្ចឹងហើយ", "អ៊ីចឹងហើយ", "លាហើយ", "ម៉េចហើយ",
+            # Motion & directional phrases
+            "ចូលមក", "មកនេះ", "ចេញទៅ", "ទៅវិញ", "ត្រឡប់មក", "យកមក", "ទៅផ្ទះ",
+            "ឆាប់ឡើង", "ច្រើនឡើង", "ធំឡើង", "ខ្លាំងឡើង", "ល្អឡើង", "អាក្រក់ឡើង", "កើនឡើង", "ថយចុះ", "តិចទៅ", "យូរទៅ",
+            # Imperatives / prohibitions / exclamations / short clauses
+            "ម្តងទៀត", "ម្ដងទៀត", "ឥឡូវហ្នឹង", "ឥឡូវនេះ", "អាហ្នឹង",
+            "កុំទាន់", "កុំអាល", "កុំភ័យ", "កុំខ្លាច", "កុំទៅ", "កុំធ្វើ", "កុំនិយាយ", "កុំអី", "កុំបារម្ភ", "កុំខឹង", "កុំយំ", "កុំរត់",
+            "សុំទោស", "សូមទោស", "អរគុណ", "សួស្តី", "ជួយផង", "ប្រយ័ត្នផង",
+            "ខ្ញុំដឹង", "ខ្ញុំទៅបើក", "ចាំខ្ញុំបើក", "ខ្ញុំសុំទោស", "ខ្ញុំយល់",
+            "អីគេ", "យ៉ាងម៉េច", "ធ្វើម៉េច", "ម៉េចដែរ", "មានអី", "ដូចម្តេច", "ដូចម្ដេច",
+            "អូខេ", "អាឡូ", "ហាឡូ",
+            # Common 2+/3-syllable Khmer words that take ៗ
+            "នីមួយ", "បន្តិចម្ដង", "បន្តិចម្តង", "បន្តិច", "បន្តិចទៀត", "ពិបាក", "ធម្មតា", "សប្បាយ", "ចម្លែក", "ពិរោះ", "ពីរោះ", "កំលោះ", "កម្លោះ",
+            "អាក្រក់", "សាមញ្ញ", "ប្រញាប់", "សន្សឹម", "ស្រដៀង", "អ៊ីចឹង", "អញ្ចឹង",
+            "កន្លែង", "ដំបូង", "ប្រហែល", "រហ័ស", "សមរម្យ", "សំខាន់", "ពិសេស", "ទំនេរ",
+            "ទន់ភ្លន់", "រឹងមាំ", "រៀបរយ", "លំបាក", "ងងឹត", "កក់ក្តៅ", "កក់ក្ដៅ", "ត្រជាក់",
+            "កណ្តាល", "កណ្ដាល", "ប្រយ័ត្ន", "កំប្លែង", "ប្រាកដ", "ពិតប្រាកដ", "ច្បាស់លាស់", "ដដែល", "ដទៃ",
+            "ទទេ", "ជារឿយ", "ដំណើរ", "សង្ស័យ", "ស្រួលបួល", "ងាយស្រួល", "ប្រសើរ", "ស្រស់ស្អាត", "ស្អាតបាត",
+            "រវល់", "ទំនង", "សំឡេង", "កំហឹង", "បុគ្គល", "មនុស្ស", "គ្រួសារ", "សម្បូរ",
+            "អស្ចារ្យ", "អាថ៌កំបាំង", "ដូចគ្នា", "ផ្សេងគ្នា", "គ្នាឯង", "ម្នាក់ឯង",
+            "ប៉ុន្មាន", "ប៉ុណ្ណឹង", "ប៉ុណ្ណេះ", "ប៉ុណ្ណោះ", "ត្រឹមត្រូវ", "សុខសប្បាយ", "រីករាយ",
+            "ស្ងៀមស្ងាត់", "បារម្ភ", "អាណិត", "ស្រឡាញ់", "គោរព", "រាល់ថ្ងៃ",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+
+_KHMER_SYLLABLE_RE = re.compile(
+    r"[\u1780-\u17B3][\u17C9\u17CA]?(?:\u17D2[\u1780-\u17A2][\u17C9\u17CA]?)*"
+    r"(?:"
+    r"[\u17B6-\u17C5\u17D0]*[\u17C7\u17C8]"
+    r"|[\u17B6-\u17C5\u17D0]*\u17C6(?:ង(?![\u17B6-\u17CA\u17D0\u17D2]|[\u1780-\u17A2][\u17CB\u17CD]))?"
+    r"|[\u17B6-\u17C5\u17D0]+(?:[\u1780-\u179F\u17A1](?![\u17B6-\u17CA\u17D0\u17D2]|[\u1780-\u17A2][\u17CB\u17CD])[\u17CB-\u17D1\u17DD]*)?"
+    r"|[\u17CB-\u17D1\u17DD]+"
+    r"|(?:[\u1780-\u179F\u17A1](?![\u17B6-\u17CA\u17D0\u17D2]|[\u1780-\u17A2][\u17CB\u17CD])[\u17CB-\u17D1\u17DD]*)?"
+    r")"
+)
+_LEK_TOO_RE = re.compile(r"([\u1780-\u17D2\u17DD\u200b]+)(ៗ+)(?=([\u1780-\u17B3])?)")
+
+
+def expand_khmer_reduplication(text: str) -> str:
+    """Expand Khmer ៗ (lek too) into space-separated spoken words/phrases for TTS."""
+    if not text or "ៗ" not in text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        run = match.group(1)
+        marks = match.group(2)
+        next_kh = match.group(3)
+        extra = min(len(marks), 2)
+        clean_run = run.rstrip("\u200b")
+        unit = ""
+        for entry in _REDUPLICATION_MULTI_UNITS:
+            if clean_run.endswith(entry):
+                unit = entry
+                break
+        if not unit:
+            tail_piece = clean_run.split("\u200b")[-1]
+            syls = _KHMER_SYLLABLE_RE.findall(tail_piece)
+            unit = syls[-1] if syls else tail_piece
+        if not unit:
+            return run
+        trailing_space = " " if next_kh else ""
+        return run + (" " + unit) * extra + trailing_space
+
+    return _LEK_TOO_RE.sub(_replace, text)
+
 
 def normalize_khmer_for_tts(text: str) -> str:
-    """Normalize times, percentages, stage directions, and standalone numbers into speakable Khmer."""
+    """Normalize times, percentages, stage directions, reduplication, and standalone numbers into speakable Khmer."""
     out = _strip_stage_directions(re.sub(r'[«»"“”]', "", text).strip())
     out = _SLASH_ALT_RE.sub(r"\1", out).strip()
     if not out:
         return ""
+    out = expand_khmer_reduplication(out)
     out = _TIME_RE.sub(_replace_time, out)
     out = _PERCENT_RE.sub(_replace_percent, out)
     out = _NUMBER_RE.sub(lambda m: number_to_khmer(m.group(1)), out)
