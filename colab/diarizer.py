@@ -427,11 +427,17 @@ def load_candidate_embeddings(bank_dir: Path | None = None) -> dict[str, list[fl
         raw = json.loads(epath.read_text(encoding="utf-8"))
     except ValueError:
         return {}
-    entries = raw.get("embeddings") if isinstance(raw, dict) else None
-    if not isinstance(entries, dict):
+    merged_entries: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        # Support legacy "vectors" key written by older harvest scripts, with "embeddings" canonical.
+        for key in ("vectors", "embeddings"):
+            entries = raw.get(key)
+            if isinstance(entries, dict):
+                merged_entries.update(entries)
+    if not merged_entries:
         return {}
     out: dict[str, list[float]] = {}
-    for fname, b64 in entries.items():
+    for fname, b64 in merged_entries.items():
         if not isinstance(fname, str) or not isinstance(b64, str):
             continue
         vec = decode_f16_embedding_b64(b64)

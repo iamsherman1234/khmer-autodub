@@ -31,7 +31,7 @@ TRAINING_DIR = Path(__file__).resolve().parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from colab_pool import ColabPool, _ADOPT_SCRIPT, safe_stop_colab_session  # noqa: E402
+from colab_pool import ColabPool, _ADOPT_SCRIPT, colab_config_args, safe_stop_colab_session  # noqa: E402
 from env_utils import read_env_value  # noqa: E402
 from vps_run_colab import (  # noqa: E402
     DEFAULT_COLAB_BIN,
@@ -133,7 +133,7 @@ def _exec_py(colab_bin: str, env: dict[str, str], session: str, code: str, timeo
     for attempt in range(3):
         try:
             res = subprocess.run(
-                [colab_bin, "exec", "-s", session, "--timeout", str(timeout)],
+                [colab_bin, *colab_config_args(env), "exec", "-s", session, "--timeout", str(timeout)],
                 input=wrapper,
                 env=env,
                 capture_output=True,
@@ -218,12 +218,24 @@ def run_remote_training(
         with tempfile.TemporaryDirectory(prefix="voxcpm_push_") as td:
             td_p = Path(td)
             vb_tar = build_voice_bank_anchors_tar(td_p / "vb_anchors.tar.gz")
-            _exec_py(
-                colab_bin,
-                env,
-                session_name,
-                f"import os, shutil; shutil.rmtree({REMOTE_WORK_DIR!r}, ignore_errors=True); os.makedirs({REMOTE_WORK_DIR!r}, exist_ok=True); print('READY')",
-            )
+            try:
+                _exec_py(
+                    colab_bin,
+                    env,
+                    session_name,
+                    f"import os, shutil; shutil.rmtree({REMOTE_WORK_DIR!r}, ignore_errors=True); os.makedirs({REMOTE_WORK_DIR!r}, exist_ok=True); print('READY')",
+                )
+            except Exception as init_exc:
+                if "not found" in str(init_exc).lower():
+                    adopt_session(profile, session_name, endpoint or "pool", accel)
+                    _exec_py(
+                        colab_bin,
+                        env,
+                        session_name,
+                        f"import os, shutil; shutil.rmtree({REMOTE_WORK_DIR!r}, ignore_errors=True); os.makedirs({REMOTE_WORK_DIR!r}, exist_ok=True); print('READY')",
+                    )
+                else:
+                    raise
             print(f"[upload] Uploading dataset ({dataset_tar.stat().st_size / (1024*1024):.1f} MB)...", flush=True)
             upload_file_chunked(colab_bin, session_name, dataset_tar, f"{REMOTE_WORK_DIR}/dataset.tar.gz", td_p, env=env)
             upload_file_chunked(colab_bin, session_name, vb_tar, f"{REMOTE_WORK_DIR}/vb_anchors.tar.gz", td_p, env=env)
@@ -325,8 +337,38 @@ print("POLL_JSON:" + json.dumps({{"off": new_off, "rc": rc, "alive": alive, "tex
                         raise RuntimeError("Remote VoxCPM training driver exited without writing train_driver.rc")
             if rc_val is not None:
                 break
+        salvaged = False
         if rc_val != 0:
-            raise RuntimeError(f"Remote VoxCPM training failed with exit code {rc_val}")
+            salvage_code = """
+import pathlib, tarfile
+out = pathlib.Path('/content/voxcpm2_khmer_dub_lora.tar.gz')
+best = pathlib.Path('/content/voxcpm_train/best_lora')
+summ = pathlib.Path('/content/voxcpm_train/training_summary.json')
+ab = pathlib.Path('/content/voxcpm_train/ab_eval')
+if out.is_file() and out.stat().st_size > 1024:
+    print('SALVAGE_READY:TAR')
+elif (best / 'lora_weights.safetensors').is_file():
+    tmp = out.with_suffix('.tar.gz.salvage')
+    with tarfile.open(tmp, 'w:gz') as tf:
+        tf.add(best, arcname='best_lora')
+        if summ.is_file():
+            tf.add(summ, arcname='training_summary.json')
+        if ab.is_dir() and any(ab.iterdir()):
+            tf.add(ab, arcname='ab_eval')
+    tmp.replace(out)
+    print('SALVAGE_READY:BEST_LORA')
+else:
+    print('SALVAGE_NONE')
+"""
+            try:
+                sout = _exec_py(colab_bin, env, session_name, salvage_code, timeout=120)
+                if "SALVAGE_READY:" in sout:
+                    print(f"[salvage] Found verified best_lora on Colab despite rc={rc_val}; downloading...", flush=True)
+                    salvaged = True
+            except Exception as salvage_exc:
+                print(f"[salvage] Remote salvage check failed: {salvage_exc}", flush=True)
+            if not salvaged:
+                raise RuntimeError(f"Remote VoxCPM training failed with exit code {rc_val}")
 
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         local_tar = artifacts_dir / "voxcpm2_khmer_dub_lora.tar.gz"
@@ -356,6 +398,12 @@ print("POLL_JSON:" + json.dumps({{"off": new_off, "rc": rc, "alive": alive, "tex
                     raise
         summary = extract_artifact_tar(local_tar, artifacts_dir)
         print(f"[done] Extracted artifacts to {artifacts_dir}", flush=True)
+        if salvaged:
+            lv = summary.get("load_verify") if isinstance(summary, dict) else None
+            if isinstance(lv, dict) and lv.get("skipped") == 0 and int(lv.get("loaded", 0)) > 0:
+                print("[salvage] Salvaged verified best_lora successfully.", flush=True)
+                return summary
+            raise RuntimeError(f"Remote VoxCPM training failed with exit code {rc_val} (salvaged bundle lacks clean load_verify)")
         return summary
     finally:
         safe_stop_colab_session(

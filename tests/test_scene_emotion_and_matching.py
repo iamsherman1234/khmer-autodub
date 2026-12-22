@@ -145,9 +145,13 @@ class TestDiarizerShapingAndEmbeddings(unittest.TestCase):
 
 
 class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
-    def test_real_candidate_embeddings_json_loads_all_66_vectors(self) -> None:
-        embs = diarizer.load_candidate_embeddings(ROOT_DIR / "colab" / "voice_bank")
-        self.assertEqual(len(embs), 66)
+    def test_real_candidate_embeddings_json_loads_all_vectors(self) -> None:
+        bank_dir = ROOT_DIR / "colab" / "voice_bank"
+        embs = diarizer.load_candidate_embeddings(bank_dir)
+        manifest = json.loads((bank_dir / "candidates" / "manifest.json").read_text(encoding="utf-8"))
+        expected = {str(v["local_file"]) for v in (manifest.get("voices") or []) if v.get("local_file")}
+        self.assertGreaterEqual(len(embs), 189)
+        self.assertEqual(expected - set(embs.keys()), set())
         first_vec = next(iter(embs.values()))
         self.assertEqual(len(first_vec), 512)
         self.assertAlmostEqual(diarizer.cosine_similarity(first_vec, first_vec), 1.0, places=3)

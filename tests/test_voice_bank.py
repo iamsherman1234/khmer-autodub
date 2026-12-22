@@ -469,6 +469,55 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
             self.assertLess(rms, 0.16)
             self.assertEqual(new_spks_clone[1], new_spks_clone[4])
 
+    def test_style_region_aware_auto_casting_and_emotion_tiebreak(self) -> None:
+        from srt_utils import SubtitleCue
+
+        self.assertEqual(dub_worker.resolve_preferred_style_region("human", "kor"), "korean")
+        self.assertEqual(dub_worker.resolve_preferred_style_region("human", "zho"), "chinese")
+        self.assertEqual(dub_worker.resolve_preferred_style_region("human", "hin"), "indian")
+        self.assertEqual(dub_worker.resolve_preferred_style_region("human", "jpn"), "asian")
+        self.assertEqual(dub_worker.resolve_preferred_style_region("human", "eng"), "western")
+        self.assertEqual(dub_worker.resolve_preferred_style_region("animation", "kor"), "animation")
+        self.assertEqual(dub_worker.resolve_preferred_style_region("human", "auto"), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            voc_p = root / "vocals.wav"
+            _write_wav_mono(voc_p, _synth_tone(132.0, sr=sr, dur_sec=1.2), sr)
+            bank_dir = root / "voice_bank"
+            cand_dir = bank_dir / "candidates"
+            cand_dir.mkdir(parents=True)
+            for fn in (
+                "male_adult__west.wav",
+                "male_adult__kr.wav",
+                "male_adult__cn.wav",
+                "male_adult__asian_emo.wav",
+            ):
+                _write_wav_mono(cand_dir / fn, _synth_tone(132.0, sr=sr, dur_sec=0.5), sr)
+            (cand_dir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_adult", "local_file": "male_adult__west.wav", "f0_hz": 132.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human", "style_region": "western"},
+                            {"archetype": "male_adult", "local_file": "male_adult__kr.wav", "f0_hz": 132.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human", "style_region": "korean"},
+                            {"archetype": "male_adult", "local_file": "male_adult__cn.wav", "f0_hz": 132.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human", "style_region": "chinese"},
+                            {"archetype": "male_adult", "local_file": "male_adult__asian_emo.wav", "f0_hz": 132.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human", "style_region": "asian", "emotions": ["urgent", "soft"]},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cues = [SubtitleCue(1, 0, 1200, "សួស្តី")]
+            _, m_kor = dub_worker.resolve_voices_from_original_audio(cues, ["Lead"], {"Lead": "male_adult"}, voc_p, audio_lang="kor", voice_bank_dir=bank_dir)
+            _, m_zho = dub_worker.resolve_voices_from_original_audio(cues, ["Lead"], {"Lead": "male_adult"}, voc_p, audio_lang="zho", voice_bank_dir=bank_dir)
+            _, m_eng = dub_worker.resolve_voices_from_original_audio(cues, ["Lead"], {"Lead": "male_adult"}, voc_p, audio_lang="eng", voice_bank_dir=bank_dir)
+            _, m_auto = dub_worker.resolve_voices_from_original_audio(cues, ["Lead"], {"Lead": "male_adult"}, voc_p, audio_lang="auto", voice_bank_dir=bank_dir)
+            self.assertEqual(m_kor["Lead"], "cand:male_adult__kr.wav")
+            self.assertEqual(m_zho["Lead"], "cand:male_adult__cn.wav")
+            self.assertEqual(m_eng["Lead"], "cand:male_adult__west.wav")
+            self.assertEqual(m_auto["Lead"], "cand:male_adult__asian_emo.wav")
+
 
 if __name__ == "__main__":
     unittest.main()

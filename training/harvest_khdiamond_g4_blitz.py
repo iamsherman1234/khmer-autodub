@@ -474,8 +474,12 @@ def register_blitz_actors_and_emotions(
     manifest_p = candidates_dir / "manifest.json"
     emb_p = candidates_dir / "embeddings.json"
     manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.is_file() else {"voices": []}
-    embs_doc = json.loads(emb_p.read_text(encoding="utf-8")) if emb_p.is_file() else {"model": "microsoft/wavlm-base-plus-sv", "dim": 512, "dtype": "float16_le", "vectors": {}}
-    embs_doc.setdefault("vectors", {})
+    embs_doc = json.loads(emb_p.read_text(encoding="utf-8")) if emb_p.is_file() else {"model": "microsoft/wavlm-base-plus-sv", "dim": 512, "dtype": "float16_le_b64", "embeddings": {}}
+    legacy_vecs = embs_doc.pop("vectors", None)
+    embs_doc.setdefault("embeddings", {})
+    if isinstance(legacy_vecs, dict):
+        for k, v in legacy_vecs.items():
+            embs_doc["embeddings"].setdefault(k, v)
 
     voices = list(manifest.get("voices") or [])
     counts = Counter(str(v.get("archetype") or "") for v in voices)
@@ -554,7 +558,7 @@ def register_blitz_actors_and_emotions(
         counts[arch] += 1
         added_actors += 1
         if actor.get("wavlm_f16_b64"):
-            embs_doc["vectors"][dst_name] = actor["wavlm_f16_b64"]
+            embs_doc["embeddings"][dst_name] = actor["wavlm_f16_b64"]
 
     manifest["voices"] = voices
     manifest_p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -572,6 +576,7 @@ def run_self_test() -> None:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--account", default="acc11")
+    p.add_argument("--allow-t4", action="store_true", help="Allow adopting a live browser-connected T4 runtime")
     p.add_argument("--pool-free", action="store_true", help="Allocate a Free-tier T4 from ColabPool instead of adopting a browser G4")
     p.add_argument("--pool-offset", type=int, default=0, help="Starting account offset when using --pool-free")
     p.add_argument("--movies-json", default="", help="Optional JSON file containing a list of movie dicts to harvest")
@@ -636,14 +641,14 @@ def main() -> None:
         accel = "T4"
         keep_backend = False
     else:
-        picked = discover_browser_gpu(pool, (args.account,), DEFAULT_COLAB_BIN, allow_t4=False)
+        picked = discover_browser_gpu(pool, (args.account,), DEFAULT_COLAB_BIN, allow_t4=args.allow_t4)
         if picked is None:
-            raise RuntimeError(f"No live G4/A100 found on {args.account}")
+            raise RuntimeError(f"No live GPU runtime found on {args.account}")
         acct, sess = picked
         endpoint, accel = str(sess.get("endpoint") or ""), str(sess.get("accelerator") or "G4").upper()
         profile = pool.get_profile(acct, resolve_email=False)
         env = profile.build_env(include_proxy=False)
-        session_name = "khd_g4_blitz"
+        session_name = f"khd_blitz_{args.batch_tag}"
         adopt_session(profile, session_name, endpoint, accel)
 
     try:

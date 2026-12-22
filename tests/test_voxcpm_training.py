@@ -268,6 +268,113 @@ class TestVoxCPMTrainingPipeline(unittest.TestCase):
             self.assertEqual(cfg["preprocessing_num_workers"], 1)
             self.assertEqual(hp_t4["max_batch_tokens"], 2560)
 
+    def test_embeddings_schema_merge_and_full_coverage(self) -> None:
+        import base64
+        import struct
+
+        colab_dir = str(ROOT_DIR / "colab")
+        if colab_dir not in sys.path:
+            sys.path.insert(0, colab_dir)
+        import diarizer  # noqa: E402
+
+        fake_b64 = base64.b64encode(struct.pack("<512e", *([1.0 / (512.0 ** 0.5)] * 512))).decode("ascii")
+        with tempfile.TemporaryDirectory(prefix="test_emb_merge_") as td:
+            bdir = Path(td)
+            cdir = bdir / "candidates"
+            cdir.mkdir(parents=True)
+            (cdir / "embeddings.json").write_text(
+                json.dumps(
+                    {
+                        "model": "microsoft/wavlm-base-plus-sv",
+                        "dim": 512,
+                        "dtype": "float16_le_b64",
+                        "embeddings": {"a.wav": fake_b64},
+                        "vectors": {"b.wav": fake_b64},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = diarizer.load_candidate_embeddings(bdir)
+            self.assertEqual(set(loaded.keys()), {"a.wav", "b.wav"})
+            self.assertEqual(len(loaded["a.wav"]), 512)
+            self.assertEqual(len(loaded["b.wav"]), 512)
+
+        for script_name in ("harvest_khdiamond_pure.py", "harvest_khdiamond_g4_blitz.py"):
+            src = (TRAINING_DIR / script_name).read_text(encoding="utf-8")
+            self.assertIn('embs_doc["embeddings"][dst_name]', src)
+            self.assertNotIn('embs_doc["vectors"][dst_name]', src)
+
+        real_bank = ROOT_DIR / "colab" / "voice_bank"
+        real_emb_p = real_bank / "candidates" / "embeddings.json"
+        if real_emb_p.is_file():
+            doc = json.loads(real_emb_p.read_text(encoding="utf-8"))
+            self.assertNotIn("vectors", doc)
+            wav_names = {p.name for p in (real_bank / "candidates").glob("*.wav")}
+            emb_names = set(doc.get("embeddings", {}).keys())
+            self.assertEqual(wav_names - emb_names, set())
+
+    def test_colab_config_args_isolation(self) -> None:
+        from colab_pool import colab_config_args
+
+        self.assertEqual(
+            colab_config_args({"COLAB_CLI_CONFIG_PATH": "/tmp/x/sessions.json"}),
+            ["--config", "/tmp/x/sessions.json"],
+        )
+
+    def test_separate_subprocess_ab_eval_and_pre_ab_packaging_and_override_steps(self) -> None:
+        import tarfile
+        from unittest.mock import patch
+
+        # 1. override_steps=60 uses fine-grained 15-step val/save cadence
+        hp_60 = rtv.apply_step_overrides(rtv.compute_gpu_hparams(15.0, 1079), 60, lr=2.0e-5)
+        self.assertEqual(hp_60["num_iters"], 60)
+        self.assertEqual(hp_60["save_interval"], 15)
+        self.assertEqual(hp_60["valid_interval"], 15)
+        self.assertEqual(hp_60["log_interval"], 10)
+        self.assertEqual(hp_60["learning_rate"], 2.0e-5)
+
+        # 2. run_ab_eval launches two separate subprocesses (base then lora)
+        calls: list[tuple[str, str | None]] = []
+
+        def _fake_single(base_p, lora_p, label, vb_d, ab_d):
+            calls.append((label, lora_p))
+            return {"load_s": 1.0, "sr": 48000, "items": []}
+
+        with tempfile.TemporaryDirectory(prefix="test_ab_pack_") as td:
+            root = Path(td)
+            best = root / "best_lora"
+            best.mkdir()
+            (best / "lora_weights.safetensors").write_bytes(b"W" * 64)
+            run_d = root / "run"
+            run_d.mkdir()
+            ab_d = root / "ab_eval"
+            with patch.object(rtv, "_run_ab_eval_single", side_effect=_fake_single):
+                ab = rtv.run_ab_eval("/tmp/base", best, root / "vb", ab_d)
+            self.assertEqual(calls, [("base", None), ("lora", str(best))])
+            self.assertIn("base", ab)
+            self.assertIn("lora", ab)
+
+            # 3. _write_and_pack_outputs writes summary + best_lora even before ab_eval exists
+            out_tar = root / "out.tar.gz"
+            rtv._write_and_pack_outputs(out_tar, best, {"load_verify": {"loaded": 392, "skipped": 0}}, run_d, ab_d, work_root=root)
+            self.assertTrue(out_tar.is_file())
+            with tarfile.open(out_tar, "r:gz") as tf:
+                names = set(tf.getnames())
+            self.assertIn("best_lora/lora_weights.safetensors", names)
+            self.assertIn("training_summary.json", names)
+
+        # 4. Source guard: main() packs outputs before try/except run_ab_eval()
+        src = (TRAINING_DIR / "remote_train_voxcpm.py").read_text(encoding="utf-8")
+        compile(src, "remote_train_voxcpm.py", "exec")
+        main_src = src.split("def main() -> None:", 1)[1]
+        pre_pack_idx = main_src.index("_write_and_pack_outputs(")
+        ab_idx = main_src.index("run_ab_eval(")
+        self.assertLess(pre_pack_idx, ab_idx)
+        self.assertIn("except Exception as exc:", main_src[max(0, ab_idx - 100):ab_idx + 200])
+        ptc_src = (TRAINING_DIR / "push_and_train_voxcpm_colab.py").read_text(encoding="utf-8")
+        compile(ptc_src, "push_and_train_voxcpm_colab.py", "exec")
+        self.assertIn("SALVAGE_READY:", ptc_src)
+
     def test_bootstrap_compiles_and_ckpt_forward_matches_grads(self) -> None:
         import ast
 

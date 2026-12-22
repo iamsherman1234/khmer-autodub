@@ -31,11 +31,26 @@ python3 training/push_and_train_voxcpm_colab.py --self-test
 python3 training/push_and_train_voxcpm_colab.py --probe-only
 python3 -u training/push_and_train_voxcpm_colab.py --lora-r 64 --lora-alpha 64 --enable-proj --override-steps 500
 
+# 3b. Continual warm-start fine-tuning (v4 33-movie pure KHDiamond dataset: 1,215 clips / 59.52 min)
+#     Supports Free T4 (--pool-free: frozen-BF16, MiniCPM activation checkpointing, isolated A/B eval subprocesses,
+#     pre-A/B output packaging & remote salvage download) or browser-attached G4/A100 (~3-5 min for 100 steps).
+python3 -u training/push_and_train_voxcpm_colab.py \
+  --init-lora training/artifacts/voxcpm2_khmer_dub_lora/v3_backup \
+  --lora-r 64 --lora-alpha 64 --enable-proj --lr 2.5e-5 --override-steps 100
+# Add --pool-free --pool-offset 6 to run on a Free T4 pool account (~80 min).
+
 # 4. Run AutoDub with active LoRA (auto-detected from training/artifacts/voxcpm2_khmer_dub_lora/active or VOXCPM_LORA_PATH)
 python3 -u src/vps_run_colab.py --video "..." --media-id tt... --llm-cast --separate --output build/jobs/out.mp4
 # Or disable LoRA to compare base model:
 python3 -u src/vps_run_colab.py --no-lora --video "..." ...
 ```
+
+## Current State (`2026-12-22`)
+
+- **Dataset (`training/dataset/voxcpm_bundle/`, v5-ready)**: `45` pure KHDiamond titles, `1,568` clips (`77.85 min`, `328` WavLM speaker clusters, `1,416` train / `152` val, `0` overlap, `127.28 MB` tar).
+- **`48 kHz` Voice Bank (`colab/voice_bank/candidates/`)**: **`189` direct 1st-gen actors** + **`119` real human-acted `48 kHz` emotion WAVs** (`candidates/emotions/`, `180.3 MB` bundle).
+- **Active LoRA (`active/`)**: **`v5` LIVE** (`r=64, alpha=64, LM+DiT+Proj`, `fp=172f7d04f9`, `392/392` loaded, `0` skipped, **`step_0000099` val `1.0075`**, plunging **`-0.1015`** vs `v4` `1.1090` on 45-title val with `stop` cut `0.1057 -> 0.0278`; Pixeldrain `48 kHz` Base-vs-v5 showcase `https://pixeldrain.com/u/DTnY1ekV`). Backups preserved: `v4_backup/` (`MKSvoo63`), `v3_backup/` (`jJefyYUi`), `v2_backup/`.
+- **Voice Bank Embeddings & Auto-Casting**: All **`189/189`** `WavLM` vectors merged under canonical `"embeddings"` key; `dub_worker.py` applies `style_region`-aware casting (`-10.0` exact match, `-5.0` East-Asian affinity, `-2.0` real-emotion tie-breaker).
 
 ## Manual CLI Direct Voice Harvest (`khdiamond_cloner.py`)
 

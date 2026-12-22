@@ -330,11 +330,14 @@ def select_best_checkpoint(run_dir: Path, best_out: Path) -> dict[str, Any]:
     }
 
 
-def run_ab_eval(local_base_path: str, best_lora: Path, vb_dir: Path, ab_dir: Path) -> dict[str, Any]:
-    """Synthesize base vs LoRA Khmer dubbing test utterances and measure acoustic stats."""
-    if ab_dir.exists():
-        shutil.rmtree(ab_dir)
-    ab_dir.mkdir(parents=True, exist_ok=True)
+def _run_ab_eval_single(
+    local_base_path: str,
+    lora_path: str | None,
+    label: str,
+    vb_dir: Path,
+    ab_dir: Path,
+) -> dict[str, Any]:
+    """Run one model (base OR lora) in an isolated subprocess so OS frees 100% RAM/VRAM between models."""
     eval_code = f"""
 import json, math, time
 from pathlib import Path
@@ -343,7 +346,8 @@ import soundfile as sf
 from voxcpm import VoxCPM
 
 base = {local_base_path!r}
-lora = {str(best_lora)!r}
+lora = {lora_path!r}
+label = {label!r}
 vb = Path({str(vb_dir)!r})
 out_dir = Path({str(ab_dir)!r})
 cases = {AB_TEST_UTTERANCES!r}
@@ -367,53 +371,109 @@ def stats(wav, sr):
         pass
     return {{"dur_s": round(w.size / float(sr), 3), "rms_db": rms_db, "peak": peak, "clip_frac": clip, "f0_hz": f0}}
 
-def run_model(label, lora_path):
-    print(f"[ab] Loading {{label}}...", flush=True)
-    t0 = time.perf_counter()
-    model = VoxCPM.from_pretrained(base, lora_weights_path=lora_path, load_denoiser=False, optimize=False, device="cuda")
-    load_s = round(time.perf_counter() - t0, 2)
-    sr = getattr(getattr(model, "tts_model", None), "sample_rate", 48000)
-    items = []
-    for cid, arch, txt in cases:
-        khddir_matches = sorted(vb.glob(f"{{arch}}__khddir_*.wav"))
-        if khddir_matches:
-            ref = khddir_matches[0]
-        else:
-            ref = vb / f"cast_{{arch}}__normal.wav"
-        ref_arg = str(ref) if ref.is_file() else None
-        gt0 = time.perf_counter()
-        wav = model.generate(
-            text=txt,
-            reference_wav_path=ref_arg,
-            cfg_value=2.0,
-            inference_timesteps=8,
-        )
-        gen_s = round(time.perf_counter() - gt0, 3)
-        out_wav = out_dir / f"{{label}}__{{cid}}.wav"
-        sf.write(str(out_wav), wav, sr)
-        st = stats(wav, sr)
-        st.update({{"case": cid, "arch": arch, "text": txt, "gen_s": gen_s, "wav": out_wav.name, "ref_used": ref.name if ref_arg else None, "sr": sr}})
-        items.append(st)
-    del model
-    import gc, torch
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    return {{"load_s": load_s, "sr": sr, "items": items}}
-
-res = {{"base": run_model("base", None), "lora": run_model("lora", lora)}}
-print("AB_JSON:" + json.dumps(res, ensure_ascii=False))
+print(f"[ab] Loading {{label}}...", flush=True)
+t0 = time.perf_counter()
+model = VoxCPM.from_pretrained(base, lora_weights_path=lora, load_denoiser=False, optimize=False, device="cuda")
+load_s = round(time.perf_counter() - t0, 2)
+sr = getattr(getattr(model, "tts_model", None), "sample_rate", 48000)
+items = []
+for cid, arch, txt in cases:
+    khddir_matches = sorted(vb.glob(f"{{arch}}__khddir_*.wav"))
+    if khddir_matches:
+        ref = khddir_matches[0]
+    else:
+        ref = vb / f"cast_{{arch}}__normal.wav"
+    ref_arg = str(ref) if ref.is_file() else None
+    gt0 = time.perf_counter()
+    wav = model.generate(
+        text=txt,
+        reference_wav_path=ref_arg,
+        cfg_value=2.0,
+        inference_timesteps=8,
+    )
+    gen_s = round(time.perf_counter() - gt0, 3)
+    out_wav = out_dir / f"{{label}}__{{cid}}.wav"
+    sf.write(str(out_wav), wav, sr)
+    st = stats(wav, sr)
+    st.update({{"case": cid, "arch": arch, "text": txt, "gen_s": gen_s, "wav": out_wav.name, "ref_used": ref.name if ref_arg else None, "sr": sr}})
+    items.append(st)
+print("AB_MODEL_JSON:" + json.dumps({{"load_s": load_s, "sr": sr, "items": items}}, ensure_ascii=False))
 """
     proc = subprocess.run([sys.executable, "-c", eval_code], capture_output=True, text=True, check=False)
     log(proc.stdout[-2500:])
     if proc.stderr:
         log(proc.stderr[-1500:])
     if proc.returncode != 0:
-        raise RuntimeError(f"A/B evaluation failed (rc={proc.returncode})")
+        raise RuntimeError(f"A/B evaluation ({label}) failed (rc={proc.returncode})")
     for line in proc.stdout.splitlines():
-        if line.startswith("AB_JSON:"):
-            return json.loads(line.split("AB_JSON:", 1)[1])
+        if line.startswith("AB_MODEL_JSON:"):
+            return json.loads(line.split("AB_MODEL_JSON:", 1)[1])
     return {}
+
+
+def run_ab_eval(local_base_path: str, best_lora: Path, vb_dir: Path, ab_dir: Path) -> dict[str, Any]:
+    """Synthesize base vs LoRA Khmer dubbing test utterances in separate subprocesses and measure acoustic stats."""
+    if ab_dir.exists():
+        shutil.rmtree(ab_dir)
+    ab_dir.mkdir(parents=True, exist_ok=True)
+    base_res = _run_ab_eval_single(local_base_path, None, "base", vb_dir, ab_dir)
+    lora_res = _run_ab_eval_single(local_base_path, str(best_lora), "lora", vb_dir, ab_dir)
+    return {"base": base_res, "lora": lora_res}
+
+
+def apply_step_overrides(hp: dict[str, Any], override_steps: int, lr: float = 0.0) -> dict[str, Any]:
+    """Apply explicit step-count, checkpoint-interval, and LR overrides."""
+    out = dict(hp)
+    if override_steps > 0:
+        out["num_iters"] = override_steps
+        out["max_steps"] = override_steps
+        out["warmup_steps"] = min(out["warmup_steps"], max(5, override_steps // 10))
+        if override_steps <= 80:
+            out["save_interval"] = 15
+            out["valid_interval"] = 15
+            out["log_interval"] = 10
+        elif override_steps <= 120:
+            out["save_interval"] = 25
+            out["valid_interval"] = 25
+            out["log_interval"] = 10
+        elif override_steps <= 400:
+            out["save_interval"] = 50
+            out["valid_interval"] = 50
+        else:
+            out["save_interval"] = 100
+            out["valid_interval"] = 100
+    if lr > 0:
+        out["learning_rate"] = float(lr)
+    return out
+
+
+def _write_and_pack_outputs(
+    out_tar: Path,
+    best_lora: Path,
+    summary: dict[str, Any],
+    run_dir: Path,
+    ab_dir: Path,
+    work_root: Path | None = None,
+) -> Path:
+    """Persist training_summary.json, train_log_tail.txt, and pack outputs atomically-ish."""
+    root = work_root if work_root is not None else WORK_ROOT
+    summary_p = root / "training_summary.json"
+    summary_p.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    train_log = run_dir / "train.log"
+    train_log_tail = root / "train_log_tail.txt"
+    if train_log.is_file():
+        lines = train_log.read_text(encoding="utf-8", errors="replace").splitlines()
+        train_log_tail.write_text("\n".join(lines[-200:]) + "\n", encoding="utf-8")
+    tmp_tar = out_tar.with_suffix(".tar.gz.tmp")
+    with tarfile.open(tmp_tar, "w:gz") as tf:
+        tf.add(best_lora, arcname="best_lora")
+        tf.add(summary_p, arcname="training_summary.json")
+        if train_log_tail.is_file():
+            tf.add(train_log_tail, arcname="train_log_tail.txt")
+        if ab_dir.is_dir() and any(ab_dir.iterdir()):
+            tf.add(ab_dir, arcname="ab_eval")
+    tmp_tar.replace(out_tar)
+    return out_tar
 
 
 def seed_init_lora_checkpoint(
@@ -497,15 +557,7 @@ def main() -> None:
     local_base = snapshot_download(repo_id=BASE_MODEL_ID)
     log(f"[model] Snapshot ready at {local_base}")
 
-    hp = compute_gpu_hparams(vram_gb, len(train_rows))
-    if args.override_steps > 0:
-        hp["num_iters"] = args.override_steps
-        hp["max_steps"] = args.override_steps
-        hp["warmup_steps"] = min(hp["warmup_steps"], max(5, args.override_steps // 10))
-        hp["save_interval"] = 50 if args.override_steps <= 400 else 100
-        hp["valid_interval"] = 50 if args.override_steps <= 400 else 100
-    if args.lr > 0:
-        hp["learning_rate"] = float(args.lr)
+    hp = apply_step_overrides(compute_gpu_hparams(vram_gb, len(train_rows)), args.override_steps, lr=args.lr)
     log(f"[hparams] {json.dumps(hp)}")
 
     # 1. Preflight 2-step smoke check (2 with ref_audio, 2 without ref_audio)
@@ -647,10 +699,8 @@ def main() -> None:
     ckpt_info = select_best_checkpoint(RUN_DIR, best_lora)
     best_verify = verify_lora_loads(local_base, best_lora)
 
-    # 4. A/B Khmer Dubbing Benchmark
-    ab_results = run_ab_eval(local_base, best_lora, vb_dir, AB_DIR)
-
-    # 5. Summary & Packaging
+    # 4. Pre-A/B Summary & Packaging (guarantees verified best_lora is always packed before A/B eval)
+    out_tar = Path(args.output_tar)
     summary = {
         "base_model": BASE_MODEL_ID,
         "gpu": gpu_name,
@@ -664,26 +714,22 @@ def main() -> None:
         "total_minutes": round((time.perf_counter() - t_start) / 60.0, 2),
         "checkpoint": ckpt_info,
         "load_verify": best_verify,
-        "ab_eval": ab_results,
+        "ab_eval": {},
     }
-    summary_p = WORK_ROOT / "training_summary.json"
-    summary_p.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_and_pack_outputs(out_tar, best_lora, summary, RUN_DIR, AB_DIR)
+    log(f"[pack] Pre-A/B bundle saved -> {out_tar} ({out_tar.stat().st_size / (1024*1024):.1f} MB)")
 
-    # Copy train.log tail
-    train_log = RUN_DIR / "train.log"
-    train_log_tail = WORK_ROOT / "train_log_tail.txt"
-    if train_log.is_file():
-        lines = train_log.read_text(encoding="utf-8", errors="replace").splitlines()
-        train_log_tail.write_text("\n".join(lines[-200:]) + "\n", encoding="utf-8")
+    # 5. A/B Khmer Dubbing Benchmark (isolated subprocesses, non-fatal)
+    try:
+        ab_results = run_ab_eval(local_base, best_lora, vb_dir, AB_DIR)
+    except Exception as exc:
+        log(f"[ab] WARNING: A/B evaluation failed but verified best_lora is already packaged: {exc}")
+        ab_results = {"error": str(exc)}
 
-    out_tar = Path(args.output_tar)
-    with tarfile.open(out_tar, "w:gz") as tf:
-        tf.add(best_lora, arcname="best_lora")
-        tf.add(summary_p, arcname="training_summary.json")
-        if train_log_tail.is_file():
-            tf.add(train_log_tail, arcname="train_log_tail.txt")
-        if AB_DIR.is_dir():
-            tf.add(AB_DIR, arcname="ab_eval")
+    # 6. Final Summary & Re-package with A/B outputs
+    summary["ab_eval"] = ab_results
+    summary["total_minutes"] = round((time.perf_counter() - t_start) / 60.0, 2)
+    _write_and_pack_outputs(out_tar, best_lora, summary, RUN_DIR, AB_DIR)
     log(f"[done] Packaged {out_tar} ({out_tar.stat().st_size / (1024*1024):.1f} MB) in {summary['total_minutes']} min")
 
 

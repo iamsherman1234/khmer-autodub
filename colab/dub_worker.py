@@ -544,6 +544,73 @@ def extract_speaker_wavlm_embeddings(
     return {}
 
 
+_AUDIO_LANG_TO_REGION: dict[str, str] = {
+    "ko": "korean",
+    "kor": "korean",
+    "korean": "korean",
+    "zh": "chinese",
+    "zho": "chinese",
+    "cmn": "chinese",
+    "yue": "chinese",
+    "chinese": "chinese",
+    "mandarin": "chinese",
+    "cantonese": "chinese",
+    "hi": "indian",
+    "hin": "indian",
+    "ta": "indian",
+    "tam": "indian",
+    "te": "indian",
+    "tel": "indian",
+    "ml": "indian",
+    "mal": "indian",
+    "hindi": "indian",
+    "indian": "indian",
+    "ja": "asian",
+    "jpn": "asian",
+    "th": "asian",
+    "tha": "asian",
+    "vi": "asian",
+    "vie": "asian",
+    "id": "asian",
+    "ind": "asian",
+    "japanese": "asian",
+    "thai": "asian",
+    "asian": "asian",
+    "en": "western",
+    "eng": "western",
+    "fr": "western",
+    "fra": "western",
+    "es": "western",
+    "spa": "western",
+    "de": "western",
+    "deu": "western",
+    "it": "western",
+    "ita": "western",
+    "pt": "western",
+    "por": "western",
+    "ru": "western",
+    "rus": "western",
+    "english": "western",
+    "western": "western",
+}
+
+
+def resolve_preferred_style_region(
+    voice_profile: str = "human",
+    audio_lang: str = "eng",
+    style_region: str = "",
+) -> str:
+    """Infer target KHDiamond Voice Bank style_region from explicit override, profile, or source audio language."""
+    explicit = (style_region or "").strip().lower()
+    if explicit:
+        return explicit
+    prof = (voice_profile or "human").strip().lower()
+    if prof == "animation":
+        return "animation"
+    lang = (audio_lang or "").strip().lower()
+    return _AUDIO_LANG_TO_REGION.get(lang, "")
+
+
 def resolve_voices_from_original_audio(
     cues: list[SubtitleCue],
     cue_speakers: list[str],
@@ -556,6 +623,8 @@ def resolve_voices_from_original_audio(
     speaker_genders: dict[str, str] | None = None,
     clone_actors: bool = False,
     voice_profile: str = "human",
+    audio_lang: str = "",
+    style_region: str = "",
     actor_clips_vocals: Path | None = None,
     actor_clips_no_vocals: Path | None = None,
     actor_clips_meta: list[dict] | None = None,
@@ -712,6 +781,7 @@ def resolve_voices_from_original_audio(
 
     age_order = {"child": 0, "young": 1, "adult": 2, "elder": 3}
     valid_archs = set(CAST_SPECS.keys())
+    target_region = resolve_preferred_style_region(voice_profile=voice_profile, audio_lang=audio_lang, style_region=style_region)
 
     for spk in match_queue:
         cur_val = str(new_map.get(spk) or "")
@@ -824,8 +894,28 @@ def resolve_voices_from_original_audio(
             timbre_cost = 55.0 * (1.0 - sim) if sim is not None else 0.0
             style_bonus = -14.0 if c_arch == hint_arch else 0.0
             profile_bonus = -5.0 if c.get("source_kind") == voice_profile else 0.0
+            c_region = str(c.get("style_region") or "").strip().lower()
+            region_bonus = 0.0
+            if target_region and c_region:
+                if c_region == target_region:
+                    region_bonus = -10.0
+                elif (target_region in {"korean", "chinese"} and c_region == "asian") or (
+                    target_region == "asian" and c_region in {"korean", "chinese"}
+                ):
+                    region_bonus = -5.0
+            emotion_bonus = -2.0 if c.get("emotions") else 0.0
             reuse_penalty = 65.0 if fn in used_candidates else 0.0
-            total_cost = f0_cost + zcr_cost + age_cost + timbre_cost + style_bonus + profile_bonus + reuse_penalty
+            total_cost = (
+                f0_cost
+                + zcr_cost
+                + age_cost
+                + timbre_cost
+                + style_bonus
+                + profile_bonus
+                + region_bonus
+                + emotion_bonus
+                + reuse_penalty
+            )
             key = (round(total_cost, 3), fn)
             if best_score is None or key < best_score:
                 best_score = key
@@ -836,13 +926,15 @@ def resolve_voices_from_original_audio(
         used_candidates.add(chosen_fn)
         new_map[spk] = f"cand:{chosen_fn}"
         chosen_f0 = float(best_cand.get("f0_hz") or 0.0)
+        chosen_region = str(best_cand.get("style_region") or "")
+        reg_txt = f", region={chosen_region}" if chosen_region else ""
         f0_txt = f"{actor_f0:.0f}Hz" if actor_f0 is not None else "n/a"
         a_emb = actor_embs.get(spk)
         c_emb = cand_embs.get(chosen_fn)
         sim_txt = f", sim={cosine_similarity(a_emb, c_emb):.2f}" if (a_emb and c_emb) else ""
         log(
             f"[cast-match] Matched '{spk}' (gender={gender}, age={tmdb_age or target_age}, F0={f0_txt}{sim_txt}) "
-            f"-> cand:{chosen_fn} ({best_cand.get('archetype')}, {chosen_f0:.0f}Hz)"
+            f"-> cand:{chosen_fn} ({best_cand.get('archetype')}, {chosen_f0:.0f}Hz{reg_txt})"
         )
 
     return new_speakers, new_map
@@ -2343,6 +2435,7 @@ def main() -> None:
                 speaker_genders=cast_plan.get("speaker_genders"),
                 clone_actors=bool(args.clone_actors),
                 voice_profile=str(args.voice_profile or "human"),
+                audio_lang=str(args.audio_lang or "eng"),
                 actor_clips_vocals=ac_voc,
                 actor_clips_no_vocals=ac_no_voc,
                 actor_clips_meta=ac_meta,

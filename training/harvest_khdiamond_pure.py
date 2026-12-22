@@ -708,9 +708,12 @@ def register_direct_actors(
     manifest_p = candidates_dir / "manifest.json"
     emb_p = candidates_dir / "embeddings.json"
     manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.is_file() else {"voices": []}
-    embs_doc = json.loads(emb_p.read_text(encoding="utf-8")) if emb_p.is_file() else {"model": "microsoft/wavlm-base-plus-sv", "dim": 512, "dtype": "float16_le", "vectors": {}}
-    if "vectors" not in embs_doc:
-        embs_doc["vectors"] = {}
+    embs_doc = json.loads(emb_p.read_text(encoding="utf-8")) if emb_p.is_file() else {"model": "microsoft/wavlm-base-plus-sv", "dim": 512, "dtype": "float16_le_b64", "embeddings": {}}
+    legacy_vecs = embs_doc.pop("vectors", None)
+    embs_doc.setdefault("embeddings", {})
+    if isinstance(legacy_vecs, dict):
+        for k, v in legacy_vecs.items():
+            embs_doc["embeddings"].setdefault(k, v)
 
     voices = list(manifest.get("voices") or [])
     counts = Counter(str(v.get("archetype") or "") for v in voices)
@@ -775,7 +778,7 @@ def register_direct_actors(
         existing_files.add(dst_name)
         counts[arch] += 1
         if actor.get("wavlm_f16_b64"):
-            embs_doc["vectors"][dst_name] = actor["wavlm_f16_b64"]
+            embs_doc["embeddings"][dst_name] = actor["wavlm_f16_b64"]
         added.append(entry)
 
     manifest["voices"] = voices
