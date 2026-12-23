@@ -131,6 +131,36 @@ const I18N = {
     'modal.confirm_title': 'Confirm Action',
     'modal.cancel': 'Cancel',
     'modal.remove': 'Remove',
+    'q.auto_poll': 'AUTO-POLL 5s',
+    'q.empty_filter': 'No jobs match this filter.',
+    'q.empty_all': 'No dubbing jobs yet.',
+    'q.cast_prefix': 'Cast: ',
+    'q.error_prefix': 'Error: ',
+    'q.watch_pd': 'Watch on Pixeldrain ↗',
+    'q.direct_url': 'Direct Stream URL ↗',
+    'q.copy_direct': 'Copy Direct URL',
+    'q.terminal_logs': 'Terminal Logs',
+    'q.btn_cancel': 'Cancel',
+    'q.btn_retry': 'Retry',
+    'state.QUEUED': 'QUEUED',
+    'state.COMPLETED': 'COMPLETED',
+    'state.FAILED': 'FAILED',
+    'state.CANCELLED': 'CANCELLED',
+    'state.PREPARING': 'PREPARING',
+    'state.TRANSLATING': 'TRANSLATING',
+    'state.DUBBING': 'DUBBING',
+    'state.MUXING': 'MUXING',
+    'state.UPLOADING': 'UPLOADING',
+    'vb.ready': 'READY',
+    'vb.empty': 'EMPTY',
+    'vb.active_prefix': 'Active: ',
+    'vb.play': '▶ Play',
+    'vb.play_pause': '▶ Play / Pause',
+    'vb.assign': 'Assign',
+    'vb.not_generated': 'Not generated yet — assign a candidate below.',
+    'vb.other_group': 'Other',
+    'gpu.disconnect': 'Disconnect GPU',
+    'gpu.remove': 'Remove',
     'lang.switched': 'Language switched to English'
   },
   km: {
@@ -263,6 +293,36 @@ const I18N = {
     'modal.confirm_title': 'បញ្ជាក់សកម្មភាព',
     'modal.cancel': 'បោះបង់',
     'modal.remove': 'លុបចេញ',
+    'q.auto_poll': 'ធ្វើបច្ចុប្បន្នភាពរៀងរាល់ 5 វិនាទី',
+    'q.empty_filter': 'គ្មានការងារត្រូវនឹងតម្រងនេះទេ។',
+    'q.empty_all': 'មិនទាន់មានការងារបញ្ចូលសំឡេងទេ។',
+    'q.cast_prefix': 'តួអង្គ: ',
+    'q.error_prefix': 'កំហុស: ',
+    'q.watch_pd': 'ទស្សនាលើ Pixeldrain ↗',
+    'q.direct_url': 'តំណចាក់ផ្ទាល់ ↗',
+    'q.copy_direct': 'ចម្លងតំណផ្ទាល់',
+    'q.terminal_logs': 'កំណត់ហេតុ Terminal',
+    'q.btn_cancel': 'បោះបង់',
+    'q.btn_retry': 'សាកល្បងម្តងទៀត',
+    'state.QUEUED': 'ក្នុងជួររង់ចាំ',
+    'state.COMPLETED': 'បានបញ្ចប់',
+    'state.FAILED': 'បរាជ័យ',
+    'state.CANCELLED': 'បានបោះបង់',
+    'state.PREPARING': 'កំពុងរៀបចំ',
+    'state.TRANSLATING': 'កំពុងបកប្រែ',
+    'state.DUBBING': 'កំពុងបញ្ចូលសំឡេង',
+    'state.MUXING': 'កំពុងបញ្ចូលគ្នា',
+    'state.UPLOADING': 'កំពុងផ្ទុកឡើង',
+    'vb.ready': 'រួចរាល់',
+    'vb.empty': 'ទទេ',
+    'vb.active_prefix': 'កំពុងប្រើ: ',
+    'vb.play': '▶ ចាក់ស្តាប់',
+    'vb.play_pause': '▶ ចាក់ / ផ្អាក',
+    'vb.assign': 'កំណត់ប្រើ',
+    'vb.not_generated': 'មិនទាន់មានសំឡេងទេ — សូមកំណត់សំឡេងគំរូខាងក្រោម។',
+    'vb.other_group': 'ផ្សេងៗ',
+    'gpu.disconnect': 'ផ្តាច់ GPU',
+    'gpu.remove': 'លុបចេញ',
     'lang.switched': 'បានប្តូរភាសាទៅជាភាសាខ្មែរ'
   }
 };
@@ -278,6 +338,12 @@ function t(key, vars = null) {
     }
   }
   return str;
+}
+
+function tState(st) {
+  const key = 'state.' + String(st || '').toUpperCase();
+  const val = t(key);
+  return val === key ? String(st || '') : val;
 }
 
 function applyLanguage(lang, notify = false) {
@@ -1110,7 +1176,7 @@ function renderJobsList() {
   });
 
   if (!filtered.length) {
-    box.innerHTML = `<div class="meta">${jobs.length ? 'No jobs match this filter.' : 'No dubbing jobs yet.'}</div>`;
+    box.innerHTML = `<div class="meta">${jobs.length ? t('q.empty_filter') : t('q.empty_all')}</div>`;
     return;
   }
 
@@ -1131,20 +1197,20 @@ function renderJobsList() {
           <div class="toolbar">
             ${acctChip}
             <span class="pill ${gpuPillCls}">${esc(gpuTier)}</span>
-            <span class="badge ${esc(j.state)}">${esc(j.state)}${j.total_cues ? ` ${j.progress_cues}/${j.total_cues} (${pct}%)` : ''}</span>
+            <span class="badge ${esc(j.state)}">${esc(tState(j.state))}${j.total_cues ? ` ${j.progress_cues}/${j.total_cues} (${pct}%)` : ''}</span>
           </div>
         </div>
         ${j.total_cues ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ''}
-        ${cast ? `<div class="meta" style="margin-top:6px;">Cast: ${esc(cast)}</div>` : ''}
-        ${j.error ? `<div class="meta mono" style="color:#fda4af; margin-top:6px;">Error: ${esc(j.error)}</div>` : ''}
+        ${cast ? `<div class="meta" style="margin-top:6px;">${esc(t('q.cast_prefix'))}${esc(cast)}</div>` : ''}
+        ${j.error ? `<div class="meta mono" style="color:#fda4af; margin-top:6px;">${esc(t('q.error_prefix'))}${esc(j.error)}</div>` : ''}
         <div class="actions">
-          ${j.pixeldrain_url ? `<a class="pill ok" target="_blank" rel="noopener" href="${esc(j.pixeldrain_url)}">Watch on Pixeldrain ↗</a>` : ''}
-          ${j.pixeldrain_direct ? `<a class="pill cyan" target="_blank" rel="noopener" href="${esc(j.pixeldrain_direct)}">Direct Stream URL ↗</a>` : ''}
-          ${j.pixeldrain_direct ? `<button type="button" class="ghost sm" onclick='copyText(${JSON.stringify(j.pixeldrain_direct)}, "Direct Stream URL")'>Copy Direct URL</button>` : ''}
-          ${ACTIVE_STATES.includes(j.state) ? `<button type="button" class="danger sm" onclick="jobAction('${esc(j.id)}','cancel')">Cancel</button>` : ''}
-          ${['FAILED', 'CANCELLED'].includes(j.state) ? `<button type="button" class="sec sm" onclick="jobAction('${esc(j.id)}','retry')">Retry</button>` : ''}
+          ${j.pixeldrain_url ? `<a class="pill ok" target="_blank" rel="noopener" href="${esc(j.pixeldrain_url)}">${esc(t('q.watch_pd'))}</a>` : ''}
+          ${j.pixeldrain_direct ? `<a class="pill cyan" target="_blank" rel="noopener" href="${esc(j.pixeldrain_direct)}">${esc(t('q.direct_url'))}</a>` : ''}
+          ${j.pixeldrain_direct ? `<button type="button" class="ghost sm" onclick='copyText(${JSON.stringify(j.pixeldrain_direct)}, ${JSON.stringify(t('q.direct_url'))})'>${esc(t('q.copy_direct'))}</button>` : ''}
+          ${ACTIVE_STATES.includes(j.state) ? `<button type="button" class="danger sm" onclick="jobAction('${esc(j.id)}','cancel')">${esc(t('q.btn_cancel'))}</button>` : ''}
+          ${['FAILED', 'CANCELLED'].includes(j.state) ? `<button type="button" class="sec sm" onclick="jobAction('${esc(j.id)}','retry')">${esc(t('q.btn_retry'))}</button>` : ''}
         </div>
-        ${j.log_tail ? `<details data-job-id="${esc(j.id)}" ${isOpen ? 'open' : ''} ontoggle="if(this.open)openLogs.add('${esc(j.id)}');else openLogs.delete('${esc(j.id)}');" style="margin-top:10px;"><summary class="meta" style="cursor:pointer;">Terminal Logs</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
+        ${j.log_tail ? `<details data-job-id="${esc(j.id)}" ${isOpen ? 'open' : ''} ontoggle="if(this.open)openLogs.add('${esc(j.id)}');else openLogs.delete('${esc(j.id)}');" style="margin-top:10px;"><summary class="meta" style="cursor:pointer;">${esc(t('q.terminal_logs'))}</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
       </div>
     `;
   }).join('');
@@ -1230,13 +1296,13 @@ function renderVoiceBank() {
         if (grp.length) allOpts += `<optgroup label="${esc(otherArch)} (${grp.length})">${grp.map(makePickOpt).join('')}</optgroup>`;
       }
       const uncat = allCandidates.filter(c => !c.guessed_archetype || !archSet.has(c.guessed_archetype));
-      if (uncat.length) allOpts += `<optgroup label="Other (${uncat.length})">${uncat.map(makePickOpt).join('')}</optgroup>`;
+      if (uncat.length) allOpts += `<optgroup label="${esc(t('vb.other_group'))} (${uncat.length})">${uncat.map(makePickOpt).join('')}</optgroup>`;
 
       const pickerRow = allCandidates.length ? `
         <div class="toolbar" style="margin-top:10px;">
           <select id="${pickId}" style="flex:1; min-width:160px;">${allOpts}</select>
-          <button class="sec sm" type="button" onclick="previewPickedCandidate('${pickId}')">▶ Play</button>
-          <button class="primary sm" type="button" data-arch="${esc(arch)}" data-sel="${pickId}" onclick="assignFromSelect(this)">Assign</button>
+          <button class="sec sm" type="button" onclick="previewPickedCandidate('${pickId}')">${esc(t('vb.play'))}</button>
+          <button class="primary sm" type="button" data-arch="${esc(arch)}" data-sel="${pickId}" onclick="assignFromSelect(this)">${esc(t('vb.assign'))}</button>
         </div>
       ` : '';
 
@@ -1245,11 +1311,11 @@ function renderVoiceBank() {
           <div class="job-top" style="margin-bottom:8px;">
             <div>
               <strong>${esc(arch)}</strong>
-              <div class="meta mono">${esc([f0, v.active_candidate ? ('Active: ' + v.active_candidate) : ''].filter(Boolean).join(' · '))}</div>
+              <div class="meta mono">${esc([f0, v.active_candidate ? (t('vb.active_prefix') + v.active_candidate) : ''].filter(Boolean).join(' · '))}</div>
             </div>
-            ${v.active_url ? '<span class="pill ok">READY</span>' : '<span class="pill warn">EMPTY</span>'}
+            ${v.active_url ? `<span class="pill ok">${esc(t('vb.ready'))}</span>` : `<span class="pill warn">${esc(t('vb.empty'))}</span>`}
           </div>
-          ${v.active_url ? `<audio controls preload="none" src="${esc(v.active_url)}?v=${ts}" style="width:100%;"></audio>` : '<div class="meta">Not generated yet — assign a candidate below.</div>'}
+          ${v.active_url ? `<audio controls preload="none" src="${esc(v.active_url)}?v=${ts}" style="width:100%;"></audio>` : `<div class="meta">${esc(t('vb.not_generated'))}</div>`}
           ${pickerRow}
         </div>
       `;
@@ -1563,7 +1629,7 @@ function renderVoiceReview(box, allCandidates, stats) {
         </div>
         ${cur.hint ? `<div class="vr-hint">⚠ ${esc(cur.hint)}</div>` : ''}
         <div class="vr-player-row">
-          <button type="button" class="vr-play-btn" onclick="vrToggleMainPlay()">▶ Play / Pause</button>
+          <button type="button" class="vr-play-btn" onclick="vrToggleMainPlay()">${esc(t('vb.play_pause'))}</button>
           <audio id="vrAudioEl" controls preload="auto" src="${esc(cur.url)}?v=${ts}" style="flex:1; min-width:220px;"></audio>
         </div>
         ${emoHtml}
@@ -1721,7 +1787,7 @@ async function loadColabPool(live = true) {
         : '';
       const discEp = activeSess.length === 1 ? (activeSess[0].endpoint || '') : '';
       const discBtn = activeSess.length
-        ? `<button type="button" class="danger sm" onclick='disconnectPaidGpu(${JSON.stringify(p.name)}, ${JSON.stringify(discEp)})'>Disconnect GPU</button>`
+        ? `<button type="button" class="danger sm" onclick='disconnectPaidGpu(${JSON.stringify(p.name)}, ${JSON.stringify(discEp)})'>${esc(t('gpu.disconnect'))}</button>`
         : '';
       return `
         <div class="item" style="flex-wrap:wrap; gap:10px;">
@@ -1733,7 +1799,7 @@ async function loadColabPool(live = true) {
             ${discBtn}
             <button type="button" class="sec sm" onclick='toggleAccountTier(${JSON.stringify(p.name)}, ${JSON.stringify(nextTier)})'>Set ${isPaid ? 'Free' : 'Paid'}</button>
             <button type="button" class="sec sm" onclick='setAccountProxy(${JSON.stringify(p.name)}, ${JSON.stringify(nextProxy)})'>${p.has_proxy ? 'Direct IP' : 'Use KH Proxy'}</button>
-            ${p.name !== 'default' ? `<button type="button" class="danger sm" onclick='removeColabAccount(${JSON.stringify(p.name)})'>Remove</button>` : ''}
+            ${p.name !== 'default' ? `<button type="button" class="danger sm" onclick='removeColabAccount(${JSON.stringify(p.name)})'>${esc(t('gpu.remove'))}</button>` : ''}
           </div>
         </div>
       `;
@@ -1920,6 +1986,7 @@ function wireEvents() {
       if (btn.dataset.lang && btn.dataset.lang !== currentLang) {
         applyLanguage(btn.dataset.lang, true);
         if (lastJobsData.length) renderJobsList();
+        if (vbCacheData) renderVoiceBank();
       }
     });
   });
