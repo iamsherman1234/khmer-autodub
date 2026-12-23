@@ -73,6 +73,10 @@ class TestDashboardServer(unittest.TestCase):
                     html = r.read().decode("utf-8")
                     self.assertIn("openLogs", html)
                     self.assertIn("data-job-id=", html)
+                    self.assertIn("langToggle", html)
+                    self.assertIn('data-lang="en"', html)
+                    self.assertIn('data-lang="km"', html)
+                    self.assertIn("khmer_autodub_ui_lang", html)
 
                 with urllib.request.urlopen(f"{base}/api/autosub?q=Wild") as r:
                     rows = json.loads(r.read().decode())
