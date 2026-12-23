@@ -1182,3 +1182,60 @@ button.is-playing {
   padding: 10px 20px;
 }
 .vr-save:hover { background: rgba(16, 185, 129, 0.25) !important; }
+
+/* Language Toggle (EN / KH) */
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.lang-btn {
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.lang-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border-color: transparent;
+}
+
+.lang-btn.is-active {
+  background: var(--amber-soft);
+  color: var(--amber-bright);
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+body.lang-km {
+  font-family: var(--font-khmer);
+  line-height: 1.65;
+}
+
+body.lang-km label,
+body.lang-km .nav-label,
+body.lang-km .subhead,
+body.lang-km .kpi-label {
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+body.lang-km button,
+body.lang-km .btn,
+body.lang-km select,
+body.lang-km input:not(.mono) {
+  font-family: var(--font-khmer);
+}

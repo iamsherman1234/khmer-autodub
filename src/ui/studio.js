@@ -1,3 +1,317 @@
+const LANG_STORAGE_KEY = 'khmer_autodub_ui_lang';
+
+const I18N = {
+  en: {
+    'view.studio.title': 'Production Desk',
+    'view.studio.desc': 'Select media, map Khmer cast voices, match subtitles, and queue dubbing jobs',
+    'view.queue.title': 'Dub Queue & Releases',
+    'view.queue.desc': 'Track live dubbing pipelines, phase logs, and published Pixeldrain streams',
+    'view.voices.title': 'Voice Bank Studio',
+    'view.voices.desc': 'Audition the 14 Khmer actor archetypes and manage harvested voice candidates',
+    'view.gpu.title': 'Colab GPU Pool',
+    'view.gpu.desc': 'Manage Free T4 rotation, Paid on-demand runtimes, safeguards, and Google OAuth',
+    'nav.workspaces': 'Workspaces',
+    'nav.studio': 'Production Desk',
+    'nav.queue': 'Dub Queue',
+    'nav.voices': 'Voice Bank',
+    'nav.gpu': 'Colab GPU Pool',
+    'status.standby': 'WORKER STANDBY',
+    'status.dubbing': 'DUBBING ({n} ACTIVE)',
+    'status.queued': 'QUEUED ({n})',
+    'common.copy': 'COPY',
+    'common.refresh': 'Refresh',
+    'common.refreshed': 'Refreshed',
+    'common.search': 'Search',
+    'p1.title': 'Media & Addon Stream',
+    'p1.sub': 'Search Stremio addons, pick a title, and load HTTP video streams',
+    'p1.addon_source': 'Addon Source',
+    'p1.type': 'Type',
+    'p1.type_movie': 'Movie',
+    'p1.type_series': 'Series',
+    'p1.season_ep': 'Season:Ep',
+    'p1.custom_addon': 'Custom Stremio Addon URL (stremio:// or manifest.json)',
+    'p1.search_ph': 'Search title or IMDb ID (e.g. Peabody, tt0864835)...',
+    'p1.trending': 'Trending',
+    'p1.streams': 'Video Streams',
+    'p1.fetch_streams': 'Fetch Streams',
+    'p1.streams_empty': 'Pick a movie or click "Fetch Streams" after entering an IMDb ID.',
+    'p2.title': 'Khmer Subtitle & Job Composer',
+    'p2.sub': 'Match cached AutoSub subtitles or transcribe audio on Colab',
+    'p2.open_autosub': 'Open in AutoSub ↗',
+    'p2.search_sub_ph': 'Search AutoSub cache (title or tt...)...',
+    'p2.search_sub': 'Search Sub',
+    'p2.field_title': 'Title',
+    'p2.field_media_id': 'IMDb / Media ID',
+    'p2.field_autosub_key': 'AutoSub Cache Key (optional)',
+    'p2.autosub_key_ph': 'Auto-translate via AutoSub',
+    'p2.field_video_url': 'Direct Video URL',
+    'p2.cast_mode': 'Cast Mode',
+    'mode.llm_cast': 'LLM Cast (Auto-Match Voice Bank)',
+    'mode.clone_actors': 'Clone Original Actors (Character-Locked)',
+    'mode.cast_diarize': 'Audio Diarization Cast',
+    'mode.auto_clone': 'Per-Cue Voice Clone',
+    'p2.output_format': 'Output Format',
+    'fmt.mp4': 'MP4 (H.264 Browser + Stremio)',
+    'fmt.mkv': 'MKV (Copy Video Stream)',
+    'fmt.mka': 'MKA (Khmer Audio Only)',
+    'p2.subtitle_source': 'Subtitle Source',
+    'sub.video_auto': 'Video-Sync Auto (Embedded Sub → Force-Sync → Translate)',
+    'sub.video_extract': 'Extract Embedded Sub from Video → Translate',
+    'sub.autosub_sync': 'Force-Sync AutoSub / OpenSubtitles to Video',
+    'sub.autosub': 'AutoSub / OpenSubtitles (Raw Timestamps)',
+    'sub.transcribe': 'Transcribe Audio on Colab (Whisper + WavLM)',
+    'p2.audio_lang': 'Source Audio Language',
+    'lang.eng': 'English (eng)',
+    'lang.auto': 'Auto-detect (Multilingual)',
+    'lang.hin': 'Hindi (hin)',
+    'lang.zho': 'Chinese (zho)',
+    'lang.kor': 'Korean (kor)',
+    'lang.jpn': 'Japanese (jpn)',
+    'lang.tha': 'Thai (tha)',
+    'p2.voice_profile': 'Voice Bank Profile',
+    'vp.auto': 'Auto (Animation vs Live-Action)',
+    'vp.animation': 'Animation Voices',
+    'vp.human': 'Human Movie Voices',
+    'p2.gpu': 'Colab GPU Runtime',
+    'gpu.auto': 'Auto-Select — Best → T4 (H100 → G4 → A100 → L4 → T4)',
+    'gpu.t4': 'Free Pool — T4 (0 Credits)',
+    'gpu.l4': 'Paid Turbo — L4 (~2.5× Faster)',
+    'gpu.a100': 'Paid Ultra — A100 (~3.5× Faster)',
+    'gpu.g4': 'Paid Blackwell — G4 96GB (~4.5×)',
+    'gpu.h100': 'Paid Extreme — H100 80GB (~5×)',
+    'p2.colab_account': 'Colab Account Target',
+    'p2.colab_auto': 'Auto Pool (Rotate by Tier)',
+    'p2.audio_mix': 'Audio Mix & Test Slice',
+    'p2.steps': 'Diffusion Steps (6 fast, 8 quality)',
+    'p2.bed_volume': 'SFX Bed Gain',
+    'p2.max_seconds': 'Test Slice (seconds, blank = full movie)',
+    'p2.max_seconds_ph': 'e.g. 180 for 3-min test',
+    'p2.preview_cast': 'Preview Cast',
+    'p2.queue_job': 'Queue AutoDub Job',
+    'q.kpi_active': 'Active Dubbing',
+    'q.kpi_queued': 'Queued',
+    'q.kpi_done': 'Completed Releases',
+    'q.kpi_fail': 'Failed / Cancelled',
+    'q.tab_all': 'All',
+    'q.tab_active': 'Active',
+    'q.tab_completed': 'Completed',
+    'q.tab_failed': 'Failed',
+    'vb.title': 'Studio Voice Bank Audition & Selector',
+    'vb.sub': 'Audition active Khmer actor roles or assign harvested voice candidates.',
+    'vb.refresh': 'Refresh Voices',
+    'vb.tab_roles': '14 Actor Roles',
+    'vb.tab_review': '1-by-1 Review',
+    'vb.tab_candidates': 'All Harvested Candidates',
+    'vb.search_ph': 'Filter roles or candidates…',
+    'gpu.kpi_total': 'Total Accounts',
+    'gpu.kpi_free': 'Free T4 Pool',
+    'gpu.kpi_paid': 'Paid Accounts',
+    'gpu.kpi_live': 'Live GPUs',
+    'gpu.pool_title': 'Colab GPU Account Pool',
+    'gpu.pool_sub': 'Free <strong>T4</strong> jobs rotate only across FREE accounts (0 credits). <strong>L4 / A100 / G4</strong> attach to connected PAID runtimes or fallback to T4 when enabled.',
+    'gpu.open_colab': 'Open Colab ↗',
+    'gpu.check_live': 'Check Live GPUs',
+    'gpu.chk_disconnect': 'Auto-disconnect Paid GPU when queue finishes (saves Compute Units)',
+    'gpu.chk_fallback': 'Auto-fallback Paid GPU (L4/A100/G4) → Free T4 Pool if unavailable',
+    'gpu.oauth_title': 'Connect Google / Paid Colab Account',
+    'gpu.oauth_sub': 'Guided 2-step OAuth onboarding with optional Cambodia Proxy routing',
+    'gpu.oauth_name': 'Profile Name (No spaces)',
+    'gpu.oauth_tier': 'Account Tier',
+    'gpu.tier_paid': 'Paid (L4 / A100 / G4 On-Demand Only)',
+    'gpu.tier_free': 'Free Pool (T4 Only)',
+    'gpu.proxy_ph': 'Optional proxy URL (e.g. http://127.0.0.1:7005)',
+    'gpu.btn_start_oauth': '1. Get Google Login Link',
+    'gpu.code_ph': 'Paste Google authorization code here...',
+    'gpu.btn_finish_oauth': '2. Complete Sign-In',
+    'modal.peer_title': 'AutoSub Studio URL',
+    'modal.peer_desc': 'Used by the sidebar switcher and the <strong>Open in AutoSub ↗</strong> button on the Production Desk.',
+    'modal.peer_label': 'AutoSub Base URL',
+    'modal.reset': 'Reset Default',
+    'modal.save_url': 'Save URL',
+    'modal.confirm_title': 'Confirm Action',
+    'modal.cancel': 'Cancel',
+    'modal.remove': 'Remove',
+    'lang.switched': 'Language switched to English'
+  },
+  km: {
+    'view.studio.title': 'តុផលិតកម្ម',
+    'view.studio.desc': 'ជ្រើសរើសភាពយន្ត ផ្គូផ្គងសំឡេងតួអង្គខ្មែរ រកអក្សររត់ និងដាក់ជួរបញ្ចូលសំឡេង',
+    'view.queue.title': 'ជួរបញ្ចូលសំឡេង និងលទ្ធផល',
+    'view.queue.desc': 'តាមដានដំណើរការបញ្ចូលសំឡេងផ្ទាល់ កំណត់ហេតុ និងតំណ Pixeldrain',
+    'view.voices.title': 'ស្ទូឌីយោឃ្លាំងសំឡេង',
+    'view.voices.desc': 'ស្តាប់សាកល្បងសំឡេងតួអង្គខ្មែរទាំង ១៤ និងគ្រប់គ្រងសំឡេងគំរូ',
+    'view.gpu.title': 'ឃ្លាំង GPU Colab',
+    'view.gpu.desc': 'គ្រប់គ្រងគណនី T4 ឥតគិតថ្លៃ GPU បង់ប្រាក់ ការការពារ និងការភ្ជាប់ Google OAuth',
+    'nav.workspaces': 'កន្លែងធ្វើការ',
+    'nav.studio': 'តុផលិតកម្ម',
+    'nav.queue': 'ជួរបញ្ចូលសំឡេង',
+    'nav.voices': 'ឃ្លាំងសំឡេង',
+    'nav.gpu': 'ឃ្លាំង GPU Colab',
+    'status.standby': 'ប្រព័ន្ធរង់ចាំការងារ',
+    'status.dubbing': 'កំពុងបញ្ចូលសំឡេង ({n} សកម្ម)',
+    'status.queued': 'ក្នុងជួររង់ចាំ ({n})',
+    'common.copy': 'ចម្លង',
+    'common.refresh': 'ផ្ទុកឡើងវិញ',
+    'common.refreshed': 'បានផ្ទុកឡើងវិញ',
+    'common.search': 'ស្វែងរក',
+    'p1.title': 'ភាពយន្ត និងតំណវីដេអូ Addon',
+    'p1.sub': 'ស្វែងរកក្នុង Stremio Addons ជ្រើសរើសរឿង និងទាញយកតំណវីដេអូ HTTP',
+    'p1.addon_source': 'ប្រភព Addon',
+    'p1.type': 'ប្រភេទ',
+    'p1.type_movie': 'ភាពយន្ត (Movie)',
+    'p1.type_series': 'រឿងភាគ (Series)',
+    'p1.season_ep': 'រដូវកាល:ភាគ',
+    'p1.custom_addon': 'តំណ Stremio Addon ផ្ទាល់ខ្លួន (stremio:// ឬ manifest.json)',
+    'p1.search_ph': 'ស្វែងរកចំណងជើង ឬ IMDb ID (ឧ. Peabody, tt0864835)...',
+    'p1.trending': 'ពេញនិយម',
+    'p1.streams': 'តំណវីដេអូ',
+    'p1.fetch_streams': 'ទាញយកតំណ',
+    'p1.streams_empty': 'ជ្រើសរើសភាពយន្ត ឬចុច «ទាញយកតំណ» បន្ទាប់ពីបញ្ចូល IMDb ID។',
+    'p2.title': 'អក្សររត់ខ្មែរ និងការកំណត់ការងារ',
+    'p2.sub': 'ផ្គូផ្គងអក្សររត់ពី AutoSub ឬបម្លែងសំឡេងជាអក្សរលើ Colab',
+    'p2.open_autosub': 'បើកក្នុង AutoSub ↗',
+    'p2.search_sub_ph': 'ស្វែងរកក្នុង AutoSub (ចំណងជើង ឬ tt...)...',
+    'p2.search_sub': 'រកអក្សររត់',
+    'p2.field_title': 'ចំណងជើង',
+    'p2.field_media_id': 'លេខសម្គាល់ IMDb / Media ID',
+    'p2.field_autosub_key': 'AutoSub Cache Key (មិនបង្ខំ)',
+    'p2.autosub_key_ph': 'បកប្រែស្វ័យប្រវត្តិតាម AutoSub',
+    'p2.field_video_url': 'តំណវីដេអូផ្ទាល់ (Direct Video URL)',
+    'p2.cast_mode': 'របៀបជ្រើសសំឡេងតួអង្គ (Cast Mode)',
+    'mode.llm_cast': 'LLM Cast (ផ្គូផ្គងឃ្លាំងសំឡេងស្វ័យប្រវត្តិ)',
+    'mode.clone_actors': 'ចម្លងសំឡេងតួអង្គដើម (ចាក់សោតាមតួអង្គ)',
+    'mode.cast_diarize': 'បែងចែកអ្នកនិយាយតាមសំឡេង (Diarization)',
+    'mode.auto_clone': 'ចម្លងសំឡេងតាមឃ្លានីមួយៗ (Per-Cue Clone)',
+    'p2.output_format': 'ទម្រង់ឯកសារលទ្ធផល',
+    'fmt.mp4': 'MP4 (H.264 កម្មវិធីរុករក + Stremio)',
+    'fmt.mkv': 'MKV (រក្សាគុណភាពវីដេអូដើម)',
+    'fmt.mka': 'MKA (តែសំឡេងខ្មែរប៉ុណ្ណោះ)',
+    'p2.subtitle_source': 'ប្រភពអក្សររត់',
+    'sub.video_auto': 'ស្វ័យប្រវត្តិ (ទាញពីវីដេអូ → ផ្គូផ្គងម៉ោង → បកប្រែ)',
+    'sub.video_extract': 'ទាញអក្សររត់បង្កប់ក្នុងវីដេអូ → បកប្រែ',
+    'sub.autosub_sync': 'ផ្គូផ្គងម៉ោង AutoSub / OpenSubtitles នឹងវីដេអូ',
+    'sub.autosub': 'AutoSub / OpenSubtitles (ម៉ោងដើម)',
+    'sub.transcribe': 'បម្លែងសំឡេងជាអក្សរលើ Colab (Whisper + WavLM)',
+    'p2.audio_lang': 'ភាសាសំឡេងដើម',
+    'lang.eng': 'អង់គ្លេស (eng)',
+    'lang.auto': 'ស្គាល់ភាសាស្វ័យប្រវត្តិ (ពហុភាសា)',
+    'lang.hin': 'ហិណ្ឌូ (hin)',
+    'lang.zho': 'ចិន (zho)',
+    'lang.kor': 'កូរ៉េ (kor)',
+    'lang.jpn': 'ជប៉ុន (jpn)',
+    'lang.tha': 'ថៃ (tha)',
+    'p2.voice_profile': 'ទម្រង់ឃ្លាំងសំឡេង',
+    'vp.auto': 'ស្វ័យប្រវត្តិ (គំនូរជីវចល ឬ ភាពយន្តមនុស្ស)',
+    'vp.animation': 'សំឡេងគំនូរជីវចល',
+    'vp.human': 'សំឡេងភាពយន្តមនុស្ស',
+    'p2.gpu': 'ម៉ាស៊ីន GPU Colab',
+    'gpu.auto': 'ជ្រើសស្វ័យប្រវត្តិ — ល្អបំផុត → T4 (H100 → G4 → A100 → L4 → T4)',
+    'gpu.t4': 'ឃ្លាំងឥតគិតថ្លៃ — T4 (0 ក្រេឌីត)',
+    'gpu.l4': 'បង់ប្រាក់ Turbo — L4 (លឿន ~2.5×)',
+    'gpu.a100': 'បង់ប្រាក់ Ultra — A100 (លឿន ~3.5×)',
+    'gpu.g4': 'បង់ប្រាក់ Blackwell — G4 96GB (~4.5×)',
+    'gpu.h100': 'បង់ប្រាក់ Extreme — H100 80GB (~5×)',
+    'p2.colab_account': 'គណនី Colab គោលដៅ',
+    'p2.colab_auto': 'ឃ្លាំងស្វ័យប្រវត្តិ (ប្តូរតាមកម្រិត)',
+    'p2.audio_mix': 'ការលាយសំឡេង និងកាត់សាកល្បង',
+    'p2.steps': 'ជំហាន Diffusion (6 លឿន, 8 ច្បាស់ល្អ)',
+    'p2.bed_volume': 'កម្រិតសំឡេងបរិយាកាស (SFX Bed)',
+    'p2.max_seconds': 'កាត់សាកល្បង (វិនាទី, ទទេ = រឿងពេញ)',
+    'p2.max_seconds_ph': 'ឧ. 180 សម្រាប់សាកល្បង ៣ នាទី',
+    'p2.preview_cast': 'មើលតួអង្គសាកល្បង',
+    'p2.queue_job': 'ដាក់ជួរបញ្ចូលសំឡេង',
+    'q.kpi_active': 'កំពុងបញ្ចូលសំឡេង',
+    'q.kpi_queued': 'ក្នុងជួររង់ចាំ',
+    'q.kpi_done': 'បានបញ្ចប់',
+    'q.kpi_fail': 'បរាជ័យ / បោះបង់',
+    'q.tab_all': 'ទាំងអស់',
+    'q.tab_active': 'សកម្ម',
+    'q.tab_completed': 'បានបញ្ចប់',
+    'q.tab_failed': 'បរាជ័យ',
+    'vb.title': 'ស្តាប់សាកល្បង និងជ្រើសរើសឃ្លាំងសំឡេង',
+    'vb.sub': 'ស្តាប់សំឡេងតួអង្គខ្មែរដែលកំពុងប្រើ ឬកំណត់សំឡេងគំរូថ្មី។',
+    'vb.refresh': 'ផ្ទុកសំឡេងឡើងវិញ',
+    'vb.tab_roles': 'តួអង្គទាំង ១៤',
+    'vb.tab_review': 'ពិនិត្យម្តងមួយៗ',
+    'vb.tab_candidates': 'សំឡេងគំរូទាំងអស់',
+    'vb.search_ph': 'ស្វែងរកតួអង្គ ឬសំឡេងគំរូ…',
+    'gpu.kpi_total': 'គណនីសរុប',
+    'gpu.kpi_free': 'ឃ្លាំង T4 ឥតគិតថ្លៃ',
+    'gpu.kpi_paid': 'គណនីបង់ប្រាក់',
+    'gpu.kpi_live': 'GPU កំពុងដំណើរការ',
+    'gpu.pool_title': 'ឃ្លាំងគណនី GPU Colab',
+    'gpu.pool_sub': 'ការងារ <strong>T4</strong> ឥតគិតថ្លៃប្តូរតែក្នុងគណនី FREE (0 ក្រេឌីត)។ <strong>L4 / A100 / G4</strong> ភ្ជាប់ទៅគណនីបង់ប្រាក់ ឬត្រឡប់ទៅ T4 ពេលបើកការការពារ។',
+    'gpu.open_colab': 'បើក Colab ↗',
+    'gpu.check_live': 'ពិនិត្យ GPU ផ្ទាល់',
+    'gpu.chk_disconnect': 'ផ្តាច់ GPU បង់ប្រាក់ស្វ័យប្រវត្តិពេលចប់ជួរ (សន្សំ Compute Units)',
+    'gpu.chk_fallback': 'ប្តូរពី GPU បង់ប្រាក់ (L4/A100/G4) → T4 ឥតគិតថ្លៃស្វ័យប្រវត្តិពេលមិនទំនេរ',
+    'gpu.oauth_title': 'ភ្ជាប់គណនី Google / Colab បង់ប្រាក់',
+    'gpu.oauth_sub': 'ការភ្ជាប់ OAuth ២ ជំហាន ជាមួយជម្រើស Proxy កម្ពុជា',
+    'gpu.oauth_name': 'ឈ្មោះគណនី (កុំដកឃ្លា)',
+    'gpu.oauth_tier': 'កម្រិតគណនី',
+    'gpu.tier_paid': 'បង់ប្រាក់ (L4 / A100 / G4 តាមតម្រូវការ)',
+    'gpu.tier_free': 'ឃ្លាំងឥតគិតថ្លៃ (T4 ប៉ុណ្ណោះ)',
+    'gpu.proxy_ph': 'តំណ Proxy ជម្រើស (ឧ. http://127.0.0.1:7005)',
+    'gpu.btn_start_oauth': '១. ទទួលតំណចូលគណនី Google',
+    'gpu.code_ph': 'បិទភ្ជាប់កូដអនុញ្ញាត Google ទីនេះ...',
+    'gpu.btn_finish_oauth': '២. បញ្ចប់ការចូលគណនី',
+    'modal.peer_title': 'តំណ AutoSub Studio',
+    'modal.peer_desc': 'ប្រើសម្រាប់ប៊ូតុងប្តូរស្ទូឌីយោ និងប៊ូតុង <strong>បើកក្នុង AutoSub ↗</strong> លើតុផលិតកម្ម។',
+    'modal.peer_label': 'តំណមូលដ្ឋាន AutoSub',
+    'modal.reset': 'កំណត់លំនាំដើម',
+    'modal.save_url': 'រក្សាទុកតំណ',
+    'modal.confirm_title': 'បញ្ជាក់សកម្មភាព',
+    'modal.cancel': 'បោះបង់',
+    'modal.remove': 'លុបចេញ',
+    'lang.switched': 'បានប្តូរភាសាទៅជាភាសាខ្មែរ'
+  }
+};
+
+let currentLang = (localStorage.getItem(LANG_STORAGE_KEY) === 'km') ? 'km' : 'en';
+
+function t(key, vars = null) {
+  const dict = I18N[currentLang] || I18N.en;
+  let str = dict[key] ?? I18N.en[key] ?? key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      str = str.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v));
+    }
+  }
+  return str;
+}
+
+function applyLanguage(lang, notify = false) {
+  currentLang = lang === 'km' ? 'km' : 'en';
+  localStorage.setItem(LANG_STORAGE_KEY, currentLang);
+  document.documentElement.lang = currentLang;
+  document.body.classList.toggle('lang-km', currentLang === 'km');
+
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = t(key);
+  });
+  document.querySelectorAll('[data-i18n-html]').forEach(el => {
+    const key = el.getAttribute('data-i18n-html');
+    if (key) el.innerHTML = t(key);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    if (key) el.setAttribute('placeholder', t(key));
+  });
+  document.querySelectorAll('#langToggle .lang-btn').forEach(btn => {
+    const active = btn.dataset.lang === currentLang;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  const viewTitle = document.getElementById('topbarTitle');
+  const viewDesc = document.getElementById('topbarDesc');
+  if (viewTitle) viewTitle.textContent = t(`view.${currentView}.title`);
+  if (viewDesc) viewDesc.textContent = t(`view.${currentView}.desc`);
+
+  if (notify) toast(t('lang.switched'), 'ok');
+}
+
 const VIEWS = {
   studio: {
     title: 'Production Desk',
@@ -130,8 +444,8 @@ function switchView(name, updateHash = true) {
   document.querySelectorAll('.nav-item').forEach(b => {
     b.classList.toggle('is-active', b.dataset.nav === target);
   });
-  document.getElementById('topbarTitle').textContent = VIEWS[target].title;
-  document.getElementById('topbarDesc').textContent = VIEWS[target].desc;
+  document.getElementById('topbarTitle').textContent = t(`view.${target}.title`);
+  document.getElementById('topbarDesc').textContent = t(`view.${target}.desc`);
   setDrawer(false);
   if (updateHash && location.hash !== '#' + target) {
     history.replaceState(null, '', '#' + target);
@@ -785,7 +1099,7 @@ function renderJobsList() {
   const wtxt = document.getElementById('workerStatusText');
   if (led && wtxt) {
     led.className = 'led' + (activeCount > 0 ? ' is-busy' : '');
-    wtxt.textContent = activeCount > 0 ? `DUBBING (${activeCount} ACTIVE)` : (queuedCount > 0 ? `QUEUED (${queuedCount})` : 'WORKER STANDBY');
+    wtxt.textContent = activeCount > 0 ? t('status.dubbing', { n: activeCount }) : (queuedCount > 0 ? t('status.queued', { n: queuedCount }) : t('status.standby'));
   }
 
   const filtered = jobs.filter(j => {
@@ -1601,6 +1915,14 @@ function wireEvents() {
   document.querySelectorAll('.nav-item').forEach(btn => {
     btn.addEventListener('click', () => switchView(btn.dataset.nav));
   });
+  document.querySelectorAll('#langToggle .lang-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.lang && btn.dataset.lang !== currentLang) {
+        applyLanguage(btn.dataset.lang, true);
+        if (lastJobsData.length) renderJobsList();
+      }
+    });
+  });
   document.getElementById('drawerToggle').onclick = () => setDrawer(!document.getElementById('sidebar').classList.contains('is-open'));
   document.getElementById('drawerBackdrop').onclick = () => setDrawer(false);
 
@@ -1613,7 +1935,7 @@ function wireEvents() {
     else if (currentView === 'voices') loadVoiceBank();
     else if (currentView === 'gpu') loadColabPool(true);
     else loadJobs(true);
-    toast('Refreshed', 'ok');
+    toast(t('common.refreshed'), 'ok');
   };
 
   document.getElementById('addonSource').onchange = onSourceChange;
@@ -1733,6 +2055,7 @@ if (savedCustom) document.getElementById('customAddonUrl').value = savedCustom;
 
 syncPeerLinks();
 wireEvents();
+applyLanguage(currentLang, false);
 hydrateIncomingLink();
 
 loadAddons();
