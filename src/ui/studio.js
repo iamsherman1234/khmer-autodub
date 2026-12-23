@@ -161,6 +161,26 @@ const I18N = {
     'vb.other_group': 'Other',
     'gpu.disconnect': 'Disconnect GPU',
     'gpu.remove': 'Remove',
+    'cast.orig_modes': 'Original Audio Modes',
+    'cast.auto_match': 'Auto-Match Khmer Voice (Age + Pitch)',
+    'cast.clone_original': 'Clone Original Actor Voice',
+    'cast.roles_group': '14 Actor Roles',
+    'cast.cands_prefix': 'Candidates · ',
+    'cast.cands_other': 'Candidates · Other',
+    'role.male_commander': 'male_commander',
+    'role.male_gruff': 'male_gruff',
+    'role.male_deep': 'male_deep',
+    'role.male_adult': 'male_adult',
+    'role.male_brisk': 'male_brisk',
+    'role.male_young': 'male_young',
+    'role.male_elder': 'male_elder',
+    'role.male_boy': 'male_boy',
+    'role.female_warrior': 'female_warrior',
+    'role.female_warm': 'female_warm',
+    'role.female_soft': 'female_soft',
+    'role.female_young': 'female_young',
+    'role.female_mature': 'female_mature',
+    'role.female_child': 'female_child',
     'lang.switched': 'Language switched to English'
   },
   km: {
@@ -323,6 +343,26 @@ const I18N = {
     'vb.other_group': 'ផ្សេងៗ',
     'gpu.disconnect': 'ផ្តាច់ GPU',
     'gpu.remove': 'លុបចេញ',
+    'cast.orig_modes': 'របៀបសំឡេងដើម',
+    'cast.auto_match': 'ផ្គូផ្គងសំឡេងខ្មែរស្វ័យប្រវត្តិ (អាយុ + កម្ពស់សំឡេង)',
+    'cast.clone_original': 'ចម្លងសំឡេងតួអង្គដើម',
+    'cast.roles_group': 'តួអង្គទាំង ១៤',
+    'cast.cands_prefix': 'សំឡេងគំរូ · ',
+    'cast.cands_other': 'សំឡេងគំរូ · ផ្សេងៗ',
+    'role.male_commander': 'ប្រុស · មេបញ្ជាការ (រឹងមាំ)',
+    'role.male_gruff': 'ប្រុស · គ្រើម / ធ្ងន់',
+    'role.male_deep': 'ប្រុស · សំឡេងធំ / ជ្រៅ',
+    'role.male_adult': 'ប្រុស · ពេញវ័យ',
+    'role.male_brisk': 'ប្រុស · រហ័សរហួន',
+    'role.male_young': 'ប្រុស · យុវជន',
+    'role.male_elder': 'ប្រុស · វ័យចំណាស់',
+    'role.male_boy': 'ប្រុស · ក្មេងប្រុស',
+    'role.female_warrior': 'ស្រី · អ្នកចម្បាំង (មុតមាំ)',
+    'role.female_warm': 'ស្រី · កក់ក្តៅ',
+    'role.female_soft': 'ស្រី · ទន់ភ្លន់',
+    'role.female_young': 'ស្រី · យុវនារី',
+    'role.female_mature': 'ស្រី · វ័យកណ្តាល / ចាស់ទុំ',
+    'role.female_child': 'ស្រី · ក្មេងស្រី',
     'lang.switched': 'បានប្តូរភាសាទៅជាភាសាខ្មែរ'
   }
 };
@@ -344,6 +384,29 @@ function tState(st) {
   const key = 'state.' + String(st || '').toUpperCase();
   const val = t(key);
   return val === key ? String(st || '') : val;
+}
+
+function tRole(arch) {
+  const key = 'role.' + String(arch || '');
+  const val = t(key);
+  return val === key ? String(arch || '') : val;
+}
+
+function refreshCastSelectLabels() {
+  document.querySelectorAll('#metaCastBox select[data-role], #castPreviewBox select[data-speaker]').forEach(sel => {
+    sel.querySelectorAll('optgroup').forEach(og => {
+      if (og.dataset.ogKey === 'orig') og.label = t('cast.orig_modes');
+      else if (og.dataset.ogKey === 'roles') og.label = t('cast.roles_group');
+      else if (og.dataset.ogKey === 'other') og.label = `${t('cast.cands_other')} (${og.dataset.ogCount || 0})`;
+      else if (og.dataset.ogArch) og.label = `${t('cast.cands_prefix')}${tRole(og.dataset.ogArch)} (${og.dataset.ogCount || 0})`;
+    });
+    sel.querySelectorAll('option').forEach(opt => {
+      const v = opt.value;
+      if (v === 'auto_match') opt.textContent = t('cast.auto_match');
+      else if (v === 'clone_original') opt.textContent = t('cast.clone_original');
+      else if (v && !v.startsWith('cand:')) opt.textContent = tRole(v);
+    });
+  });
 }
 
 function applyLanguage(lang, notify = false) {
@@ -590,15 +653,15 @@ async function loadCatalog(browseTrending = false) {
 
 function _buildCastOptions(archs, selectedVal) {
   const modeOpts = `
-    <optgroup label="Original Audio Modes">
-      <option value="auto_match" ${selectedVal === 'auto_match' ? 'selected' : ''}>Auto-Match Khmer Voice (Age + Pitch)</option>
-      <option value="clone_original" ${selectedVal === 'clone_original' ? 'selected' : ''}>Clone Original Actor Voice</option>
+    <optgroup data-og-key="orig" label="${esc(t('cast.orig_modes'))}">
+      <option value="auto_match" ${selectedVal === 'auto_match' ? 'selected' : ''}>${esc(t('cast.auto_match'))}</option>
+      <option value="clone_original" ${selectedVal === 'clone_original' ? 'selected' : ''}>${esc(t('cast.clone_original'))}</option>
     </optgroup>`;
   const roleOpts = (archs || []).map(
-    a => `<option value="${esc(a)}" ${a === selectedVal ? 'selected' : ''}>${esc(a)}</option>`
+    a => `<option value="${esc(a)}" ${a === selectedVal ? 'selected' : ''}>${esc(tRole(a))}</option>`
   ).join('');
   const cands = vbAllCandidates || [];
-  if (!cands.length) return modeOpts + `<optgroup label="14 Actor Roles">${roleOpts}</optgroup>`;
+  if (!cands.length) return modeOpts + `<optgroup data-og-key="roles" label="${esc(t('cast.roles_group'))}">${roleOpts}</optgroup>`;
   const order = (archs && archs.length)
     ? archs
     : [...new Set(cands.map(c => c.guessed_archetype).filter(Boolean))];
@@ -612,14 +675,14 @@ function _buildCastOptions(archs, selectedVal) {
   for (const a of order) {
     const grp = cands.filter(c => c.guessed_archetype === a);
     if (grp.length) {
-      candGroups += `<optgroup label="Candidates · ${esc(a)} (${grp.length})">${grp.map(candOpt).join('')}</optgroup>`;
+      candGroups += `<optgroup data-og-arch="${esc(a)}" data-og-count="${grp.length}" label="${esc(t('cast.cands_prefix') + tRole(a))} (${grp.length})">${grp.map(candOpt).join('')}</optgroup>`;
     }
   }
   const other = cands.filter(c => !c.guessed_archetype || !orderSet.has(c.guessed_archetype));
   if (other.length) {
-    candGroups += `<optgroup label="Candidates · Other (${other.length})">${other.map(candOpt).join('')}</optgroup>`;
+    candGroups += `<optgroup data-og-key="other" data-og-count="${other.length}" label="${esc(t('cast.cands_other'))} (${other.length})">${other.map(candOpt).join('')}</optgroup>`;
   }
-  return modeOpts + `<optgroup label="14 Actor Roles">${roleOpts}</optgroup>${candGroups}`;
+  return modeOpts + `<optgroup data-og-key="roles" label="${esc(t('cast.roles_group'))}">${roleOpts}</optgroup>${candGroups}`;
 }
 
 function onModeChange() {
@@ -1288,12 +1351,12 @@ function renderVoiceBank() {
       };
       const ownCands = allCandidates.filter(c => c.guessed_archetype === arch);
       let allOpts = ownCands.length
-        ? `<optgroup label="Matched · ${esc(arch)} (${ownCands.length})">${ownCands.map(makePickOpt).join('')}</optgroup>`
+        ? `<optgroup label="${esc(tRole(arch))} (${ownCands.length})">${ownCands.map(makePickOpt).join('')}</optgroup>`
         : '';
       for (const otherArch of archetypes) {
         if (otherArch === arch) continue;
         const grp = allCandidates.filter(c => c.guessed_archetype === otherArch);
-        if (grp.length) allOpts += `<optgroup label="${esc(otherArch)} (${grp.length})">${grp.map(makePickOpt).join('')}</optgroup>`;
+        if (grp.length) allOpts += `<optgroup label="${esc(tRole(otherArch))} (${grp.length})">${grp.map(makePickOpt).join('')}</optgroup>`;
       }
       const uncat = allCandidates.filter(c => !c.guessed_archetype || !archSet.has(c.guessed_archetype));
       if (uncat.length) allOpts += `<optgroup label="${esc(t('vb.other_group'))} (${uncat.length})">${uncat.map(makePickOpt).join('')}</optgroup>`;
@@ -1310,7 +1373,7 @@ function renderVoiceBank() {
         <div class="job">
           <div class="job-top" style="margin-bottom:8px;">
             <div>
-              <strong>${esc(arch)}</strong>
+              <strong>${esc(tRole(arch))}${currentLang === 'km' ? ` <span class="meta mono" style="font-weight:400;">(${esc(arch)})</span>` : ''}</strong>
               <div class="meta mono">${esc([f0, v.active_candidate ? (t('vb.active_prefix') + v.active_candidate) : ''].filter(Boolean).join(' · '))}</div>
             </div>
             ${v.active_url ? `<span class="pill ok">${esc(t('vb.ready'))}</span>` : `<span class="pill warn">${esc(t('vb.empty'))}</span>`}
@@ -1987,6 +2050,7 @@ function wireEvents() {
         applyLanguage(btn.dataset.lang, true);
         if (lastJobsData.length) renderJobsList();
         if (vbCacheData) renderVoiceBank();
+        refreshCastSelectLabels();
       }
     });
   });
