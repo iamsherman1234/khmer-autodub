@@ -375,6 +375,17 @@ class TestVoxCPMTrainingPipeline(unittest.TestCase):
         compile(ptc_src, "push_and_train_voxcpm_colab.py", "exec")
         self.assertIn("SALVAGE_READY:", ptc_src)
 
+    def test_parse_val_loss_events(self) -> None:
+        import push_and_train_voxcpm_colab as ptc
+
+        sample = (
+            "[train] step 40: loss/diff: 1.007038\n"
+            "[val] step 50: loss/total: 1.014505, loss/diff: 0.970475, loss/stop: 0.044030\n"
+            "[val] step 100: loss/total: 1.000921, loss/diff: 0.975749, loss/stop: 0.025172\n"
+        )
+        self.assertEqual(ptc.parse_val_loss_events(sample), [(50, 1.014505), (100, 1.000921)])
+        self.assertEqual(ptc.parse_val_loss_events("no val lines here"), [])
+
     def test_bootstrap_compiles_and_ckpt_forward_matches_grads(self) -> None:
         import ast
 

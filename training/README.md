@@ -45,12 +45,12 @@ python3 -u src/vps_run_colab.py --video "..." --media-id tt... --llm-cast --sepa
 python3 -u src/vps_run_colab.py --no-lora --video "..." ...
 ```
 
-## Current State (`2026-12-22`)
+## Current State (`2026-12-23`)
 
-- **Dataset (`training/dataset/voxcpm_bundle/`, v5-ready)**: `45` pure KHDiamond titles, `1,568` clips (`77.85 min`, `328` WavLM speaker clusters, `1,416` train / `152` val, `0` overlap, `127.28 MB` tar).
-- **`48 kHz` Voice Bank (`colab/voice_bank/candidates/`)**: **`189` direct 1st-gen actors** + **`119` real human-acted `48 kHz` emotion WAVs** (`candidates/emotions/`, `180.3 MB` bundle).
-- **Active LoRA (`active/`)**: **`v5` LIVE** (`r=64, alpha=64, LM+DiT+Proj`, `fp=172f7d04f9`, `392/392` loaded, `0` skipped, **`step_0000099` val `1.0075`**, plunging **`-0.1015`** vs `v4` `1.1090` on 45-title val with `stop` cut `0.1057 -> 0.0278`; Pixeldrain `48 kHz` Base-vs-v5 showcase `https://pixeldrain.com/u/DTnY1ekV`). Backups preserved: `v4_backup/` (`MKSvoo63`), `v3_backup/` (`jJefyYUi`), `v2_backup/`.
-- **Voice Bank Embeddings & Auto-Casting**: All **`189/189`** `WavLM` vectors merged under canonical `"embeddings"` key; `dub_worker.py` applies `style_region`-aware casting (`-10.0` exact match, `-5.0` East-Asian affinity, `-2.0` real-emotion tie-breaker).
+- **Dataset (`training/dataset/voxcpm_bundle/`, v6/v5-ready)**: `45` pure KHDiamond titles, `1,568` clips (`77.85 min`, `328` WavLM speaker clusters, `1,416` train / `152` val, `0` overlap, `127.28 MB` tar).
+- **`48 kHz` Voice Bank (`colab/voice_bank/candidates/`)**: **`91` manually verified `48 kHz` actors** + **`30` clean human-acted `48 kHz` emotion WAVs** (`candidates/emotions/`; `91` rejected mixed/bad clips & `7` exact duplicates safely preserved in `_deleted/`, `14/14` exact-category default slots in `active_selections.json`, `34` movie-style tags, `91/91` WavLM embeddings).
+- **Active LoRA (`active/`)**: **`v6` LIVE** (`r=64, alpha=64, LM+DiT+Proj`, `fp=1722b528a0`, `392/392` loaded, `0` skipped, **`step_0000075` val `0.9698`**, **`-0.0377`** vs `v5` `1.0075`, `diff 0.9255`, `stop 0.0443`; all 6 `48 kHz` A/B clips clean `2.7–3.4s`). Backups preserved: `v5_backup/` (`fp=172f7d04f9`, `1.0075`, Pixeldrain `DTnY1ekV`), `v4_backup/` (`MKSvoo63`), `v3_backup/` (`jJefyYUi`), `v2_backup/`. `v7` archived at `0.9857` (`training_summary_v7_candidate.json`), confirming plateau on the current 45-title dataset.
+- **Voice Bank Embeddings, Auto-Casting & Trainer Hardening**: All **`91/91`** `WavLM` vectors merged under canonical `"embeddings"` key; `dub_worker.py` applies `style_region`-aware casting (`-10.0` exact match, `-5.0` East-Asian affinity, `-2.0` real-emotion tie-breaker); `push_and_train_voxcpm_colab.py` pulls every new best validation checkpoint live to `live_best/` and fails fast on dead/preempted Colab VMs.
 
 ## Manual CLI Direct Voice Harvest (`khdiamond_cloner.py`)
 

@@ -16,6 +16,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -161,6 +162,74 @@ def extract_artifact_tar(tar_path: Path, artifacts_dir: Path) -> dict[str, Any]:
     return {}
 
 
+_VAL_LOSS_RE = re.compile(r"\[val\]\s+step\s+(\d+):\s+loss/total:\s*([0-9]+(?:\.[0-9]+)?)")
+
+
+def parse_val_loss_events(text: str) -> list[tuple[int, float]]:
+    """Extract (step, val_loss) pairs from streamed VoxCPM training logs."""
+    return [(int(m.group(1)), float(m.group(2))) for m in _VAL_LOSS_RE.finditer(text or "")]
+
+
+def _pull_live_best_checkpoint(
+    colab_bin: str,
+    env: dict[str, str],
+    session_name: str,
+    step: int,
+    val_loss: float,
+    live_best_dir: Path,
+) -> bool:
+    """Pack and download a new best validation step dir to local live_best_dir."""
+    pack_code = f"""
+import pathlib, tarfile
+step_dir = pathlib.Path('/content/voxcpm_train/run/step_{int(step):07d}')
+latest_dir = pathlib.Path('/content/voxcpm_train/run/latest')
+src = step_dir if (step_dir / 'lora_weights.safetensors').is_file() else latest_dir
+if not (src / 'lora_weights.safetensors').is_file():
+    print('LIVE_MISSING')
+else:
+    dst = pathlib.Path('/content/voxcpm_train/live_best.tar.gz')
+    tmp = dst.with_suffix('.tar.gz.tmp')
+    with tarfile.open(tmp, 'w:gz') as tf:
+        tf.add(src / 'lora_weights.safetensors', arcname='lora_weights.safetensors')
+        cfg = src / 'lora_config.json'
+        if cfg.is_file():
+            tf.add(cfg, arcname='lora_config.json')
+    tmp.replace(dst)
+    print('LIVE_READY:' + str(src))
+"""
+    pout = _exec_py(colab_bin, env, session_name, pack_code, timeout=120)
+    if "LIVE_READY:" not in pout:
+        return False
+    with tempfile.TemporaryDirectory(prefix="voxcpm_live_") as td:
+        td_p = Path(td)
+        tar_p = td_p / "live_best.tar.gz"
+        download_file_chunked(
+            colab_bin,
+            session_name,
+            "/content/voxcpm_train/live_best.tar.gz",
+            tar_p,
+            td_p,
+            env=env,
+        )
+        stage_dir = live_best_dir.parent / ".live_best_stage"
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir)
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar_p, "r:gz") as tf:
+            tf.extractall(stage_dir)
+        if not (stage_dir / "lora_weights.safetensors").is_file():
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            return False
+        (stage_dir / "live_best_meta.json").write_text(
+            json.dumps({"step": int(step), "val_loss": float(val_loss)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        if live_best_dir.exists():
+            shutil.rmtree(live_best_dir)
+        stage_dir.replace(live_best_dir)
+    return True
+
+
 def run_remote_training(
     *,
     accounts: tuple[str, ...],
@@ -289,6 +358,11 @@ print("LAUNCHED_PID=" + str(proc.pid))
         offset = 0
         deadline = time.time() + 4 * 3600
         rc_val: int | None = None
+        live_best_val: float | None = None
+        live_best_step: int = -1
+        live_best_dir = artifacts_dir / "live_best"
+        not_found_streak = 0
+        session_dead = False
         while time.time() < deadline:
             time.sleep(20)
             poll_code = f"""
@@ -315,21 +389,51 @@ print("POLL_JSON:" + json.dumps({{"off": new_off, "rc": rc, "alive": alive, "tex
 """
             try:
                 pout = _exec_py(colab_bin, env, session_name, poll_code, timeout=90)
+                not_found_streak = 0
             except Exception as exc:
                 msg = str(exc)
                 if "not found" in msg.lower():
-                    try:
-                        adopt_session(profile, session_name, endpoint or "pool", accel)
-                    except Exception:
-                        pass
+                    not_found_streak += 1
+                    if not_found_streak <= 2:
+                        try:
+                            adopt_session(profile, session_name, endpoint or "pool", accel)
+                        except Exception:
+                            pass
+                    if not_found_streak >= 3:
+                        try:
+                            live_sess = pool.list_active_sessions(profile.name, colab_bin, timeout_s=12.0)
+                        except Exception:
+                            live_sess = []
+                        if not live_sess:
+                            print(
+                                f"[poll] Colab VM for '{profile.name}' is gone (preempted/reclaimed); stopping poll loop.",
+                                flush=True,
+                            )
+                            session_dead = True
+                            break
                 print(f"[poll] transient warning: {exc}", flush=True)
                 continue
             for line in pout.splitlines():
                 if line.startswith("POLL_JSON:"):
                     info = json.loads(line.split("POLL_JSON:", 1)[1])
                     offset = int(info["off"])
-                    if info["text"]:
-                        print(info["text"], end="" if info["text"].endswith("\n") else "\n", flush=True)
+                    chunk_text = str(info["text"] or "")
+                    if chunk_text:
+                        print(chunk_text, end="" if chunk_text.endswith("\n") else "\n", flush=True)
+                        for v_step, v_loss in parse_val_loss_events(chunk_text):
+                            if v_step > 0 and (live_best_val is None or v_loss < live_best_val):
+                                try:
+                                    if _pull_live_best_checkpoint(
+                                        colab_bin, env, session_name, v_step, v_loss, live_best_dir
+                                    ):
+                                        live_best_val = v_loss
+                                        live_best_step = v_step
+                                        print(
+                                            f"[live-backup] Saved new best step {v_step} (val_loss={v_loss:.6f}) to {live_best_dir}",
+                                            flush=True,
+                                        )
+                                except Exception as lb_exc:
+                                    print(f"[live-backup] warning (non-fatal): {lb_exc}", flush=True)
                     if info["rc"] is not None and info["rc"] != "":
                         rc_val = int(info["rc"])
                         break
@@ -337,6 +441,34 @@ print("POLL_JSON:" + json.dumps({{"off": new_off, "rc": rc, "alive": alive, "tex
                         raise RuntimeError("Remote VoxCPM training driver exited without writing train_driver.rc")
             if rc_val is not None:
                 break
+        if session_dead:
+            if (live_best_dir / "lora_weights.safetensors").is_file():
+                artifacts_dir.mkdir(parents=True, exist_ok=True)
+                best_dst = artifacts_dir / "best_lora"
+                if best_dst.exists():
+                    shutil.rmtree(best_dst)
+                shutil.copytree(live_best_dir, best_dst)
+                summary = {
+                    "salvaged_from_live_best": True,
+                    "checkpoint": {
+                        "chosen_step": live_best_step,
+                        "chosen_val_loss": live_best_val,
+                        "chosen_dir": f"step_{live_best_step:07d}",
+                    },
+                    "gpu": accel,
+                }
+                (artifacts_dir / "training_summary.json").write_text(
+                    json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                print(
+                    f"[salvage] Returned live-backed-up best_lora (step {live_best_step}, val_loss={live_best_val:.6f}).",
+                    flush=True,
+                )
+                return summary
+            raise RuntimeError(
+                f"Colab VM on '{profile.name}' was reclaimed before any best checkpoint was backed up."
+            )
         salvaged = False
         if rc_val != 0:
             salvage_code = """
