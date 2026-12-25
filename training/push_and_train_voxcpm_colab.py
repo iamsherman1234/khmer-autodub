@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -163,11 +164,107 @@ def extract_artifact_tar(tar_path: Path, artifacts_dir: Path) -> dict[str, Any]:
 
 
 _VAL_LOSS_RE = re.compile(r"\[val\]\s+step\s+(\d+):\s+loss/total:\s*([0-9]+(?:\.[0-9]+)?)")
+_TRAIN_LR_RE = re.compile(
+    r"\[train\]\s+step\s+(\d+):.*?\blr:\s*([0-9]+(?:\.[0-9]+)?(?:e[+-]?\d+)?)",
+    re.IGNORECASE,
+)
 
 
 def parse_val_loss_events(text: str) -> list[tuple[int, float]]:
     """Extract (step, val_loss) pairs from streamed VoxCPM training logs."""
     return [(int(m.group(1)), float(m.group(2))) for m in _VAL_LOSS_RE.finditer(text or "")]
+
+
+def parse_first_train_lr(text: str) -> tuple[int, float] | None:
+    """Extract the first (step, lr) pair from streamed [train] log lines."""
+    m = _TRAIN_LR_RE.search(text or "")
+    if not m:
+        return None
+    return int(m.group(1)), float(m.group(2))
+
+
+def expected_resume_lr(base_lr: float, step: int, warmup_steps: int, max_steps: int) -> float:
+    """Compute exact HF get_cosine_schedule_with_warmup LR at a given optimizer step."""
+    if max_steps <= 0:
+        return float(base_lr)
+    if step < warmup_steps:
+        return float(base_lr) * float(step) / float(max(1, warmup_steps))
+    progress = float(step - warmup_steps) / float(max(1, max_steps - warmup_steps))
+    progress = min(1.0, max(0.0, progress))
+    return float(base_lr) * max(0.0, 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+
+def load_prev_chunk_hparams(resume_state_dir: Path) -> dict[str, Any]:
+    """Load previous chunk's hyperparameters from resume_meta.json or sibling training_summary.json."""
+    meta_p = resume_state_dir / "resume_meta.json"
+    if meta_p.is_file():
+        return json.loads(meta_p.read_text(encoding="utf-8"))
+    summ_p = resume_state_dir.parent / "training_summary.json"
+    if summ_p.is_file():
+        summ = json.loads(summ_p.read_text(encoding="utf-8"))
+        hp = summ.get("hparams")
+        if isinstance(hp, dict):
+            return hp
+    return {}
+
+
+def validate_resume_consistency(
+    resume_state_dir: Path,
+    resume_step: int,
+    *,
+    batch_size: int = 0,
+    grad_accum_steps: int = 0,
+    lr: float = 0.0,
+    schedule_steps: int = 0,
+    allow_hparams_drift: bool = False,
+) -> dict[str, Any]:
+    """Verify batch_size, grad_accum_steps, LR, and schedule horizon match previous chunk before launch."""
+    prev_hp = load_prev_chunk_hparams(resume_state_dir)
+    if not prev_hp:
+        raise ValueError(
+            f"[pre-launch-check] MISMATCH: could not locate resume_meta.json or sibling training_summary.json for {resume_state_dir}"
+        )
+    prev_bs = int(prev_hp.get("batch_size", 0))
+    prev_ga = int(prev_hp.get("grad_accum_steps", 0))
+    prev_lr = float(prev_hp.get("learning_rate", 0.0))
+    prev_max = int(prev_hp.get("max_steps", 0))
+    prev_warmup = int(prev_hp.get("warmup_steps", 0))
+
+    eff_bs = int(batch_size) if batch_size > 0 else prev_bs
+    eff_ga = int(grad_accum_steps) if grad_accum_steps > 0 else prev_ga
+    mismatches: list[str] = []
+    if batch_size > 0 and prev_bs > 0 and int(batch_size) != prev_bs:
+        mismatches.append(f"batch_size={batch_size} vs prev={prev_bs}")
+    if grad_accum_steps > 0 and prev_ga > 0 and int(grad_accum_steps) != prev_ga:
+        mismatches.append(f"grad_accum_steps={grad_accum_steps} vs prev={prev_ga}")
+    if lr > 0 and prev_lr > 0 and abs(float(lr) - prev_lr) > 1e-12:
+        mismatches.append(f"learning_rate={lr} vs prev={prev_lr}")
+    if schedule_steps > 0 and prev_max > 0 and int(schedule_steps) != prev_max:
+        mismatches.append(f"schedule_steps={schedule_steps} vs prev_max_steps={prev_max}")
+
+    base_lr = prev_lr if prev_lr > 0 else float(lr)
+    exp_lr = expected_resume_lr(base_lr, resume_step, prev_warmup, prev_max)
+    if mismatches:
+        msg = "[pre-launch-check] MISMATCH: " + "; ".join(mismatches)
+        if allow_hparams_drift:
+            print(msg + " (continuing due to --allow-hparams-drift)", flush=True)
+        else:
+            raise ValueError(msg)
+    else:
+        print(
+            f"[pre-launch-check] OK: batch_size={eff_bs}, grad_accum_steps={eff_ga}, "
+            f"effective_batch_size={eff_bs * eff_ga}, base_lr={base_lr}, schedule_steps={prev_max}, "
+            f"expected_resume_lr@step_{resume_step}={exp_lr:.6g}",
+            flush=True,
+        )
+    return {
+        "batch_size": eff_bs,
+        "grad_accum_steps": eff_ga,
+        "expected_lr": exp_lr,
+        "base_lr": base_lr,
+        "prev_max_steps": prev_max,
+        "prev_warmup": prev_warmup,
+    }
 
 
 def _pull_live_best_checkpoint(
@@ -240,8 +337,16 @@ def run_remote_training(
     lora_alpha: int = 64,
     enable_proj: bool = False,
     init_lora_dir: Path | None = None,
+    resume_state_dir: Path | None = None,
     lr: float = 0.0,
     override_steps: int = 0,
+    schedule_steps: int = 0,
+    valid_interval: int = 0,
+    batch_size: int = 0,
+    grad_accum_steps: int = 0,
+    allow_hparams_drift: bool = False,
+    pack_latest_state: bool = False,
+    skip_ab_eval: bool = False,
     allow_t4: bool = False,
     pool_free: bool = False,
     pool_offset: int = 0,
@@ -250,6 +355,38 @@ def run_remote_training(
 ) -> dict[str, Any]:
     if not dataset_tar.is_file():
         raise FileNotFoundError(f"Dataset archive not found: {dataset_tar}")
+    if init_lora_dir is not None and resume_state_dir is not None:
+        raise ValueError("--init-lora and --resume-state are mutually exclusive")
+    resume_required_files = (
+        "lora_weights.safetensors",
+        "lora_config.json",
+        "optimizer.pth",
+        "scheduler.pth",
+        "training_state.json",
+    )
+    resume_step = 0
+    resume_check: dict[str, Any] | None = None
+    eff_batch_size = int(batch_size)
+    eff_grad_accum = int(grad_accum_steps)
+    if resume_state_dir is not None:
+        missing = [f for f in resume_required_files if not (resume_state_dir / f).is_file()]
+        if missing:
+            raise FileNotFoundError(f"Resume state dir {resume_state_dir} missing required files: {missing}")
+        resume_step = int(json.loads((resume_state_dir / "training_state.json").read_text(encoding="utf-8"))["step"])
+        if override_steps > 0 and override_steps <= resume_step:
+            raise ValueError(f"--override-steps ({override_steps}) must be > resume_step ({resume_step})")
+        print(f"[resume] Validated local resume state at {resume_state_dir} (step={resume_step})", flush=True)
+        resume_check = validate_resume_consistency(
+            resume_state_dir,
+            resume_step,
+            batch_size=eff_batch_size,
+            grad_accum_steps=eff_grad_accum,
+            lr=lr,
+            schedule_steps=schedule_steps,
+            allow_hparams_drift=allow_hparams_drift,
+        )
+        eff_batch_size = int(resume_check["batch_size"])
+        eff_grad_accum = int(resume_check["grad_accum_steps"])
     pool = ColabPool()
     picked = discover_browser_gpu(pool, accounts, colab_bin, allow_t4=allow_t4)
     endpoint = ""
@@ -283,6 +420,7 @@ def run_remote_training(
         )
     hf_token = read_env_value("HF_TOKEN", DEFAULT_ENV_PATH) or ""
     has_init_lora = False
+    has_resume_state = False
     try:
         with tempfile.TemporaryDirectory(prefix="voxcpm_push_") as td:
             td_p = Path(td)
@@ -308,7 +446,18 @@ def run_remote_training(
             print(f"[upload] Uploading dataset ({dataset_tar.stat().st_size / (1024*1024):.1f} MB)...", flush=True)
             upload_file_chunked(colab_bin, session_name, dataset_tar, f"{REMOTE_WORK_DIR}/dataset.tar.gz", td_p, env=env)
             upload_file_chunked(colab_bin, session_name, vb_tar, f"{REMOTE_WORK_DIR}/vb_anchors.tar.gz", td_p, env=env)
-            if init_lora_dir is not None and (init_lora_dir / "lora_weights.safetensors").is_file():
+            if resume_state_dir is not None:
+                resume_tar = td_p / "resume_state.tar.gz"
+                with tarfile.open(resume_tar, "w:gz") as tf:
+                    for fname in resume_required_files:
+                        tf.add(resume_state_dir / fname, arcname=fname)
+                print(
+                    f"[upload] Uploading full resume state ({resume_tar.stat().st_size / (1024*1024):.1f} MB, step={resume_step}) from {resume_state_dir}...",
+                    flush=True,
+                )
+                upload_file_chunked(colab_bin, session_name, resume_tar, f"{REMOTE_WORK_DIR}/resume_state.tar.gz", td_p, env=env)
+                has_resume_state = True
+            elif init_lora_dir is not None and (init_lora_dir / "lora_weights.safetensors").is_file():
                 init_tar = td_p / "init_lora.tar.gz"
                 with tarfile.open(init_tar, "w:gz") as tf:
                     tf.add(init_lora_dir / "lora_weights.safetensors", arcname="lora_weights.safetensors")
@@ -324,10 +473,24 @@ def run_remote_training(
         extra_flags = ""
         if enable_proj:
             extra_flags += "--enable-proj "
-        if has_init_lora:
+        if has_resume_state:
+            extra_flags += f"--resume-state-tar {REMOTE_WORK_DIR}/resume_state.tar.gz "
+        elif has_init_lora:
             extra_flags += f"--init-lora-tar {REMOTE_WORK_DIR}/init_lora.tar.gz "
         if lr > 0:
             extra_flags += f"--lr {float(lr)} "
+        if schedule_steps > 0:
+            extra_flags += f"--schedule-steps {int(schedule_steps)} "
+        if valid_interval > 0:
+            extra_flags += f"--valid-interval {int(valid_interval)} "
+        if eff_batch_size > 0:
+            extra_flags += f"--batch-size {int(eff_batch_size)} "
+        if eff_grad_accum > 0:
+            extra_flags += f"--grad-accum-steps {int(eff_grad_accum)} "
+        if pack_latest_state:
+            extra_flags += "--pack-latest-state "
+        if skip_ab_eval:
+            extra_flags += "--skip-ab-eval "
         launch_code = f"""
 import os, subprocess, pathlib
 w = pathlib.Path({REMOTE_WORK_DIR!r})
@@ -363,6 +526,7 @@ print("LAUNCHED_PID=" + str(proc.pid))
         live_best_dir = artifacts_dir / "live_best"
         not_found_streak = 0
         session_dead = False
+        resume_lr_checked = False
         while time.time() < deadline:
             time.sleep(20)
             poll_code = f"""
@@ -420,6 +584,23 @@ print("POLL_JSON:" + json.dumps({{"off": new_off, "rc": rc, "alive": alive, "tex
                     chunk_text = str(info["text"] or "")
                     if chunk_text:
                         print(chunk_text, end="" if chunk_text.endswith("\n") else "\n", flush=True)
+                        if resume_step > 0 and not resume_lr_checked and resume_check is not None:
+                            first_lr = parse_first_train_lr(chunk_text)
+                            if first_lr is not None:
+                                obs_step, obs_lr = first_lr
+                                exp_lr = float(resume_check["expected_lr"])
+                                tol = max(2e-6, float(resume_check["base_lr"]) * 0.05)
+                                if abs(obs_lr - exp_lr) <= tol:
+                                    print(
+                                        f"[resume-lr-check] OK: step {obs_step} observed lr={obs_lr:.6g} matches expected {exp_lr:.6g}",
+                                        flush=True,
+                                    )
+                                else:
+                                    print(
+                                        f"[resume-lr-check] ALERT: step {obs_step} observed lr={obs_lr:.6g} differs from expected {exp_lr:.6g} (tol={tol:.6g})!",
+                                        flush=True,
+                                    )
+                                resume_lr_checked = True
                         for v_step, v_loss in parse_val_loss_events(chunk_text):
                             if v_step > 0 and (live_best_val is None or v_loss < live_best_val):
                                 try:
@@ -602,8 +783,16 @@ def main() -> None:
     p.add_argument("--lora-alpha", type=int, default=64)
     p.add_argument("--enable-proj", action="store_true")
     p.add_argument("--init-lora", default="", help="Optional local LoRA dir to warm-start continual fine-tuning")
+    p.add_argument("--resume-state", default="", help="Optional local latest_state dir for full optimizer/scheduler resume")
     p.add_argument("--lr", type=float, default=0.0, help="Optional learning rate override (>0)")
     p.add_argument("--override-steps", type=int, default=0)
+    p.add_argument("--schedule-steps", type=int, default=0, help="Optional cosine scheduler horizon max_steps (>0)")
+    p.add_argument("--valid-interval", type=int, default=0, help="Optional validation/save interval (>0)")
+    p.add_argument("--batch-size", type=int, default=0, help="Optional explicit batch_size lock (>0)")
+    p.add_argument("--grad-accum-steps", type=int, default=0, help="Optional explicit grad_accum_steps lock (>0)")
+    p.add_argument("--allow-hparams-drift", action="store_true", help="Warn instead of blocking if resumed chunk hparams differ")
+    p.add_argument("--pack-latest-state", action="store_true", help="Download latest_state/ with optimizer/scheduler for chunked resume")
+    p.add_argument("--skip-ab-eval", action="store_true", help="Skip A/B evaluation on intermediate chunks")
     p.add_argument("--allow-t4", action="store_true")
     p.add_argument("--pool-free", action="store_true", help="Allocate a Free-tier T4 from ColabPool if no browser G4/A100/L4 is attached")
     p.add_argument("--pool-offset", type=int, default=0, help="Starting account offset for --pool-free")
@@ -637,8 +826,16 @@ def main() -> None:
         lora_alpha=args.lora_alpha,
         enable_proj=bool(args.enable_proj),
         init_lora_dir=Path(args.init_lora) if args.init_lora.strip() else None,
+        resume_state_dir=Path(args.resume_state) if args.resume_state.strip() else None,
         lr=args.lr,
         override_steps=args.override_steps,
+        schedule_steps=args.schedule_steps,
+        valid_interval=args.valid_interval,
+        batch_size=args.batch_size,
+        grad_accum_steps=args.grad_accum_steps,
+        allow_hparams_drift=bool(args.allow_hparams_drift),
+        pack_latest_state=bool(args.pack_latest_state),
+        skip_ab_eval=bool(args.skip_ab_eval),
         allow_t4=args.allow_t4,
         pool_free=bool(args.pool_free),
         pool_offset=args.pool_offset,

@@ -754,19 +754,19 @@ print('POLL:' + json.dumps({{'off': noff, 'rc': rc, 'alive': alive, 'txt': txt[-
         if rc_val != 0:
             raise RuntimeError(f"Remote G4 blitz failed rc={rc_val}")
 
-        local_tar = out_root / "khd_g4_blitz_out.tar.gz"
+        local_tar = out_root / f"khd_g4_blitz_out_{args.batch_tag}.tar.gz"
         with tempfile.TemporaryDirectory(prefix="blitz_dl_") as dl_td:
             download_file_chunked(DEFAULT_COLAB_BIN, session_name, "/content/khd_g4_blitz_out.tar.gz", local_tar, Path(dl_td), env=env)
-        with tarfile.open(local_tar, "r:gz") as tf:
-            tf.extractall(out_root)
-        inner = out_root / "out"
-        if inner.is_dir():
-            for ch in inner.iterdir():
+        with tempfile.TemporaryDirectory(prefix=f"blitz_ext_{args.batch_tag}_") as ext_td:
+            ext_root = Path(ext_td)
+            with tarfile.open(local_tar, "r:gz") as tf:
+                tf.extractall(ext_root)
+            src_root = (ext_root / "out") if (ext_root / "out").is_dir() else ext_root
+            for ch in src_root.iterdir():
                 dst = out_root / ch.name
                 if dst.exists():
                     shutil.rmtree(dst) if dst.is_dir() else dst.unlink()
                 shutil.move(str(ch), str(dst))
-            inner.rmdir()
         local_tar.unlink(missing_ok=True)
     finally:
         safe_stop_colab_session(DEFAULT_COLAB_BIN, session_name, env=env, keep_backend=keep_backend)
@@ -792,9 +792,11 @@ print('POLL:' + json.dumps({{'off': noff, 'rc': rc, 'alive': alive, 'txt': txt[-
             except Exception as exc:
                 print(f"[blitz-asr] ERR {slug}: {exc}", flush=True)
 
-    if new_metas:
+    if new_metas and args.max_new_vb > 0:
         reg = register_blitz_actors_and_emotions(new_metas, max_new=args.max_new_vb, batch_tag=args.batch_tag)
         print(json.dumps(reg, indent=2), flush=True)
+    elif new_metas:
+        print(f"[vb-blitz] Skipping Voice Bank update (--max-new-vb 0); transcribed {len(new_metas)} movies.", flush=True)
 
 
 if __name__ == "__main__":

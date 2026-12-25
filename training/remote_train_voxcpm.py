@@ -319,7 +319,7 @@ def select_best_checkpoint(run_dir: Path, best_out: Path) -> dict[str, Any]:
 
     if best_out.exists():
         shutil.rmtree(best_out)
-    shutil.copytree(chosen, best_out)
+    shutil.copytree(chosen, best_out, ignore=shutil.ignore_patterns("optimizer.pth", "scheduler.pth"))
     log(f"[ckpt] Selected best checkpoint: {chosen.name} (step={chosen_step}, val_loss={chosen_val_loss}) -> {best_out}")
     return {
         "chosen_dir": chosen.name,
@@ -421,9 +421,22 @@ def run_ab_eval(local_base_path: str, best_lora: Path, vb_dir: Path, ab_dir: Pat
     return {"base": base_res, "lora": lora_res}
 
 
-def apply_step_overrides(hp: dict[str, Any], override_steps: int, lr: float = 0.0) -> dict[str, Any]:
-    """Apply explicit step-count, checkpoint-interval, and LR overrides."""
+def apply_step_overrides(
+    hp: dict[str, Any],
+    override_steps: int,
+    lr: float = 0.0,
+    schedule_steps: int = 0,
+    valid_interval: int = 0,
+    batch_size: int = 0,
+    grad_accum_steps: int = 0,
+) -> dict[str, Any]:
+    """Apply explicit step-count, schedule-horizon, checkpoint-interval, batch/accum lock, and LR overrides."""
     out = dict(hp)
+    if batch_size > 0:
+        out["batch_size"] = int(batch_size)
+    if grad_accum_steps > 0:
+        out["grad_accum_steps"] = int(grad_accum_steps)
+    out["effective_batch_size"] = int(out["batch_size"]) * int(out["grad_accum_steps"])
     if override_steps > 0:
         out["num_iters"] = override_steps
         out["max_steps"] = override_steps
@@ -442,6 +455,13 @@ def apply_step_overrides(hp: dict[str, Any], override_steps: int, lr: float = 0.
         else:
             out["save_interval"] = 100
             out["valid_interval"] = 100
+    if schedule_steps > 0:
+        out["max_steps"] = int(schedule_steps)
+        out["warmup_steps"] = min(100, max(10, int(schedule_steps) // 12))
+    if valid_interval > 0:
+        out["valid_interval"] = int(valid_interval)
+        out["save_interval"] = int(valid_interval)
+        out["log_interval"] = min(10, int(valid_interval))
     if lr > 0:
         out["learning_rate"] = float(lr)
     return out
@@ -454,6 +474,7 @@ def _write_and_pack_outputs(
     run_dir: Path,
     ab_dir: Path,
     work_root: Path | None = None,
+    latest_state: Path | None = None,
 ) -> Path:
     """Persist training_summary.json, train_log_tail.txt, and pack outputs atomically-ish."""
     root = work_root if work_root is not None else WORK_ROOT
@@ -467,6 +488,8 @@ def _write_and_pack_outputs(
     tmp_tar = out_tar.with_suffix(".tar.gz.tmp")
     with tarfile.open(tmp_tar, "w:gz") as tf:
         tf.add(best_lora, arcname="best_lora")
+        if latest_state is not None and (latest_state / "lora_weights.safetensors").is_file():
+            tf.add(latest_state, arcname="latest_state")
         tf.add(summary_p, arcname="training_summary.json")
         if train_log_tail.is_file():
             tf.add(train_log_tail, arcname="train_log_tail.txt")
@@ -474,6 +497,64 @@ def _write_and_pack_outputs(
             tf.add(ab_dir, arcname="ab_eval")
     tmp_tar.replace(out_tar)
     return out_tar
+
+
+RESUME_REQUIRED_FILES = (
+    "lora_weights.safetensors",
+    "lora_config.json",
+    "optimizer.pth",
+    "scheduler.pth",
+    "training_state.json",
+)
+
+
+def seed_resume_state_checkpoint(
+    resume_dir: Path,
+    run_dir: Path,
+    *,
+    lora_r: int,
+    lora_alpha: int,
+    enable_proj: bool,
+) -> int:
+    """Seed run_dir/latest/ with full resumable LoRA + AdamW + scheduler state.
+
+    Raises RuntimeError on missing files, config mismatch, or invalid step.
+    """
+    missing = [name for name in RESUME_REQUIRED_FILES if not (resume_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(f"Resume checkpoint in {resume_dir} missing required files: {missing}")
+
+    src_cfg = resume_dir / "lora_config.json"
+    try:
+        raw = json.loads(src_cfg.read_text(encoding="utf-8"))
+        lc = raw.get("lora_config") if isinstance(raw.get("lora_config"), dict) else raw
+        cfg_r = int(lc.get("r", -1))
+        cfg_alpha = int(lc.get("alpha", -1))
+        cfg_proj = bool(lc.get("enable_proj", False))
+    except Exception as exc:
+        raise RuntimeError(f"Could not parse resume lora_config.json ({src_cfg}): {exc}") from exc
+    if cfg_r != int(lora_r) or cfg_alpha != int(lora_alpha) or cfg_proj != bool(enable_proj):
+        raise RuntimeError(
+            f"Resume config mismatch (resume r={cfg_r}/alpha={cfg_alpha}/proj={cfg_proj} vs "
+            f"target r={lora_r}/alpha={lora_alpha}/proj={enable_proj})"
+        )
+
+    src_state = resume_dir / "training_state.json"
+    try:
+        step = int(json.loads(src_state.read_text(encoding="utf-8")).get("step", 0))
+    except Exception as exc:
+        raise RuntimeError(f"Could not parse resume training_state.json ({src_state}): {exc}") from exc
+    if step <= 0:
+        raise RuntimeError(f"Invalid resume step={step} in {src_state}; expected > 0")
+
+    latest_dir = run_dir / "latest"
+    if latest_dir.exists():
+        shutil.rmtree(latest_dir)
+    latest_dir.mkdir(parents=True, exist_ok=True)
+    for name in RESUME_REQUIRED_FILES:
+        shutil.copy2(resume_dir / name, latest_dir / name)
+    log(f"[resume] Seeded full training state into {latest_dir} (step={step}, AdamW + scheduler preserved).")
+    return step
 
 
 def seed_init_lora_checkpoint(
@@ -522,13 +603,23 @@ def main() -> None:
     p.add_argument("--dataset-tar", required=True)
     p.add_argument("--vb-tar", default="")
     p.add_argument("--init-lora-tar", default="", help="Optional .tar.gz with lora_weights.safetensors to warm-start from")
+    p.add_argument("--resume-state-tar", default="", help="Optional .tar.gz with full resumable LoRA + optimizer + scheduler + training_state.json")
     p.add_argument("--output-tar", default="/content/voxcpm2_khmer_dub_lora.tar.gz")
     p.add_argument("--lora-r", type=int, default=64)
     p.add_argument("--lora-alpha", type=int, default=64)
     p.add_argument("--enable-proj", action="store_true", help="Include projection layers in LoRA (auto-falls back if skipped>0 in preflight)")
     p.add_argument("--lr", type=float, default=0.0, help="Optional learning rate override (>0)")
     p.add_argument("--override-steps", type=int, default=0)
+    p.add_argument("--schedule-steps", type=int, default=0, help="Optional cosine scheduler horizon max_steps (>0)")
+    p.add_argument("--valid-interval", type=int, default=0, help="Optional explicit validation/save interval (>0)")
+    p.add_argument("--batch-size", type=int, default=0, help="Optional explicit batch_size lock (>0)")
+    p.add_argument("--grad-accum-steps", type=int, default=0, help="Optional explicit grad_accum_steps lock (>0)")
+    p.add_argument("--pack-latest-state", action="store_true", help="Include RUN_DIR/latest (with optimizer/scheduler) in output tar")
+    p.add_argument("--skip-ab-eval", action="store_true", help="Skip A/B evaluation (for intermediate resumable chunks)")
     args = p.parse_args()
+
+    if args.init_lora_tar and args.resume_state_tar:
+        raise ValueError("--init-lora-tar and --resume-state-tar are mutually exclusive")
 
     t_start = time.perf_counter()
     install_deps()
@@ -557,36 +648,17 @@ def main() -> None:
     local_base = snapshot_download(repo_id=BASE_MODEL_ID)
     log(f"[model] Snapshot ready at {local_base}")
 
-    hp = apply_step_overrides(compute_gpu_hparams(vram_gb, len(train_rows)), args.override_steps, lr=args.lr)
+    hp = apply_step_overrides(
+        compute_gpu_hparams(vram_gb, len(train_rows)),
+        args.override_steps,
+        lr=args.lr,
+        schedule_steps=args.schedule_steps,
+        valid_interval=args.valid_interval,
+        batch_size=args.batch_size,
+        grad_accum_steps=args.grad_accum_steps,
+    )
     log(f"[hparams] {json.dumps(hp)}")
 
-    # 1. Preflight 2-step smoke check (2 with ref_audio, 2 without ref_audio)
-    if PREFLIGHT_DIR.exists():
-        shutil.rmtree(PREFLIGHT_DIR)
-    PREFLIGHT_DIR.mkdir(parents=True, exist_ok=True)
-    with_ref = [r for r in train_rows if r.get("ref_audio")][:2]
-    no_ref = [r for r in train_rows if not r.get("ref_audio")][:2]
-    mini_rows = with_ref + no_ref
-    if len(mini_rows) < 2:
-        mini_rows = train_rows[:4]
-    # Ensure relative paths inside mini manifest resolve cleanly from DATASET_DIR
-    mini_manifest = DATASET_DIR / "preflight_mini.jsonl"
-    mini_manifest.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in mini_rows) + "\n", encoding="utf-8")
-    mini_hp = dict(hp, batch_size=1, grad_accum_steps=1, num_iters=2, max_steps=2, warmup_steps=1, log_interval=1, valid_interval=10, save_interval=2)
-    enable_proj = bool(args.enable_proj)
-    pre_cfg = build_lora_yaml(
-        pretrained_path=local_base,
-        train_manifest=str(mini_manifest),
-        val_manifest="",
-        save_path=str(PREFLIGHT_DIR),
-        hp=mini_hp,
-        lora_r=args.lora_r,
-        lora_alpha=args.lora_alpha,
-        enable_proj=enable_proj,
-    )
-    pre_yaml = PREFLIGHT_DIR / "preflight.yaml"
-    write_yaml_config(pre_yaml, pre_cfg)
-    log(f"[preflight] Running 2-step LoRA smoke training (enable_proj={enable_proj})...")
     env = dict(os.environ)
     env["TOKENIZERS_PARALLELISM"] = "false"
     train_script = str(VOXCPM_REPO_DIR / "scripts" / "train_voxcpm_finetune.py")
@@ -629,19 +701,24 @@ def main() -> None:
         "sys.argv = sys.argv[1:]\n"
         "runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
-    run_cmd([sys.executable, "-c", tf32_bootstrap, train_script, "--config_path", str(pre_yaml)], env=env, check=True)
-    pre_lora = _find_lora_dir(PREFLIGHT_DIR)
-    if pre_lora is None:
-        raise RuntimeError("Preflight did not save any lora_weights file")
-    try:
-        pre_verify = verify_lora_loads(local_base, pre_lora)
-    except Exception as exc:
-        if not enable_proj:
-            raise
-        log(f"[preflight] Warning: enable_proj=True load verify failed ({exc}); falling back to enable_proj=False!")
-        enable_proj = False
-        shutil.rmtree(PREFLIGHT_DIR, ignore_errors=True)
+
+    enable_proj = bool(args.enable_proj)
+    if args.resume_state_tar:
+        log("[preflight] Skipping 2-step smoke check (resuming verified checkpoint).")
+    else:
+        # 1. Preflight 2-step smoke check (2 with ref_audio, 2 without ref_audio)
+        if PREFLIGHT_DIR.exists():
+            shutil.rmtree(PREFLIGHT_DIR)
         PREFLIGHT_DIR.mkdir(parents=True, exist_ok=True)
+        with_ref = [r for r in train_rows if r.get("ref_audio")][:2]
+        no_ref = [r for r in train_rows if not r.get("ref_audio")][:2]
+        mini_rows = with_ref + no_ref
+        if len(mini_rows) < 2:
+            mini_rows = train_rows[:4]
+        # Ensure relative paths inside mini manifest resolve cleanly from DATASET_DIR
+        mini_manifest = DATASET_DIR / "preflight_mini.jsonl"
+        mini_manifest.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in mini_rows) + "\n", encoding="utf-8")
+        mini_hp = dict(hp, batch_size=1, grad_accum_steps=1, num_iters=2, max_steps=2, warmup_steps=1, log_interval=1, valid_interval=10, save_interval=2)
         pre_cfg = build_lora_yaml(
             pretrained_path=local_base,
             train_manifest=str(mini_manifest),
@@ -650,24 +727,66 @@ def main() -> None:
             hp=mini_hp,
             lora_r=args.lora_r,
             lora_alpha=args.lora_alpha,
-            enable_proj=False,
+            enable_proj=enable_proj,
         )
+        pre_yaml = PREFLIGHT_DIR / "preflight.yaml"
         write_yaml_config(pre_yaml, pre_cfg)
+        log(f"[preflight] Running 2-step LoRA smoke training (enable_proj={enable_proj})...")
         run_cmd([sys.executable, "-c", tf32_bootstrap, train_script, "--config_path", str(pre_yaml)], env=env, check=True)
         pre_lora = _find_lora_dir(PREFLIGHT_DIR)
         if pre_lora is None:
-            raise RuntimeError("Preflight fallback did not save any lora_weights file")
-        pre_verify = verify_lora_loads(local_base, pre_lora)
-    log(f"[preflight] PASSED! enable_proj={enable_proj} {pre_verify}")
-    shutil.rmtree(PREFLIGHT_DIR, ignore_errors=True)
-    mini_manifest.unlink(missing_ok=True)
+            raise RuntimeError("Preflight did not save any lora_weights file")
+        try:
+            pre_verify = verify_lora_loads(local_base, pre_lora)
+        except Exception as exc:
+            if not enable_proj:
+                raise
+            log(f"[preflight] Warning: enable_proj=True load verify failed ({exc}); falling back to enable_proj=False!")
+            enable_proj = False
+            shutil.rmtree(PREFLIGHT_DIR, ignore_errors=True)
+            PREFLIGHT_DIR.mkdir(parents=True, exist_ok=True)
+            pre_cfg = build_lora_yaml(
+                pretrained_path=local_base,
+                train_manifest=str(mini_manifest),
+                val_manifest="",
+                save_path=str(PREFLIGHT_DIR),
+                hp=mini_hp,
+                lora_r=args.lora_r,
+                lora_alpha=args.lora_alpha,
+                enable_proj=False,
+            )
+            write_yaml_config(pre_yaml, pre_cfg)
+            run_cmd([sys.executable, "-c", tf32_bootstrap, train_script, "--config_path", str(pre_yaml)], env=env, check=True)
+            pre_lora = _find_lora_dir(PREFLIGHT_DIR)
+            if pre_lora is None:
+                raise RuntimeError("Preflight fallback did not save any lora_weights file")
+            pre_verify = verify_lora_loads(local_base, pre_lora)
+        log(f"[preflight] PASSED! enable_proj={enable_proj} {pre_verify}")
+        shutil.rmtree(PREFLIGHT_DIR, ignore_errors=True)
+        mini_manifest.unlink(missing_ok=True)
 
     # 2. Full LoRA Fine-Tuning
     if RUN_DIR.exists():
         shutil.rmtree(RUN_DIR)
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     seeded_ok = False
-    if args.init_lora_tar and Path(args.init_lora_tar).is_file():
+    resume_step = 0
+    if args.resume_state_tar:
+        resume_tar_p = Path(args.resume_state_tar)
+        if not resume_tar_p.is_file():
+            raise FileNotFoundError(f"Resume state tar not found: {resume_tar_p}")
+        resume_dir = WORK_ROOT / "resume_state"
+        extract_archive(resume_tar_p, resume_dir)
+        resume_step = seed_resume_state_checkpoint(
+            resume_dir,
+            RUN_DIR,
+            lora_r=args.lora_r,
+            lora_alpha=args.lora_alpha,
+            enable_proj=enable_proj,
+        )
+        if int(hp["num_iters"]) <= resume_step:
+            raise RuntimeError(f"Target num_iters={hp['num_iters']} must be > resume_step={resume_step}")
+    elif args.init_lora_tar and Path(args.init_lora_tar).is_file():
         init_dir = WORK_ROOT / "init_lora"
         extract_archive(Path(args.init_lora_tar), init_dir)
         seeded_ok = seed_init_lora_checkpoint(
@@ -701,6 +820,32 @@ def main() -> None:
 
     # 4. Pre-A/B Summary & Packaging (guarantees verified best_lora is always packed before A/B eval)
     out_tar = Path(args.output_tar)
+    latest_state = (RUN_DIR / "latest") if args.pack_latest_state else None
+    if latest_state is not None and latest_state.is_dir():
+        saved_step = int(hp["num_iters"])
+        ts_p = latest_state / "training_state.json"
+        if ts_p.is_file():
+            try:
+                saved_step = int(json.loads(ts_p.read_text(encoding="utf-8")).get("step", saved_step))
+            except Exception:
+                pass
+        resume_meta = {
+            "step": saved_step,
+            "batch_size": int(hp["batch_size"]),
+            "grad_accum_steps": int(hp["grad_accum_steps"]),
+            "effective_batch_size": int(hp["effective_batch_size"]),
+            "max_batch_tokens": int(hp["max_batch_tokens"]),
+            "learning_rate": float(hp["learning_rate"]),
+            "max_steps": int(hp["max_steps"]),
+            "warmup_steps": int(hp["warmup_steps"]),
+            "lora_r": int(args.lora_r),
+            "lora_alpha": int(args.lora_alpha),
+            "enable_proj": bool(enable_proj),
+        }
+        (latest_state / "resume_meta.json").write_text(
+            json.dumps(resume_meta, indent=2) + "\n",
+            encoding="utf-8",
+        )
     summary = {
         "base_model": BASE_MODEL_ID,
         "gpu": gpu_name,
@@ -708,15 +853,19 @@ def main() -> None:
         "hparams": hp,
         "lora": {"r": args.lora_r, "alpha": args.lora_alpha, "enable_lm": True, "enable_dit": True, "enable_proj": enable_proj},
         "warm_started_from_init_lora": seeded_ok,
+        "resumed_from_step": resume_step,
         "train_count": len(train_rows),
         "val_count": len(val_rows),
         "train_minutes": train_minutes,
         "total_minutes": round((time.perf_counter() - t_start) / 60.0, 2),
         "checkpoint": ckpt_info,
         "load_verify": best_verify,
-        "ab_eval": {},
+        "ab_eval": {"skipped": True} if args.skip_ab_eval else {},
     }
-    _write_and_pack_outputs(out_tar, best_lora, summary, RUN_DIR, AB_DIR)
+    _write_and_pack_outputs(out_tar, best_lora, summary, RUN_DIR, AB_DIR, latest_state=latest_state)
+    if args.skip_ab_eval:
+        log(f"[done] Packaged {out_tar} ({out_tar.stat().st_size / (1024*1024):.1f} MB, A/B skipped) in {summary['total_minutes']} min")
+        return
     log(f"[pack] Pre-A/B bundle saved -> {out_tar} ({out_tar.stat().st_size / (1024*1024):.1f} MB)")
 
     # 5. A/B Khmer Dubbing Benchmark (isolated subprocesses, non-fatal)
@@ -729,7 +878,7 @@ def main() -> None:
     # 6. Final Summary & Re-package with A/B outputs
     summary["ab_eval"] = ab_results
     summary["total_minutes"] = round((time.perf_counter() - t_start) / 60.0, 2)
-    _write_and_pack_outputs(out_tar, best_lora, summary, RUN_DIR, AB_DIR)
+    _write_and_pack_outputs(out_tar, best_lora, summary, RUN_DIR, AB_DIR, latest_state=latest_state)
     log(f"[done] Packaged {out_tar} ({out_tar.stat().st_size / (1024*1024):.1f} MB) in {summary['total_minutes']} min")
 
 

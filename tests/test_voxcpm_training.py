@@ -221,6 +221,155 @@ class TestVoxCPMTrainingPipeline(unittest.TestCase):
         )
         self.assertTrue(cfg_proj["lora"]["enable_proj"])
 
+    def test_resume_consistency_check_and_batch_lock(self) -> None:
+        # 1. Explicit batch_size + grad_accum_steps lock overrides GPU tier defaults
+        hp_g4 = rtv.compute_gpu_hparams(94.9, 3817)
+        hp_locked = rtv.apply_step_overrides(
+            hp_g4,
+            360,
+            lr=5e-5,
+            schedule_steps=360,
+            valid_interval=30,
+            batch_size=1,
+            grad_accum_steps=16,
+        )
+        self.assertEqual(hp_locked["batch_size"], 1)
+        self.assertEqual(hp_locked["grad_accum_steps"], 16)
+        self.assertEqual(hp_locked["effective_batch_size"], 16)
+
+        # 2. Cosine resume LR matches HF schedule
+        self.assertAlmostEqual(ptc.expected_resume_lr(5e-5, 120, 30, 360), 4.137e-5, delta=1e-6)
+        self.assertAlmostEqual(ptc.expected_resume_lr(5e-5, 240, 30, 360), 1.460e-5, delta=1e-6)
+
+        # 3. parse_first_train_lr handles decimal and scientific notation
+        self.assertEqual(
+            ptc.parse_first_train_lr("[train] step 240: loss/diff: 0.91, lr: 0.000014, epoch: 1.006\n"),
+            (240, 0.000014),
+        )
+        self.assertEqual(
+            ptc.parse_first_train_lr("[train] step 120: loss/diff: 1.21, lr: 4.1e-05, grad_norm: 0.12\n"),
+            (120, 4.1e-5),
+        )
+
+        # 4. validate_resume_consistency falls back to sibling training_summary.json and catches drift
+        with tempfile.TemporaryDirectory(prefix="test_resume_check_") as td:
+            chunk = Path(td)
+            latest = chunk / "latest_state"
+            latest.mkdir()
+            (chunk / "training_summary.json").write_text(
+                json.dumps(
+                    {
+                        "hparams": {
+                            "batch_size": 1,
+                            "grad_accum_steps": 16,
+                            "effective_batch_size": 16,
+                            "learning_rate": 5e-5,
+                            "max_steps": 360,
+                            "warmup_steps": 30,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok = ptc.validate_resume_consistency(latest, 240, lr=5e-5, schedule_steps=360)
+            self.assertEqual(ok["batch_size"], 1)
+            self.assertEqual(ok["grad_accum_steps"], 16)
+            self.assertAlmostEqual(ok["expected_lr"], 1.460e-5, delta=1e-6)
+
+            for kwargs in (
+                {"batch_size": 2},
+                {"grad_accum_steps": 8},
+                {"lr": 2e-5},
+                {"schedule_steps": 480},
+            ):
+                with self.assertRaises(ValueError):
+                    ptc.validate_resume_consistency(latest, 240, **kwargs)
+
+    def test_resume_state_checkpoint_and_schedule_steps(self) -> None:
+        import tarfile
+
+        with tempfile.TemporaryDirectory(prefix="test_resume_state_") as td:
+            root = Path(td)
+            res_dir = root / "resume_src"
+            res_dir.mkdir()
+            (res_dir / "lora_weights.safetensors").write_bytes(b"W" * 128)
+            (res_dir / "lora_config.json").write_text(
+                json.dumps({"lora_config": {"r": 64, "alpha": 64, "enable_proj": True}}),
+                encoding="utf-8",
+            )
+            (res_dir / "optimizer.pth").write_bytes(b"OPT" * 32)
+            (res_dir / "scheduler.pth").write_bytes(b"SCHED" * 16)
+            (res_dir / "training_state.json").write_text('{"step": 120}', encoding="utf-8")
+
+            # 1. Valid resume seeds all 5 files and returns step 120
+            run_dir = root / "run"
+            step = rtv.seed_resume_state_checkpoint(res_dir, run_dir, lora_r=64, lora_alpha=64, enable_proj=True)
+            self.assertEqual(step, 120)
+            latest = run_dir / "latest"
+            for fname in rtv.RESUME_REQUIRED_FILES:
+                self.assertTrue((latest / fname).is_file(), f"Missing {fname} in seeded latest/")
+
+            # 2. Missing optimizer.pth raises RuntimeError
+            bad_missing = root / "missing_opt"
+            bad_missing.mkdir()
+            for fname in rtv.RESUME_REQUIRED_FILES:
+                if fname != "optimizer.pth":
+                    (bad_missing / fname).write_bytes((res_dir / fname).read_bytes())
+            with self.assertRaises(RuntimeError):
+                rtv.seed_resume_state_checkpoint(bad_missing, root / "run_bad1", lora_r=64, lora_alpha=64, enable_proj=True)
+
+            # 3. Config mismatch raises RuntimeError
+            with self.assertRaises(RuntimeError):
+                rtv.seed_resume_state_checkpoint(res_dir, root / "run_bad2", lora_r=32, lora_alpha=64, enable_proj=True)
+            with self.assertRaises(RuntimeError):
+                rtv.seed_resume_state_checkpoint(res_dir, root / "run_bad3", lora_r=64, lora_alpha=64, enable_proj=False)
+
+            # 4. apply_step_overrides supports schedule_steps + valid_interval while keeping old behavior intact
+            hp = rtv.apply_step_overrides(
+                rtv.compute_gpu_hparams(15.0, 3817),
+                240,
+                lr=5e-5,
+                schedule_steps=360,
+                valid_interval=30,
+            )
+            self.assertEqual(hp["num_iters"], 240)
+            self.assertEqual(hp["max_steps"], 360)
+            self.assertEqual(hp["warmup_steps"], 30)
+            self.assertEqual(hp["valid_interval"], 30)
+            self.assertEqual(hp["save_interval"], 30)
+            self.assertEqual(hp["log_interval"], 10)
+            self.assertEqual(hp["learning_rate"], 5e-5)
+
+            # 5. select_best_checkpoint strips optimizer.pth/scheduler.pth from best_lora/
+            step_dir = run_dir / "step_0000120"
+            step_dir.mkdir()
+            for fname in rtv.RESUME_REQUIRED_FILES:
+                (step_dir / fname).write_bytes((res_dir / fname).read_bytes())
+            best_out = root / "best_lora"
+            rtv.select_best_checkpoint(run_dir, best_out)
+            self.assertTrue((best_out / "lora_weights.safetensors").is_file())
+            self.assertFalse((best_out / "optimizer.pth").exists())
+            self.assertFalse((best_out / "scheduler.pth").exists())
+
+            # 6. _write_and_pack_outputs includes latest_state/ when provided
+            out_tar = root / "out_resume.tar.gz"
+            rtv._write_and_pack_outputs(
+                out_tar,
+                best_out,
+                {"resumed_from_step": 0},
+                run_dir,
+                root / "ab_eval",
+                work_root=root,
+                latest_state=latest,
+            )
+            with tarfile.open(out_tar, "r:gz") as tf:
+                names = set(tf.getnames())
+            self.assertIn("best_lora/lora_weights.safetensors", names)
+            self.assertNotIn("best_lora/optimizer.pth", names)
+            self.assertIn("latest_state/optimizer.pth", names)
+            self.assertIn("latest_state/scheduler.pth", names)
+            self.assertIn("latest_state/training_state.json", names)
+
     def test_seed_init_lora_checkpoint_and_lr_override(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test_init_lora_") as td:
             root = Path(td)
