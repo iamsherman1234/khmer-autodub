@@ -236,6 +236,7 @@ class DubQueueWorker:
                 self._active_proc = proc
 
             assert proc.stdout is not None
+            cur_state = str(job.get("state") or "")
             for raw_line in proc.stdout:
                 line = raw_line.rstrip()
                 if not line:
@@ -247,7 +248,7 @@ class DubQueueWorker:
                     updates["state"] = "TRANSCRIBING"
                 elif "[autosub]" in line or "[sub-extract]" in line or "[sub-sync]" in line:
                     updates["state"] = "TRANSLATING_SUB"
-                elif "[llm-cast]" in line:
+                elif "[llm-cast]" in line or ("[diarize]" in line and cur_state not in {"DUBBING", "MUXING", "UPLOADING"}):
                     updates["state"] = "TAGGING"
                 elif (
                     "[colab] Creating session" in line
@@ -274,9 +275,12 @@ class DubQueueWorker:
                             updates["gpu"] = actual_gpu
                             ran_on_paid_gpu = actual_gpu in PAID_ONLY_GPUS
 
+                if "state" in updates:
+                    cur_state = str(updates["state"])
                 m_tts = _TTS_PROGRESS_RE.search(line)
                 if m_tts:
                     updates["state"] = "DUBBING"
+                    cur_state = "DUBBING"
                     updates["progress_cues"] = int(m_tts.group(1))
                     updates["total_cues"] = int(m_tts.group(2))
 

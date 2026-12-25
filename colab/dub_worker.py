@@ -29,6 +29,7 @@ import tempfile
 from diarizer import (
     CAST_SPECS,
     VOICE_BANK_DIR,
+    _VOICE_F0_BANDS,
     _read_wav_mono,
     _write_wav_mono,
     build_khmer_cast_bank,
@@ -76,10 +77,30 @@ _F0_FLIP_TO_MALE = {
 
 
 _EXPLICIT_MALE_TOKENS = frozenset(
-    {"boy", "dad", "father", "mr", "sir", "king", "prince", "brother", "grandpa", "uncle", "man", "guy", "son"}
+    {
+        "male", "man", "gentleman", "guy", "boy", "son", "dad", "father",
+        "mr", "sir", "king", "prince", "emperor", "lord", "brother",
+        "grandpa", "grandfather", "uncle", "husband", "boyfriend",
+        "policeman", "waiter", "barman", "bartender", "salesman", "spokesman", "henchman",
+    }
 )
 _EXPLICIT_FEMALE_TOKENS = frozenset(
-    {"girl", "mom", "mother", "mrs", "ms", "miss", "queen", "princess", "sister", "grandma", "aunt", "woman", "lady", "daughter"}
+    {
+        "female", "woman", "lady", "girl", "daughter", "mom", "mother",
+        "mrs", "ms", "miss", "madam", "queen", "princess", "empress", "sister",
+        "grandma", "grandmother", "aunt", "wife", "girlfriend",
+        "policewoman", "waitress", "actress", "hostess", "saleswoman", "maid", "nurse", "nun",
+    }
+)
+_EXPLICIT_ADULT_ROLE_TOKENS = frozenset(
+    {
+        "reporter", "announcer", "officer", "guard", "narrator", "doctor", "dr",
+        "boss", "detective", "pilot", "driver", "scientist", "teacher", "soldier",
+        "captain", "general", "commander", "president", "agent", "lawyer", "judge",
+        "merchant", "assistant", "director", "chief", "minister", "senator",
+        "professor", "coach", "bartender", "waiter", "waitress",
+        "husband", "wife", "father", "mother", "dad", "mom",
+    }
 )
 
 
@@ -116,8 +137,9 @@ def reconcile_cast_with_vocal_pitch(
     vocals_wav: Path | None,
     locked_speakers: set[str] | list[str] | None = None,
     speaker_genders: dict[str, str] | None = None,
+    no_vocals_wav: Path | None = None,
 ) -> tuple[list[str], dict[str, str]]:
-    """Verify unlocked LLM speaker assignments against real movie vocal F0 in Demucs vocals_wav."""
+    """Verify unlocked LLM speaker assignments against clean movie vocal F0 in Demucs vocals_wav."""
     if vocals_wav is None or not Path(vocals_wav).is_file() or not cues or not cue_speakers:
         return cue_speakers, spk_to_arch
 
@@ -125,99 +147,158 @@ def reconcile_cast_with_vocal_pitch(
     new_speakers = list(cue_speakers)
     new_map = dict(spk_to_arch)
 
-    def _read_mono_slices(wav_path: Path) -> list[tuple[int, float | None, int]]:
-        results: list[tuple[int, float | None, int]] = []
+    def _read_mono_slices(wav_path: Path, bg_path: Path | None = None) -> list[tuple[int, float | None, int, float]]:
+        results: list[tuple[int, float | None, int, float]] = []
+        bg_ok = bg_path is not None and Path(bg_path).is_file()
         try:
             import numpy as np
             import soundfile as sf
 
-            with sf.SoundFile(wav_path) as fh:
-                v_sr = fh.samplerate
-                total_frames = len(fh)
-                for i, cue in enumerate(cues):
-                    if i >= len(new_speakers) or is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 650:
-                        continue
-                    s_idx = max(0, int(v_sr * (cue.start_ms / 1000.0)))
-                    e_idx = min(total_frames, int(v_sr * (min(cue.end_ms, cue.start_ms + 6000) / 1000.0)))
-                    frames = e_idx - s_idx
-                    if frames < int(v_sr * 0.65):
-                        continue
-                    fh.seek(s_idx)
-                    clip = fh.read(frames, dtype="float32")
-                    if clip.ndim > 1:
-                        clip = clip.mean(axis=1)
-                    rms = float(np.sqrt(np.mean(clip * clip)))
-                    if rms < 0.012:
-                        continue
-                    f0 = estimate_voice_f0(clip, v_sr)
-                    dur_ms = int((frames / v_sr) * 1000.0)
-                    if f0 is not None:
-                        results.append((i, f0, dur_ms))
+            bg_fh = sf.SoundFile(bg_path) if bg_ok else None
+            try:
+                with sf.SoundFile(wav_path) as fh:
+                    v_sr = fh.samplerate
+                    total_frames = len(fh)
+                    bg_total = len(bg_fh) if bg_fh is not None else 0
+                    for i, cue in enumerate(cues):
+                        if i >= len(new_speakers) or is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 650:
+                            continue
+                        s_idx = max(0, int(v_sr * (cue.start_ms / 1000.0)))
+                        e_idx = min(total_frames, int(v_sr * (min(cue.end_ms, cue.start_ms + 6000) / 1000.0)))
+                        frames = e_idx - s_idx
+                        if frames < int(v_sr * 0.65):
+                            continue
+                        fh.seek(s_idx)
+                        clip = fh.read(frames, dtype="float32")
+                        if clip.ndim > 1:
+                            clip = clip.mean(axis=1)
+                        rms = float(np.sqrt(np.mean(clip * clip)))
+                        if rms < 0.012:
+                            continue
+                        if bg_fh is not None and s_idx + frames <= bg_total:
+                            bg_fh.seek(s_idx)
+                            bg_clip = bg_fh.read(frames, dtype="float32")
+                            if bg_clip.ndim > 1:
+                                bg_clip = bg_clip.mean(axis=1)
+                            bg_rms = float(np.sqrt(np.mean(bg_clip * bg_clip)))
+                            snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
+                        else:
+                            snr_db = 12.0
+                        f0 = estimate_voice_f0(clip, v_sr)
+                        dur_ms = int((frames / v_sr) * 1000.0)
+                        if f0 is not None:
+                            results.append((i, f0, dur_ms, snr_db))
+            finally:
+                if bg_fh is not None:
+                    bg_fh.close()
             return results
         except ImportError:
             import array
             import wave
 
-            with wave.open(str(wav_path), "rb") as wf:
-                v_sr = wf.getframerate()
+            def _read_wave_mono(wf: wave.Wave_read, start_f: int, frames_n: int) -> list[float]:
                 ch = wf.getnchannels()
-                total_frames = wf.getnframes()
-                for i, cue in enumerate(cues):
-                    if i >= len(new_speakers) or is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 650:
-                        continue
-                    s_idx = max(0, int(v_sr * (cue.start_ms / 1000.0)))
-                    e_idx = min(total_frames, int(v_sr * (min(cue.end_ms, cue.start_ms + 6000) / 1000.0)))
-                    frames = e_idx - s_idx
-                    if frames < int(v_sr * 0.65):
-                        continue
-                    wf.setpos(s_idx)
-                    pcm = array.array("h", wf.readframes(frames))
-                    floats = [x / 32768.0 for x in pcm]
-                    if ch > 1:
-                        floats = [sum(floats[k : k + ch]) / ch for k in range(0, len(floats), ch)]
-                    rms = math.sqrt(sum(x * x for x in floats) / max(1, len(floats)))
-                    if rms < 0.012:
-                        continue
-                    f0 = estimate_voice_f0(floats, v_sr)
-                    dur_ms = int((frames / v_sr) * 1000.0)
-                    if f0 is not None:
-                        results.append((i, f0, dur_ms))
+                wf.setpos(start_f)
+                pcm = array.array("h", wf.readframes(frames_n))
+                vals = [x / 32768.0 for x in pcm]
+                if ch > 1:
+                    vals = [sum(vals[k : k + ch]) / ch for k in range(0, len(vals), ch)]
+                return vals
+
+            bg_wf = wave.open(str(bg_path), "rb") if bg_ok else None
+            try:
+                with wave.open(str(wav_path), "rb") as wf:
+                    v_sr = wf.getframerate()
+                    total_frames = wf.getnframes()
+                    bg_total = bg_wf.getnframes() if bg_wf is not None else 0
+                    for i, cue in enumerate(cues):
+                        if i >= len(new_speakers) or is_passthrough_vocal_cue(cue.text) or cue.duration_ms < 650:
+                            continue
+                        s_idx = max(0, int(v_sr * (cue.start_ms / 1000.0)))
+                        e_idx = min(total_frames, int(v_sr * (min(cue.end_ms, cue.start_ms + 6000) / 1000.0)))
+                        frames = e_idx - s_idx
+                        if frames < int(v_sr * 0.65):
+                            continue
+                        floats = _read_wave_mono(wf, s_idx, frames)
+                        rms = math.sqrt(sum(x * x for x in floats) / max(1, len(floats)))
+                        if rms < 0.012:
+                            continue
+                        if bg_wf is not None and s_idx + frames <= bg_total:
+                            bg_floats = _read_wave_mono(bg_wf, s_idx, frames)
+                            bg_rms = math.sqrt(sum(x * x for x in bg_floats) / max(1, len(bg_floats)))
+                            snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
+                        else:
+                            snr_db = 12.0
+                        f0 = estimate_voice_f0(floats, v_sr)
+                        dur_ms = int((frames / v_sr) * 1000.0)
+                        if f0 is not None:
+                            results.append((i, f0, dur_ms, snr_db))
+            finally:
+                if bg_wf is not None:
+                    bg_wf.close()
             return results
 
-    cue_f0s = _read_mono_slices(Path(vocals_wav))
+    cue_f0s = _read_mono_slices(Path(vocals_wav), bg_path=Path(no_vocals_wav) if no_vocals_wav else None)
     if not cue_f0s:
         return new_speakers, new_map
 
-    spk_samples: dict[str, list[tuple[float, int]]] = {}
-    for i, f0, dur_ms in cue_f0s:
+    spk_samples: dict[str, list[tuple[float, int, float]]] = {}
+    for i, f0, dur_ms, snr_db in cue_f0s:
         if f0 is not None:
-            spk_samples.setdefault(new_speakers[i], []).append((f0, dur_ms))
+            spk_samples.setdefault(new_speakers[i], []).append((f0, dur_ms, snr_db))
 
-    # Pass A: speaker-level gender flip for unlocked non-cand speakers (respecting verified TMDB/title genders)
+    # Pass A: speaker-level gender flip for unlocked non-cand speakers (clean SNR + majority agreement)
     for spk, obs in list(spk_samples.items()):
         if spk in locked:
             continue
         arch = new_map.get(spk, "")
         if not arch or arch.startswith("cand:"):
             continue
-        has_enough = len(obs) >= 2 or (len(obs) == 1 and obs[0][1] >= 1200)
+        clean_obs = [(f, d) for f, d, snr in obs if snr >= 4.5]
+        has_enough = len(clean_obs) >= 2 or (len(clean_obs) == 1 and clean_obs[0][1] >= 1200)
         if not has_enough:
             continue
         verified_g = _lookup_speaker_gender(spk, speaker_genders)
-        med_f0 = float(statistics.median(f for f, _ in obs))
-        if arch.startswith("male_") and arch != "male_boy" and med_f0 >= 195.0 and verified_g != "male":
-            new_arch = _F0_FLIP_TO_FEMALE.get(arch, "female_warm")
-            new_map[spk] = new_arch
-            log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz)")
-        elif arch.startswith("female_") and arch != "female_child" and med_f0 <= 145.0 and verified_g != "female":
-            new_arch = _F0_FLIP_TO_MALE.get(arch, "male_adult")
-            new_map[spk] = new_arch
-            log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz)")
+        med_f0 = float(statistics.median(f for f, _ in clean_obs))
+        if arch.startswith("male_") and arch != "male_boy" and med_f0 >= 210.0 and verified_g != "male":
+            agree = sum(1 for f, _ in clean_obs if f >= 195.0)
+            if agree >= 0.75 * len(clean_obs):
+                new_arch = _F0_FLIP_TO_FEMALE.get(arch, "female_warm")
+                new_map[spk] = new_arch
+                log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz, {agree}/{len(clean_obs)} clean cues)")
+        elif arch.startswith("female_") and arch != "female_child" and med_f0 <= 140.0 and verified_g != "female":
+            agree = sum(1 for f, _ in clean_obs if f <= 150.0)
+            if agree >= 0.75 * len(clean_obs):
+                new_arch = _F0_FLIP_TO_MALE.get(arch, "male_adult")
+                new_map[spk] = new_arch
+                log(f"[cast-f0] Flipped '{spk}' {arch} -> {new_arch} (actor median F0={med_f0:.0f} Hz, {agree}/{len(clean_obs)} clean cues)")
 
-    # Pass B: per-cue mixed-gender bucket splitting (e.g. generic Scientist mixing men and women)
+    def _find_scene_partner(cue_idx: int, wanted_gender: str) -> str | None:
+        center_ms = cues[cue_idx].start_ms
+        lo = max(0, cue_idx - 8)
+        hi = min(len(cues), cue_idx + 9)
+        best_named: tuple[int, str] | None = None
+        for j in range(lo, hi):
+            if j == cue_idx or j >= len(new_speakers):
+                continue
+            if abs(cues[j].start_ms - center_ms) > 45_000:
+                continue
+            cand_spk = new_speakers[j]
+            if cand_spk.endswith(("_male", "_female")):
+                continue
+            cand_arch = new_map.get(cand_spk, "")
+            if not cand_arch.startswith(f"{wanted_gender}_"):
+                continue
+            dist = abs(j - cue_idx)
+            if best_named is None or dist < best_named[0]:
+                best_named = (dist, cand_spk)
+        return best_named[1] if best_named is not None else None
+
+    # Pass B: per-cue opposite-gender repair + scene-partner reassignment (verified speakers never split solo shouts)
     split_count = 0
-    for i, f0, dur_ms in cue_f0s:
-        if f0 is None or dur_ms < 850:
+    reassign_count = 0
+    for i, f0, dur_ms, snr_db in cue_f0s:
+        if f0 is None or dur_ms < 850 or snr_db < 5.0:
             continue
         spk = new_speakers[i]
         if spk in locked:
@@ -226,19 +307,33 @@ def reconcile_cast_with_vocal_pitch(
         if not cur_arch or cur_arch.startswith("cand:"):
             continue
         verified_g = _lookup_speaker_gender(spk, speaker_genders)
-        if cur_arch.startswith("male_") and cur_arch != "male_boy" and f0 >= 212.0 and verified_g != "male":
-            split_spk = f"{spk}_female"
-            new_map.setdefault(split_spk, _F0_FLIP_TO_FEMALE.get(cur_arch, "female_warm"))
-            new_speakers[i] = split_spk
-            split_count += 1
-        elif cur_arch.startswith("female_") and cur_arch != "female_child" and f0 <= 138.0 and verified_g != "female":
-            split_spk = f"{spk}_male"
-            new_map.setdefault(split_spk, _F0_FLIP_TO_MALE.get(cur_arch, "male_adult"))
-            new_speakers[i] = split_spk
-            split_count += 1
+        if verified_g is None:
+            if cur_arch.startswith("male_") and cur_arch != "male_boy" and f0 >= 212.0:
+                split_spk = f"{spk}_female"
+                new_map.setdefault(split_spk, _F0_FLIP_TO_FEMALE.get(cur_arch, "female_warm"))
+                new_speakers[i] = split_spk
+                split_count += 1
+            elif cur_arch.startswith("female_") and cur_arch != "female_child" and f0 <= 138.0:
+                split_spk = f"{spk}_male"
+                new_map.setdefault(split_spk, _F0_FLIP_TO_MALE.get(cur_arch, "male_adult"))
+                new_speakers[i] = split_spk
+                split_count += 1
+        elif dur_ms >= 900:
+            wanted_g = ""
+            if cur_arch.startswith("male_") and cur_arch != "male_boy" and f0 >= 225.0:
+                wanted_g = "female"
+            elif cur_arch.startswith("female_") and cur_arch != "female_child" and f0 <= 132.0:
+                wanted_g = "male"
+            if wanted_g:
+                partner = _find_scene_partner(i, wanted_g)
+                if partner is not None:
+                    new_speakers[i] = partner
+                    reassign_count += 1
 
+    if reassign_count:
+        log(f"[cast-f0] Reassigned {reassign_count} opposite-gender cue(s) to local scene partner")
     if split_count:
-        log(f"[cast-f0] Split {split_count} mixed-gender cue(s) using original vocal F0")
+        log(f"[cast-f0] Split {split_count} mixed-gender cue(s) using clean vocal F0")
 
     used_spks = set(new_speakers)
     new_map = {k: v for k, v in new_map.items() if k in used_spks}
@@ -646,6 +741,7 @@ def resolve_voices_from_original_audio(
         vocals_wav=vocals_wav,
         locked_speakers=locked_speakers,
         speaker_genders=speaker_genders,
+        no_vocals_wav=no_vocals_wav,
     )
     new_speakers = list(cue_speakers)
     new_map = dict(spk_to_arch)
@@ -788,6 +884,12 @@ def resolve_voices_from_original_audio(
         hint_arch = cur_val if cur_val in valid_archs else "male_adult"
         spk_slices = slices_by_spk.get(spk, [])
         clean_for_stats = [s for s in spk_slices if s["snr_db"] >= 3.0] or spk_slices
+        clean_for_gender = [s for s in spk_slices if s["snr_db"] >= 4.5 and s["f0"] is not None]
+        gender_f0 = (
+            float(statistics.median(float(s["f0"]) for s in clean_for_gender))
+            if (len(clean_for_gender) >= 2 or sum(float(s["dur_s"]) for s in clean_for_gender) >= 1.5)
+            else None
+        )
         f0s = [float(s["f0"]) for s in clean_for_stats if s["f0"] is not None]
         zcrs = [float(s["zcr"]) for s in clean_for_stats if s["zcr"] is not None]
         actor_f0 = float(statistics.median(f0s)) if f0s else None
@@ -797,20 +899,24 @@ def resolve_voices_from_original_audio(
         low_spk = spk.lower()
         spk_toks = set(re.findall(r"[a-z]+", low_spk))
         verified_gender = _lookup_speaker_gender(spk, speaker_genders)
+        is_explicit_adult = bool(spk_toks & _EXPLICIT_ADULT_ROLE_TOKENS) and tmdb_age is None
 
         is_fem = hint_arch.startswith("female_")
         if verified_gender in {"male", "female"}:
             is_fem = verified_gender == "female"
         elif cur_val in {"auto_match", "clone_original"}:
-            if actor_f0 is not None:
-                is_fem = actor_f0 >= 185.0
-        elif not is_fem and actor_f0 is not None and actor_f0 >= 205.0 and hint_arch != "male_boy" and (tmdb_age is None or tmdb_age > 15):
+            pick_f0 = gender_f0 if gender_f0 is not None else actor_f0
+            if pick_f0 is not None:
+                is_fem = pick_f0 >= 185.0
+        elif not is_fem and gender_f0 is not None and gender_f0 >= 210.0 and hint_arch != "male_boy" and (tmdb_age is None or tmdb_age > 15):
             is_fem = True
-        elif is_fem and actor_f0 is not None and actor_f0 <= 145.0:
+        elif is_fem and gender_f0 is not None and gender_f0 <= 140.0:
             is_fem = False
         gender = "female" if is_fem else "male"
         if (spk_toks & {"boy", "kid", "child", "girl"}) and (tmdb_age is None or tmdb_age <= 15):
             target_age = "child" if (actor_f0 is None or actor_f0 >= 185.0) else "young"
+        elif is_explicit_adult:
+            target_age = "elder" if (hint_arch in {"male_elder", "female_mature"} or (spk_toks & {"elder", "grandpa", "grandfather", "grandma", "grandmother", "old"})) else "adult"
         elif "young" in spk_toks and tmdb_age is None:
             target_age = "young"
         elif spk_toks & {"elder", "grandpa", "grandfather", "grandma", "grandmother", "rinpoche", "old"}:
@@ -875,7 +981,14 @@ def resolve_voices_from_original_audio(
         for c in pool:
             fn = str(c["local_file"])
             c_arch = str(c.get("archetype") or "")
-            c_f0 = float(c.get("f0_hz") or (135.0 if gender == "male" else 245.0))
+            raw_c_f0 = float(c.get("f0_hz") or (135.0 if gender == "male" else 245.0))
+            band = _VOICE_F0_BANDS.get(c_arch)
+            if c_arch.startswith("male_") and c_arch != "male_boy" and raw_c_f0 >= 180.0:
+                c_f0 = (0.5 * (band[0] + band[1])) if band else 125.0
+            elif c_arch.startswith("female_") and raw_c_f0 <= 160.0:
+                c_f0 = (0.5 * (band[0] + band[1])) if band else 245.0
+            else:
+                c_f0 = raw_c_f0
             c_zcr = float(c.get("zcr_hz") or 500.0)
             c_age = str(c.get("age_group") or "adult")
             f0_cost = (
@@ -892,7 +1005,7 @@ def resolve_voices_from_original_audio(
             c_emb = cand_embs.get(fn)
             sim = cosine_similarity(a_emb, c_emb) if (a_emb and c_emb) else None
             timbre_cost = 55.0 * (1.0 - sim) if sim is not None else 0.0
-            style_bonus = -14.0 if c_arch == hint_arch else 0.0
+            style_bonus = -26.0 if c_arch == hint_arch else 0.0
             profile_bonus = -5.0 if c.get("source_kind") == voice_profile else 0.0
             c_region = str(c.get("style_region") or "").strip().lower()
             region_bonus = 0.0

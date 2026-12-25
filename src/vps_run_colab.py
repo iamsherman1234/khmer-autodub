@@ -56,7 +56,7 @@ from media_utils import (
     sign_mux_stage_token,
     slice_audio_segment,
 )
-from srt_utils import load_subtitles
+from srt_utils import load_subtitles, split_dual_speaker_cues_with_pairs
 from stremio_addon_client import StremioAddonClient
 from sub_sync import (
     VALID_SUBTITLE_SOURCES,
@@ -703,7 +703,10 @@ def load_or_build_cast_plan(
         out_path.write_text(json.dumps(eff, ensure_ascii=False), encoding="utf-8")
         return out_path
 
+    has_audio = bool(acoustic_diarize and acoustic_diarize.get("speakers"))
     ver_tag = f"|v3|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else "|v3"
+    if has_audio:
+        ver_tag += "|aud1"
     digest = hashlib.sha256(
         srt_local.read_bytes() + f"|llm-cast|{max_seconds}{ver_tag}".encode("utf-8")
     ).hexdigest()[:16]
@@ -724,7 +727,8 @@ def load_or_build_cast_plan(
 
     if allow_shared_plan and autosub_key and max_seconds is None:
         shared = AutosubClient().get_cast_plan(autosub_key)
-        if shared and not _is_generic_stale_shared_plan(shared, metadata_cast):
+        shared_has_audio = bool(shared and shared.get("has_acoustic_diarize") is True)
+        if shared and (not has_audio or shared_has_audio) and not _is_generic_stale_shared_plan(shared, metadata_cast):
             spk_map = shared["speaker_to_archetype"]
             print(
                 f"[llm-cast] Loaded shared cast plan from khmer-autosub-addon ({len(spk_map)} speakers, {len(shared['cues'])} cues)",
@@ -733,7 +737,10 @@ def load_or_build_cast_plan(
             cache_file.write_text(json.dumps(shared, ensure_ascii=False), encoding="utf-8")
             return _finalize_cast_out(shared)
         if shared:
-            print("[llm-cast] Ignoring stale shared cast plan without TMDB characters; re-tagging...", flush=True)
+            if has_audio and not shared_has_audio:
+                print("[llm-cast] Ignoring text-only shared cast plan (audio diarization available); re-tagging...", flush=True)
+            else:
+                print("[llm-cast] Ignoring stale shared cast plan without TMDB characters; re-tagging...", flush=True)
 
     raw_cues = load_subtitles(srt_local)
     if max_seconds is not None:
@@ -763,6 +770,7 @@ def load_or_build_cast_plan(
         "speakers": tagged_spks,
         "speaker_to_archetype": spk_map,
         "deliveries": tagged_delivs,
+        "has_acoustic_diarize": has_audio,
     }
     cache_file.write_text(json.dumps(plan_obj, ensure_ascii=False), encoding="utf-8")
     if allow_shared_plan and autosub_key and max_seconds is None:
@@ -921,6 +929,134 @@ def _run_colab_asr(
         safe_stop_colab_session(
             args.colab_bin,
             asr_session,
+            colab_env,
+            keep_backend=bool(active_profile.adopted_endpoint),
+        )
+
+
+def _run_colab_diarize(
+    audio_m4a: Path,
+    srt_local: Path,
+    max_seconds: float | None,
+    vid_digest: str,
+    pool: ColabPool,
+    args: argparse.Namespace,
+    colab_proxy: str,
+    tmp_dir: Path,
+    cache_dir: Path,
+) -> dict | None:
+    """Run pre-cast WavLM speaker diarization + pitch extraction on Colab (cached on VPS)."""
+    srt_digest = hashlib.sha256(
+        srt_local.read_bytes() + f"|{max_seconds}".encode("utf-8")
+    ).hexdigest()[:12]
+    diarize_cache_p = cache_dir / f"diarize_{vid_digest}_{srt_digest}.json"
+    if diarize_cache_p.is_file() and diarize_cache_p.stat().st_size > 20:
+        try:
+            cached = json.loads(diarize_cache_p.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("speakers"):
+                print(
+                    f"[diarize] Reusing cached audio diarization: {diarize_cache_p.name}",
+                    flush=True,
+                )
+                return cached
+        except ValueError:
+            pass
+
+    raw_cues = load_subtitles(srt_local)
+    if max_seconds is not None:
+        cutoff_ms = int(max_seconds * 1000)
+        raw_cues = [c for c in raw_cues if c.start_ms < cutoff_ms]
+    split_cues, _dual_idx = split_dual_speaker_cues_with_pairs(raw_cues)
+    if not split_cues:
+        return None
+
+    cues_json_local = tmp_dir / "diarize_cues.json"
+    cues_json_local.write_text(
+        json.dumps([asdict(c) for c in split_cues], ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    remote_dir = "/content/autodub"
+    diar_session = f"{args.session}_diarize"
+    diar_uploads = [
+        (SRC_DIR / "media_utils.py", f"{remote_dir}/src/media_utils.py"),
+        (SRC_DIR / "srt_utils.py", f"{remote_dir}/src/srt_utils.py"),
+        (SRC_DIR / "khmer_text.py", f"{remote_dir}/src/khmer_text.py"),
+        (ROOT_DIR / "colab" / "diarizer.py", f"{remote_dir}/diarizer.py"),
+        (ROOT_DIR / "colab" / "dub_worker.py", f"{remote_dir}/dub_worker.py"),
+        (audio_m4a, f"{remote_dir}/input_audio.m4a"),
+        (cues_json_local, f"{remote_dir}/diarize_cues.json"),
+    ]
+    active_profile = pool.allocate_session(
+        colab_bin=args.colab_bin,
+        session=diar_session,
+        gpu=args.gpu,
+        fallback_proxy=colab_proxy,
+        allow_free_fallback=bool(args.fallback_free_t4 or args.gpu == "AUTO"),
+        account=args.colab_account,
+    )
+    colab_env = active_profile.build_env(fallback_proxy=colab_proxy, include_proxy=False)
+    try:
+        setup_py = (
+            "import os, shutil\n"
+            "shutil.rmtree('/content/autodub', ignore_errors=True)\n"
+            "os.makedirs('/content/autodub/src', exist_ok=True)\n"
+        )
+        run_colab(args.colab_bin, ["exec", "-s", diar_session], stdin_text=setup_py, env=colab_env)
+        for lp, rp in diar_uploads:
+            upload_file_chunked(args.colab_bin, diar_session, lp, rp, tmp_dir, env=colab_env)
+
+        diar_args = [
+            "--audio",
+            f"{remote_dir}/input_audio.m4a",
+            "--cues-json",
+            f"{remote_dir}/diarize_cues.json",
+            "--out-json",
+            f"{remote_dir}/diarize_out.json",
+            "--device",
+            "cuda",
+            "--separate",
+        ]
+        runner_code = (
+            "import subprocess, sys\n"
+            f"cmd = [sys.executable, '{remote_dir}/diarizer.py', *{diar_args!r}]\n"
+            "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n"
+            "assert proc.stdout is not None\n"
+            "for line in proc.stdout:\n"
+            "    print(line, end='', flush=True)\n"
+            "rc = proc.wait()\n"
+            "if rc != 0:\n"
+            "    raise SystemExit(rc)\n"
+        )
+        print(
+            f"[diarize] Starting pre-cast WavLM diarization ({len(split_cues)} cues) on '{active_profile.name}'...",
+            flush=True,
+        )
+        run_colab_stream(
+            args.colab_bin,
+            ["exec", "-s", diar_session, "--timeout", "1800"],
+            stdin_text=runner_code,
+            env=colab_env,
+        )
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        dl_diarize = tmp_dir / "diarize_out.json"
+        download_file_chunked(
+            args.colab_bin,
+            diar_session,
+            f"{remote_dir}/diarize_out.json",
+            dl_diarize,
+            tmp_dir,
+            env=colab_env,
+        )
+        parsed = json.loads(dl_diarize.read_text(encoding="utf-8"))
+        tmp_cache = diarize_cache_p.with_suffix(".json.tmp")
+        tmp_cache.write_text(json.dumps(parsed, ensure_ascii=False), encoding="utf-8")
+        tmp_cache.replace(diarize_cache_p)
+        return parsed if isinstance(parsed, dict) else None
+    finally:
+        safe_stop_colab_session(
+            args.colab_bin,
+            diar_session,
             colab_env,
             keep_backend=bool(active_profile.adopted_endpoint),
         )
@@ -1447,6 +1583,7 @@ def main() -> None:
     parser.add_argument("--auto-clone", action="store_true", help="Auto-clone original speakers per cue from vocals")
     parser.add_argument("--cast-diarize", action="store_true", help="Diarize speakers and lock native Khmer cast voices")
     parser.add_argument("--llm-cast", action="store_true", help="Tag character roles via LLM before synthesis")
+    parser.add_argument("--no-audio-diarize", action="store_true", help="Skip pre-cast audio diarization hints before llm-cast")
     parser.add_argument("--clone-actors", action="store_true", help="Clone each character's own voice from clean original movie vocals")
     parser.add_argument("--cast-overrides", default=None, help="JSON object overriding speaker -> archetype mappings")
     parser.add_argument("--voice-profile", default="auto", choices=["auto", "animation", "human"], help="Select cloned studio voice bank")
@@ -1649,6 +1786,28 @@ def main() -> None:
 
         cast_plan_local: Path | None = None
         if args.llm_cast:
+            if (
+                acoustic_diarize is None
+                and local_audio_m4a is not None
+                and not args.no_audio_diarize
+            ):
+                try:
+                    acoustic_diarize = _run_colab_diarize(
+                        audio_m4a=local_audio_m4a,
+                        srt_local=srt_local,
+                        max_seconds=args.max_seconds,
+                        vid_digest=vid_digest,
+                        pool=pool,
+                        args=args,
+                        colab_proxy=colab_proxy,
+                        tmp_dir=tmp_dir,
+                        cache_dir=DEFAULT_CACHE_DIR,
+                    )
+                except Exception as exc:
+                    print(
+                        f"[diarize] Warning: pre-cast audio diarization skipped ({exc}); continuing with text-only llm-cast",
+                        flush=True,
+                    )
             parsed_overrides = None
             if args.cast_overrides:
                 parsed_overrides = json.loads(args.cast_overrides)

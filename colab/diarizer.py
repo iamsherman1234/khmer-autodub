@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+from dataclasses import asdict
 import json
 import math
 import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -720,13 +722,13 @@ def _estimate_pitch_hz(clip_16k, sr: int = 16000) -> float | None:
     return float(np.percentile(voiced, 25))
 
 
-def diarize_and_classify_cues(
+def diarize_and_classify_cues_detailed(
     vocals_wav: Path,
     cues: list,
     device: str = "cuda",
     distance_threshold: float = 0.36,
-) -> tuple[list[str], dict[str, str]]:
-    """Cluster cues by WavLM speaker embedding and assign each cluster a Khmer archetype."""
+) -> dict[str, Any]:
+    """Cluster cues by WavLM speaker embedding and return speakers, archetypes, and F0 hints."""
     import librosa
     import numpy as np
     import soundfile as sf
@@ -735,7 +737,13 @@ def diarize_and_classify_cues(
     from transformers import AutoFeatureExtractor, AutoModelForAudioXVector
 
     if not cues:
-        return [], {}
+        return {
+            "cues": [],
+            "speakers": [],
+            "speaker_to_archetype": {},
+            "speaker_f0": {},
+            "cue_f0": [],
+        }
 
     sv_model_id = "microsoft/wavlm-base-plus-sv"
     print(f"[diarize] Loading {sv_model_id} on {device}...", flush=True)
@@ -781,7 +789,13 @@ def diarize_and_classify_cues(
 
     valid_idx = [i for i, e in enumerate(embeddings) if e is not None]
     if not valid_idx:
-        return ["SPK_0"] * len(cues), {"SPK_0": "female_warm"}
+        return {
+            "cues": [asdict(c) for c in cues],
+            "speakers": ["SPK_0"] * len(cues),
+            "speaker_to_archetype": {"SPK_0": "female_warm"},
+            "speaker_f0": {},
+            "cue_f0": [round(float(p), 1) if p is not None else None for p in pitches],
+        }
 
     if len(valid_idx) == 1:
         labels_valid = [0]
@@ -869,7 +883,29 @@ def diarize_and_classify_cues(
         for spk, _ in sorted_clusters
     )
     print(f"[diarize] Found {len(sorted_clusters)} speaker(s): {summary}", flush=True)
-    return final_speakers, speaker_to_archetype
+    return {
+        "cues": [asdict(c) for c in cues],
+        "speakers": final_speakers,
+        "speaker_to_archetype": speaker_to_archetype,
+        "speaker_f0": {spk: round(float(f0), 1) for spk, f0 in spk_f0.items()},
+        "cue_f0": [round(float(p), 1) if p is not None else None for p in pitches],
+    }
+
+
+def diarize_and_classify_cues(
+    vocals_wav: Path,
+    cues: list,
+    device: str = "cuda",
+    distance_threshold: float = 0.36,
+) -> tuple[list[str], dict[str, str]]:
+    """Cluster cues by WavLM speaker embedding and assign each cluster a Khmer archetype."""
+    res = diarize_and_classify_cues_detailed(
+        vocals_wav=vocals_wav,
+        cues=cues,
+        device=device,
+        distance_threshold=distance_threshold,
+    )
+    return res["speakers"], res["speaker_to_archetype"]
 
 
 _REAL_EMOTION_FALLBACKS: dict[str, tuple[str, ...]] = {
@@ -1055,31 +1091,119 @@ def build_khmer_cast_bank(
     return bank
 
 
+def _ensure_diarize_deps(need_demucs: bool) -> None:
+    pkgs: list[str] = []
+    for mod, pkg in (
+        ("soundfile", "soundfile"),
+        ("librosa", "librosa"),
+        ("sklearn", "scikit-learn"),
+        ("transformers", "transformers"),
+    ):
+        try:
+            __import__(mod)
+        except ImportError:
+            pkgs.append(pkg)
+    if need_demucs:
+        try:
+            __import__("demucs")
+        except ImportError:
+            pkgs.append("demucs")
+    if pkgs:
+        print(f"[diarize-setup] Installing: {', '.join(pkgs)}", flush=True)
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *pkgs])
+
+
 def main() -> None:
     """Standalone CLI entrypoint so diarization memory is fully freed before VoxCPM2 loads."""
     work_dir = Path(__file__).resolve().parent
     src_dir = work_dir / "src"
     if str(src_dir) not in sys.path:
         sys.path.insert(0, str(src_dir))
+    if str(work_dir) not in sys.path:
+        sys.path.insert(0, str(work_dir))
 
     from srt_utils import SubtitleCue
 
     parser = argparse.ArgumentParser(description="Run speaker diarization in isolated process")
-    parser.add_argument("--vocals", required=True)
+    parser.add_argument("--vocals", default="")
+    parser.add_argument("--audio", default="", help="Optional source audio file (.m4a/.flac/.wav)")
+    parser.add_argument("--separate", action="store_true", help="Run Demucs vocal separation on --audio")
+    parser.add_argument("--work-dir", default="/content/autodub/diarize_work")
     parser.add_argument("--cues-json", required=True)
     parser.add_argument("--out-json", required=True)
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
 
+    if not args.vocals and not args.audio:
+        parser.error("Provide either --vocals or --audio")
+
+    _ensure_diarize_deps(need_demucs=bool(args.audio and not args.vocals and args.separate))
+
+    vocals_path = Path(args.vocals) if args.vocals else None
+    if vocals_path is None:
+        from media_utils import run_cmd
+
+        wdir = Path(args.work_dir)
+        wdir.mkdir(parents=True, exist_ok=True)
+        src_audio = Path(args.audio)
+        if args.separate:
+            try:
+                from dub_worker import separate_stems
+
+                orig_wav = wdir / "input_48k.wav"
+                run_cmd(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(src_audio),
+                        "-vn",
+                        "-acodec",
+                        "pcm_s16le",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        str(orig_wav),
+                    ]
+                )
+                _no_voc, vocals_path = separate_stems(orig_wav, wdir / "demucs")
+            except Exception as exc:
+                print(
+                    f"[diarize] Warning: Demucs separation failed ({exc}); falling back to bandpass mono WAV.",
+                    flush=True,
+                )
+                vocals_path = None
+        if vocals_path is None:
+            fb_wav = wdir / "vocals_bandpass_16k.wav"
+            run_cmd(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(src_audio),
+                    "-vn",
+                    "-af",
+                    "highpass=f=80,lowpass=f=7600",
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    str(fb_wav),
+                ]
+            )
+            vocals_path = fb_wav
+
     raw_cues = json.loads(Path(args.cues_json).read_text(encoding="utf-8"))
     cues = [SubtitleCue(**item) for item in raw_cues]
-    speakers, spk_to_arch = diarize_and_classify_cues(
-        Path(args.vocals), cues, device=args.device
+    result = diarize_and_classify_cues_detailed(
+        vocals_path, cues, device=args.device
     )
-    Path(args.out_json).write_text(
-        json.dumps({"speakers": speakers, "speaker_to_archetype": spk_to_arch}),
-        encoding="utf-8",
-    )
+    out_p = Path(args.out_json)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

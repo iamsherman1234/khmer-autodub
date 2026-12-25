@@ -99,14 +99,16 @@ def infer_text_delivery_hint(khmer_text: str, source_hint: str = "") -> str:
     return ""
 
 _MALE_SPEAKER_TOKENS = {
-    "mr", "sir", "king", "prince", "father", "dad", "papa", "brother", "uncle",
+    "male", "mr", "sir", "king", "prince", "father", "dad", "papa", "brother", "uncle",
     "grandpa", "grandfather", "boy", "son", "gentleman", "lord", "emperor",
     "soldier", "general", "captain", "commander", "waiter", "husband", "man", "guy",
+    "boyfriend", "policeman", "salesman", "spokesman", "henchman", "barman",
 }
 _FEMALE_SPEAKER_TOKENS = {
-    "mrs", "ms", "miss", "queen", "princess", "mother", "mom", "mama", "sister",
+    "female", "mrs", "ms", "miss", "queen", "princess", "mother", "mom", "mama", "sister",
     "aunt", "grandma", "grandmother", "girl", "daughter", "lady", "empress",
     "waitress", "wife", "maid", "nurse", "woman", "madam",
+    "girlfriend", "policewoman", "actress", "hostess", "saleswoman", "nun",
 }
 _KHMER_MALE_HINTS = ("លោក", "ប៉ា", "ពុក", "តា", "ពូ", "អ៊ំប្រុស", "ព្រះបាទ", "បងប្រុស", "កូនប្រុស")
 _KHMER_FEMALE_HINTS = ("លោកស្រី", "អ្នកនាង", "កញ្ញា", "ម៉ាក់", "ម្តាយ", "ម៉ែ", "យាយ", "មីង", "អ៊ំស្រី", "បងស្រី", "កូនស្រី", "ព្រះនាង")
@@ -226,6 +228,7 @@ _SYSTEM_PROMPT = (
     f"Allowed voice archetypes: {', '.join(VALID_ARCHETYPES)}.\n"
     "Rules:\n"
     "- Use the EXACT canonical `Character_Name` key from Verified movie cast whenever a listed character speaks (e.g., Jin_Cheng, Saul_Durand, Ye_Wenjie) — NEVER substitute generic buckets like Scientist, Assistant, Man, or Woman for named cast.\n"
+    "- When [audio=SPK_X/archetype, F0Hz] acoustic hints are present, treat them as strong ground truth from the movie soundtrack: cues sharing the same SPK_X ID are almost always the SAME actor/character, and low male pitch (<155Hz) MUST be assigned to a male character while high female/child pitch (>205Hz) MUST be assigned to a female or child character unless overwhelming dialogue context proves otherwise.\n"
     "- For unnamed minor/background characters, use gender-specific role names inferred from [en: ...], pronouns (she/her/Mom/ម៉ែ/ម៉ាក់ vs he/him/Dad/ពុក/ប៉ា), and replies (e.g., Female_Guard, Old_Mother, Young_Woman, Male_Officer; a parent replying to 'Mom!' / 'ម៉ែ!' MUST use a female voice).\n"
     "- Rapid Q&A, interruptions, or cues marked `[dual-turn reply]` MUST switch speakers cleanly to the replying character unless context clearly proves the same person spoke twice.\n"
     "- Differentiate multiple same-gender characters with distinct archetypes "
@@ -442,19 +445,44 @@ def _match_acoustic_hint(cue: SubtitleCue, acoustic_diarize: dict | None) -> str
     ac_cues = acoustic_diarize.get("cues") or []
     ac_spks = acoustic_diarize.get("speakers") or []
     s2a = acoustic_diarize.get("speaker_to_archetype") or {}
+    cue_f0_list = acoustic_diarize.get("cue_f0") or []
+    spk_f0_map = acoustic_diarize.get("speaker_f0") or {}
     best_overlap = 0
     best_spk = ""
-    for ac, spk in zip(ac_cues, ac_spks):
+    best_idx = -1
+    for idx, (ac, spk) in enumerate(zip(ac_cues, ac_spks)):
         s_ms = int(ac.get("start_ms", 0))
         e_ms = int(ac.get("end_ms", 0))
         ov = min(cue.end_ms, e_ms) - max(cue.start_ms, s_ms)
         if ov > best_overlap:
             best_overlap = ov
             best_spk = str(spk)
+            best_idx = idx
     if not best_spk or best_overlap <= 0:
         return ""
     arch = s2a.get(best_spk, "")
-    return f" [audio={best_spk}/{arch}]" if arch else f" [audio={best_spk}]"
+    f0 = None
+    if 0 <= best_idx < len(cue_f0_list) and cue_f0_list[best_idx] is not None:
+        f0 = cue_f0_list[best_idx]
+    elif spk_f0_map.get(best_spk) is not None:
+        f0 = spk_f0_map.get(best_spk)
+    f0_valid = False
+    f0_hz = 0
+    if f0 is not None:
+        try:
+            fv = float(f0)
+            if fv > 0:
+                f0_valid = True
+                f0_hz = int(round(fv))
+        except (TypeError, ValueError):
+            f0_valid = False
+    if arch and f0_valid:
+        return f" [audio={best_spk}/{arch}, {f0_hz}Hz]"
+    if arch:
+        return f" [audio={best_spk}/{arch}]"
+    if f0_valid:
+        return f" [audio={best_spk}, {f0_hz}Hz]"
+    return f" [audio={best_spk}]"
 
 
 def _match_source_hint(cue: SubtitleCue, source_cue_map: dict[tuple[int, int], str] | None) -> str:

@@ -413,6 +413,160 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
             self.assertEqual(spk_map["Ransom_Drysdale"], "cand:male_adult__best.wav")
             self.assertEqual(spk_map["Lieutenant_Elliott"], "cand:male_adult__alt.wav")
 
+    def test_explicit_male_role_tokens_never_flip_or_pick_child(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            high_tone = _synth_tone(225.0, sr=sr, dur_sec=1.2, amp=0.18)
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + high_tone + sil + high_tone + sil + high_tone + sil, sr)
+
+            cues = [
+                SubtitleCue(1, 100, 1300, "ឈប់!"),
+                SubtitleCue(2, 1400, 2600, "បិទទ្វារ!"),
+                SubtitleCue(3, 2700, 3900, "ដំណឹងថ្មី"),
+            ]
+            # Even with high-pitched vocals, Male_Officer / Male_Guard / Male_Announcer stay male
+            _, reconciled = dub_worker.reconcile_cast_with_vocal_pitch(
+                cues=cues,
+                cue_speakers=["Male_Officer", "Male_Guard", "Male_Announcer"],
+                spk_to_arch={"Male_Officer": "male_brisk", "Male_Guard": "male_brisk", "Male_Announcer": "male_adult"},
+                vocals_wav=voc_p,
+            )
+            self.assertTrue(reconciled["Male_Officer"].startswith("male_"), reconciled)
+            self.assertTrue(reconciled["Male_Guard"].startswith("male_"), reconciled)
+            self.assertTrue(reconciled["Male_Announcer"].startswith("male_"), reconciled)
+
+            # llm_cast_tagger also keeps explicit male/female tokens consistent
+            self.assertEqual(llm_cast_tagger.enforce_speaker_gender_consistency("Male_Officer", "female_young"), "male_young")
+            self.assertEqual(llm_cast_tagger.enforce_speaker_gender_consistency("Female_Guard", "male_brisk"), "female_warm")
+
+    def test_low_snr_music_never_flips_gender_and_adult_role_never_picks_child(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            # Loud background bed (amp 0.35) vs vocals (amp 0.18) -> negative SNR (< 4.5 dB)
+            voc = _synth_tone(240.0, sr=sr, dur_sec=1.3, amp=0.18)
+            bed = _synth_tone(240.0, sr=sr, dur_sec=1.3, amp=0.35)
+            voc_p = root / "vocals.wav"
+            bed_p = root / "no_vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + voc + sil + voc + sil, sr)
+            diarizer._write_wav_mono(bed_p, sil + bed + sil + bed + sil, sr)
+
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            for fn in ("male_adult__r1.wav", "female_child__c1.wav"):
+                diarizer._write_wav_mono(cdir / fn, _synth_tone(130.0, sr=sr, dur_sec=0.8), sr)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_adult", "local_file": "male_adult__r1.wav", "f0_hz": 130.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "female_child", "local_file": "female_child__c1.wav", "f0_hz": 250.0, "zcr_hz": 600.0, "age_group": "child", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cues = [
+                SubtitleCue(1, 100, 1400, "ព័ត៌មាន"),
+                SubtitleCue(2, 1500, 2800, "បន្ត"),
+            ]
+            _, matched = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=["News_Reporter", "Crowd_Member"],
+                spk_to_arch={"News_Reporter": "male_adult", "Crowd_Member": "male_adult"},
+                vocals_wav=voc_p,
+                no_vocals_wav=bed_p,
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work",
+            )
+            self.assertEqual(matched["News_Reporter"], "cand:male_adult__r1.wav")
+            self.assertNotIn("child", matched["News_Reporter"])
+            self.assertNotIn("child", matched["Crowd_Member"])
+
+    def test_scene_partner_reassignment_fixes_swapped_tmdb_turns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            male_v = _synth_tone(115.0, sr=sr, dur_sec=1.2, amp=0.20)
+            fem_v = _synth_tone(245.0, sr=sr, dur_sec=1.2, amp=0.20)
+            # Cues: 0=Ray(115Hz), 1=Roz(115Hz mis-tagged!), 2=Roz(245Hz), 3=Ray(245Hz mis-tagged!)
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + male_v + sil + male_v + sil + fem_v + sil + fem_v + sil, sr)
+            cues = [
+                SubtitleCue(1, 100, 1300, "ទៅណា?"),
+                SubtitleCue(2, 1400, 2600, "ទៅផ្ទះ"),
+                SubtitleCue(3, 2700, 3900, "ចាំសិន"),
+                SubtitleCue(4, 4000, 5200, "អរគុណ"),
+            ]
+            new_spks, new_map = dub_worker.reconcile_cast_with_vocal_pitch(
+                cues=cues,
+                cue_speakers=["Ray_Gunn", "Roz_Dexler", "Roz_Dexler", "Ray_Gunn"],
+                spk_to_arch={"Ray_Gunn": "male_adult", "Roz_Dexler": "female_warm"},
+                vocals_wav=voc_p,
+                speaker_genders={"Ray_Gunn": "male", "Roz_Dexler": "female"},
+            )
+            self.assertEqual(new_map["Ray_Gunn"], "male_adult")
+            self.assertEqual(new_map["Roz_Dexler"], "female_warm")
+            self.assertEqual(new_spks, ["Ray_Gunn", "Ray_Gunn", "Roz_Dexler", "Roz_Dexler"])
+
+    def test_candidate_octave_outlier_f0_sanitized_in_matching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            actor = _synth_tone(115.0, sr=sr, dur_sec=1.2, amp=0.18)
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + actor + sil, sr)
+
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            for fn in ("male_gruff__oct.wav", "male_adult__other.wav"):
+                diarizer._write_wav_mono(cdir / fn, _synth_tone(115.0, sr=sr, dur_sec=0.8), sr)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_gruff", "local_file": "male_gruff__oct.wav", "f0_hz": 255.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "male_adult", "local_file": "male_adult__other.wav", "f0_hz": 120.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cues = [SubtitleCue(1, 100, 1300, "ឈប់!")]
+            _, matched = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=["Tough_Guy"],
+                spk_to_arch={"Tough_Guy": "male_gruff"},
+                vocals_wav=voc_p,
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work",
+            )
+            self.assertEqual(matched["Tough_Guy"], "cand:male_gruff__oct.wav")
+
+    def test_real_voice_bank_age_groups_match_archetypes(self) -> None:
+        mp = ROOT_DIR / "colab" / "voice_bank" / "candidates" / "manifest.json"
+        if not mp.is_file():
+            self.skipTest("manifest.json absent")
+        doc = json.loads(mp.read_text(encoding="utf-8"))
+        voices = doc.get("voices") or []
+        self.assertEqual(len(voices), 91)
+        for v in voices:
+            self.assertTrue(v.get("verified") is True, f"Unverified voice: {v.get('local_file')}")
+            arch = str(v.get("archetype") or "")
+            expected_age = (
+                "child" if arch in {"male_boy", "female_child"}
+                else "young" if arch in {"male_young", "female_young"}
+                else "elder" if arch in {"male_elder", "female_mature"}
+                else "adult"
+            )
+            self.assertEqual(v.get("age_group"), expected_age, f"{v.get('local_file')} ({arch}) has age_group={v.get('age_group')}")
+
 
 if __name__ == "__main__":
     unittest.main()

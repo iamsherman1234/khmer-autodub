@@ -378,6 +378,123 @@ class TestLlmCastTagger(unittest.TestCase):
         self.assertIn("[en: [WOMAN] Let's go!]", seen[0])
         self.assertTrue(spk_map["ម៉ែ"].startswith("female_"))
 
+    def test_acoustic_hint_includes_f0_and_system_prompt_rule(self) -> None:
+        from llm_cast_tagger import _SYSTEM_PROMPT, _match_acoustic_hint
+        from srt_utils import SubtitleCue
+
+        cue = SubtitleCue(1, 1000, 2500, "សួស្តី")
+        ac_with_f0 = {
+            "cues": [{"start_ms": 1000, "end_ms": 2500}],
+            "speakers": ["SPK_3"],
+            "speaker_to_archetype": {"SPK_3": "male_deep"},
+            "speaker_f0": {"SPK_3": 122.4},
+            "cue_f0": [118.2],
+        }
+        self.assertEqual(_match_acoustic_hint(cue, ac_with_f0), " [audio=SPK_3/male_deep, 118Hz]")
+
+        ac_spk_f0_only = dict(ac_with_f0, cue_f0=[None])
+        self.assertEqual(_match_acoustic_hint(cue, ac_spk_f0_only), " [audio=SPK_3/male_deep, 122Hz]")
+
+        ac_no_f0 = {
+            "cues": [{"start_ms": 1000, "end_ms": 2500}],
+            "speakers": ["SPK_3"],
+            "speaker_to_archetype": {"SPK_3": "male_deep"},
+        }
+        self.assertEqual(_match_acoustic_hint(cue, ac_no_f0), " [audio=SPK_3/male_deep]")
+        self.assertIn("[audio=SPK_X/archetype, F0Hz]", _SYSTEM_PROMPT)
+
+    def test_cast_plan_cache_separates_audio_guided_and_diarize_cache_hit(self) -> None:
+        import argparse
+        import hashlib
+        from unittest.mock import MagicMock
+        import vps_run_colab as vrc
+        from srt_utils import SubtitleCue
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            srt = td / "sub.srt"
+            srt.write_text("1\n00:00:01,000 --> 00:00:03,000\nសួស្តី\n", encoding="utf-8")
+            cache_dir = td / "cache"
+            cache_dir.mkdir()
+            ac = {
+                "cues": [{"start_ms": 1000, "end_ms": 3000, "text": "សួស្តី", "index": 1}],
+                "speakers": ["SPK_0"],
+                "speaker_to_archetype": {"SPK_0": "male_adult"},
+                "speaker_f0": {"SPK_0": 125.0},
+                "cue_f0": [125.0],
+            }
+            fake_cues = [SubtitleCue(1, 1000, 3000, "សួស្តី")]
+            text_only_shared = {
+                "cues": [{"index": 1, "start_ms": 1000, "end_ms": 3000, "text": "សួស្តី"}],
+                "speakers": ["OldTextRole"],
+                "speaker_to_archetype": {"OldTextRole": "female_warm"},
+                "deliveries": ["normal"],
+            }
+            mock_autosub = MagicMock()
+            mock_autosub.get_cast_plan.return_value = text_only_shared
+            with (
+                patch("vps_run_colab.AutosubClient", return_value=mock_autosub),
+                patch(
+                    "vps_run_colab.tag_cues_with_llm",
+                    return_value=(fake_cues, ["NewAudioRole"], {"NewAudioRole": "male_adult"}, ["normal"]),
+                ) as mock_tag,
+            ):
+                out_aud = vrc.load_or_build_cast_plan(
+                    srt_local=srt,
+                    title_hint="Test Movie",
+                    max_seconds=None,
+                    cache_dir=cache_dir,
+                    out_path=td / "out_aud.json",
+                    autosub_key="key123",
+                    acoustic_diarize=ac,
+                )
+            self.assertEqual(mock_tag.call_count, 1)
+            plan_aud = json.loads(out_aud.read_text(encoding="utf-8"))
+            self.assertTrue(plan_aud.get("has_acoustic_diarize"))
+            self.assertEqual(plan_aud["speaker_to_archetype"], {"NewAudioRole": "male_adult"})
+
+            # Text-only call uses separate cache key (no |aud1) and can still use text-only shared plan
+            with (
+                patch("vps_run_colab.AutosubClient", return_value=mock_autosub),
+                patch("vps_run_colab.tag_cues_with_llm") as mock_tag2,
+            ):
+                out_txt = vrc.load_or_build_cast_plan(
+                    srt_local=srt,
+                    title_hint="Test Movie",
+                    max_seconds=None,
+                    cache_dir=cache_dir,
+                    out_path=td / "out_txt.json",
+                    autosub_key="key123",
+                    acoustic_diarize=None,
+                )
+            self.assertEqual(mock_tag2.call_count, 0)
+            self.assertEqual(
+                json.loads(out_txt.read_text(encoding="utf-8"))["speaker_to_archetype"],
+                {"OldTextRole": "female_warm"},
+            )
+
+            # _run_colab_diarize returns cached file without calling pool.allocate_session
+            srt_digest = hashlib.sha256(srt.read_bytes() + b"|None").hexdigest()[:12]
+            diar_cache = cache_dir / f"diarize_vid123_{srt_digest}.json"
+            diar_cache.write_text(json.dumps(ac, ensure_ascii=False), encoding="utf-8")
+            fake_pool = MagicMock()
+            fake_args = argparse.Namespace(
+                session="s", colab_bin="colab", gpu="T4", fallback_free_t4=False, colab_account=""
+            )
+            got = vrc._run_colab_diarize(
+                audio_m4a=td / "a.m4a",
+                srt_local=srt,
+                max_seconds=None,
+                vid_digest="vid123",
+                pool=fake_pool,
+                args=fake_args,
+                colab_proxy="",
+                tmp_dir=td,
+                cache_dir=cache_dir,
+            )
+            self.assertEqual(got["speaker_f0"]["SPK_0"], 125.0)
+            fake_pool.allocate_session.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

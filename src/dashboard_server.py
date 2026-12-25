@@ -222,6 +222,15 @@ def make_handler(
         "female_young": (210, 385), "female_mature": (155, 285), "female_child": (215, 420),
     }
 
+    def _default_age_group_for_archetype(arch: str) -> str:
+        if arch in {"male_boy", "female_child"}:
+            return "child"
+        if arch in {"male_young", "female_young"}:
+            return "young"
+        if arch in {"male_elder", "female_mature"}:
+            return "elder"
+        return "adult"
+
     def _wav_duration_s(p: Path) -> float | None:
         try:
             with wave.open(str(p), "rb") as wf:
@@ -1010,9 +1019,17 @@ def make_handler(
                     if new_region not in valid_regions:
                         raise ValueError(f"Invalid style_region: {new_region}")
                     valid_ages = {"child", "young", "adult", "elder"}
-                    new_age = str(body.get("age_group", "adult")).strip().lower()
-                    if new_age not in valid_ages:
-                        raise ValueError(f"Invalid age_group: {new_age}")
+                    old_entry_arch = str((entry or {}).get("archetype") or "")
+                    old_entry_age = str((entry or {}).get("age_group") or "adult").strip().lower()
+                    raw_age_in = body.get("age_group")
+                    if raw_age_in is None:
+                        new_age = _default_age_group_for_archetype(new_arch)
+                    else:
+                        new_age = str(raw_age_in).strip().lower()
+                        if new_age not in valid_ages:
+                            raise ValueError(f"Invalid age_group: {new_age}")
+                        if entry is not None and new_arch != old_entry_arch and new_age == old_entry_age:
+                            new_age = _default_age_group_for_archetype(new_arch)
 
                     old_arch, sep, label_part = cand[:-4].partition("__")
                     label_part = label_part if sep else src.stem
