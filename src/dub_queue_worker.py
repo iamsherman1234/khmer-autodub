@@ -28,6 +28,12 @@ _TTS_PROGRESS_RE = re.compile(r"\[tts\]\s+Synthesized\s+(\d+)/(\d+)\s+cues")
 _CAST_MAP_RE = re.compile(r"\[(?:llm-cast|cast|diarize)\].*?(\{.*\})")
 _PD_URL_RE = re.compile(r"Pixeldrain URL:\s*(https://pixeldrain\.com/u/(\S+))")
 _AUTOSUB_KEY_RE = re.compile(r"\[(?:autosub|sub-sync|sub-extract)\][^\n]*?\bkey=([0-9a-f]{16,64})\b")
+_TQDM_BAR_RE = re.compile(r"\d+%\|.*(?:it/s|s/it)\]")
+
+
+def _is_noisy_progress_line(line: str) -> bool:
+    """Filter high-frequency tqdm progress ticks so cast/diarization/drift logs stay in log_tail."""
+    return bool(_TQDM_BAR_RE.search(line))
 _ALLOC_GPU_RE = re.compile(
     r"\[pool\]\s+(?:Allocated\s+(T4|L4|A100|G4|H100)\s+runtime|"
     r".*?connected fallback\s+'(T4|L4|A100|G4|H100)'\s+runtime|"
@@ -105,7 +111,7 @@ class DubQueueWorker:
         out_name = f"{_safe_slug(job['title'])}_{job_id}.{job['output_format']}"
         out_path = BUILD_DIR / out_name
         session_name = f"autodub_{job_id[:8]}"
-        tail: deque[str] = deque(maxlen=40)
+        tail: deque[str] = deque(maxlen=250)
         pixeldrain_id = ""
         pixeldrain_url = ""
 
@@ -241,7 +247,8 @@ class DubQueueWorker:
                 line = raw_line.rstrip()
                 if not line:
                     continue
-                tail.append(line)
+                if not _is_noisy_progress_line(line):
+                    tail.append(line)
                 updates: dict[str, object] = {"log_tail": "\n".join(tail)}
 
                 if "[asr]" in line or "[asr-setup]" in line or "[asr-diarize]" in line:

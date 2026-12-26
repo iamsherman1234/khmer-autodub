@@ -629,6 +629,83 @@ def _is_generic_stale_shared_plan(shared: dict, metadata_cast: list[dict] | None
     return not (spk_tokens & char_tokens)
 
 
+def _aggregate_character_audio_traits(
+    plan_cues: list[dict],
+    plan_speakers: list[str],
+    acoustic_diarize: dict | None,
+) -> tuple[dict[str, int], dict[str, str]]:
+    """Aggregate per-character neural age and confident gender from overlapping diarization cues."""
+    if not acoustic_diarize or not isinstance(acoustic_diarize, dict):
+        return {}, {}
+    ac_cues = acoustic_diarize.get("cues") or []
+    ac_spks = acoustic_diarize.get("speakers") or []
+    cue_valid = acoustic_diarize.get("cue_valid")
+    cue_ages = acoustic_diarize.get("cue_age") or []
+    spk_gender_map = acoustic_diarize.get("speaker_gender") or {}
+    spk_conf_map = acoustic_diarize.get("speaker_gender_conf") or {}
+    spk_age_map = acoustic_diarize.get("speaker_age") or {}
+    if not ac_cues or not ac_spks:
+        return {}, {}
+
+    ages_by_char: dict[str, list[float]] = {}
+    genders_by_char: dict[str, list[str]] = {}
+    for c_obj, char_name in zip(plan_cues, plan_speakers):
+        if not char_name or not isinstance(c_obj, dict):
+            continue
+        cs = int(c_obj.get("start_ms", 0))
+        ce = int(c_obj.get("end_ms", 0))
+        best_ov = 0
+        best_idx = -1
+        for idx, ac in enumerate(ac_cues):
+            if not isinstance(ac, dict):
+                continue
+            ov = min(ce, int(ac.get("end_ms", 0))) - max(cs, int(ac.get("start_ms", 0)))
+            if ov > best_ov:
+                best_ov = ov
+                best_idx = idx
+        if best_idx < 0 or best_ov <= 0 or best_idx >= len(ac_spks):
+            continue
+        if isinstance(cue_valid, list) and best_idx < len(cue_valid) and not cue_valid[best_idx]:
+            continue
+        ac_spk = str(ac_spks[best_idx])
+        c_age = cue_ages[best_idx] if best_idx < len(cue_ages) else None
+        if c_age is None:
+            c_age = spk_age_map.get(ac_spk)
+        if c_age is not None:
+            try:
+                ages_by_char.setdefault(char_name, []).append(float(c_age))
+            except (TypeError, ValueError):
+                pass
+        g = str(spk_gender_map.get(ac_spk) or "").strip().lower()
+        try:
+            conf = float(spk_conf_map.get(ac_spk, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        if g in {"male", "female", "child"} and conf >= 0.70:
+            genders_by_char.setdefault(char_name, []).append(g)
+
+    speaker_audio_ages: dict[str, int] = {}
+    for char_name, vals in ages_by_char.items():
+        if vals:
+            s_vals = sorted(vals)
+            n = len(s_vals)
+            med = s_vals[n // 2] if n % 2 == 1 else 0.5 * (s_vals[n // 2 - 1] + s_vals[n // 2])
+            speaker_audio_ages[char_name] = int(round(max(5.0, min(85.0, med))))
+
+    speaker_audio_genders: dict[str, str] = {}
+    for char_name, g_list in genders_by_char.items():
+        if not g_list:
+            continue
+        counts: dict[str, int] = {}
+        for g in g_list:
+            counts[g] = counts.get(g, 0) + 1
+        top_g, top_n = max(counts.items(), key=lambda kv: kv[1])
+        if top_n >= 0.60 * len(g_list):
+            speaker_audio_genders[char_name] = top_g
+
+    return speaker_audio_ages, speaker_audio_genders
+
+
 def load_or_build_cast_plan(
     srt_local: Path,
     title_hint: str,
@@ -646,11 +723,15 @@ def load_or_build_cast_plan(
     """Reuse local or khmer-autosub-addon cast plan for the same SRT, or tag and share it."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     metadata_cast: list[dict] | None = None
+    is_animation_meta = False
     mid = (media_id or "").strip()
     if mid.startswith(("tt", "tmdb:")):
         try:
             meta = StremioAddonClient().get_media_metadata(mid)
             metadata_cast = meta.get("cast") or None
+            is_animation_meta = (
+                str(meta.get("suggested_voice_profile") or "").strip().lower() == "animation"
+            )
             if metadata_cast:
                 print(
                     f"[llm-cast] Loaded metadata cast hints ({len(metadata_cast)} actors/characters) for {mid}",
@@ -670,7 +751,7 @@ def load_or_build_cast_plan(
 
     meta_sig = ",".join(
         f"{c.get('character', '')}:{c.get('gender', '')}"
-        for c in (metadata_cast or [])[:12]
+        for c in (metadata_cast or [])[:24]
         if isinstance(c, dict)
     )
     speaker_ages: dict[str, int] = {}
@@ -682,7 +763,7 @@ def load_or_build_cast_plan(
         key = re.sub(r"\s+", "_", ch)
         if not key:
             continue
-        if isinstance(entry.get("age"), int):
+        if not is_animation_meta and isinstance(entry.get("age"), int):
             speaker_ages[key] = int(entry["age"])
         raw_g = str(entry.get("gender") or "").strip().lower()
         if raw_g in {"male", "female"}:
@@ -690,12 +771,21 @@ def load_or_build_cast_plan(
 
     def _finalize_cast_out(plan_dict: dict) -> Path:
         eff = _apply_cast_overrides(plan_dict, cast_overrides)
-        if speaker_ages or speaker_genders:
+        audio_ages, audio_genders = _aggregate_character_audio_traits(
+            eff.get("cues") or [],
+            eff.get("speakers") or [],
+            acoustic_diarize,
+        )
+        if speaker_ages or speaker_genders or audio_ages or audio_genders:
             eff = dict(eff)
             if speaker_ages:
                 eff["speaker_ages"] = speaker_ages
             if speaker_genders:
                 eff["speaker_genders"] = speaker_genders
+            if audio_ages:
+                eff["speaker_audio_ages"] = audio_ages
+            if audio_genders:
+                eff["speaker_audio_genders"] = audio_genders
         print(
             f"[llm-cast] Cast map ({len(eff['cues'])} merged cues): {eff['speaker_to_archetype']}",
             flush=True,
@@ -706,7 +796,7 @@ def load_or_build_cast_plan(
     has_audio = bool(acoustic_diarize and acoustic_diarize.get("speakers"))
     ver_tag = f"|v3|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else "|v3"
     if has_audio:
-        ver_tag += "|aud1"
+        ver_tag += "|aud3"
     digest = hashlib.sha256(
         srt_local.read_bytes() + f"|llm-cast|{max_seconds}{ver_tag}".encode("utf-8")
     ).hexdigest()[:16]
@@ -949,16 +1039,22 @@ def _run_colab_diarize(
     srt_digest = hashlib.sha256(
         srt_local.read_bytes() + f"|{max_seconds}".encode("utf-8")
     ).hexdigest()[:12]
-    diarize_cache_p = cache_dir / f"diarize_{vid_digest}_{srt_digest}.json"
+    diarize_cache_p = cache_dir / f"diarize_v3_{vid_digest}_{srt_digest}.json"
     if diarize_cache_p.is_file() and diarize_cache_p.stat().st_size > 20:
         try:
             cached = json.loads(diarize_cache_p.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and cached.get("speakers"):
+            has_empty_neural = "speaker_gender" in cached and not cached.get("speaker_gender")
+            if isinstance(cached, dict) and cached.get("speakers") and not has_empty_neural:
                 print(
                     f"[diarize] Reusing cached audio diarization: {diarize_cache_p.name}",
                     flush=True,
                 )
                 return cached
+            if isinstance(cached, dict) and has_empty_neural:
+                print(
+                    f"[diarize] Ignoring incomplete neural diarization cache: {diarize_cache_p.name}",
+                    flush=True,
+                )
         except ValueError:
             pass
 
@@ -2046,6 +2142,8 @@ def main() -> None:
                                             "locked_speakers": merged_locks,
                                             "speaker_ages": plan_obj_full.get("speaker_ages") or {},
                                             "speaker_genders": plan_obj_full.get("speaker_genders") or {},
+                                            "speaker_audio_ages": plan_obj_full.get("speaker_audio_ages") or {},
+                                            "speaker_audio_genders": plan_obj_full.get("speaker_audio_genders") or {},
                                             "global_speaker_counts": global_speaker_counts,
                                             "deliveries": (plan_obj_full.get("deliveries") or [])[cue_lo:cue_hi],
                                         },

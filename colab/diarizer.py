@@ -275,7 +275,7 @@ def estimate_voice_f0(audio: Any, sr: int) -> float | None:
 
         for start in range(0, samples_len - frame_len + 1, hop):
             frame = arr_np[start : start + frame_len]
-            if float(np.sqrt(np.mean(frame * frame))) < 0.012:
+            if float(np.sqrt(np.mean(frame * frame))) < 0.002:
                 continue
             centered = frame - float(np.mean(frame))
             sq = centered * centered
@@ -298,7 +298,7 @@ def estimate_voice_f0(audio: Any, sr: int) -> float | None:
         for start in range(0, samples_len - frame_len + 1, hop):
             frame = arr_py[start : start + frame_len]
             rms = math.sqrt(sum(x * x for x in frame) / frame_len)
-            if rms < 0.012:
+            if rms < 0.002:
                 continue
             mean_v = sum(frame) / frame_len
             c = [x - mean_v for x in frame]
@@ -362,7 +362,7 @@ def estimate_voice_zcr_hz(audio: Any, sr: int) -> float | None:
 
         for start in range(0, n_samples - frame_len + 1, hop):
             frame = arr_np[start : start + frame_len]
-            if float(np.sqrt(np.mean(frame * frame))) < 0.012:
+            if float(np.sqrt(np.mean(frame * frame))) < 0.002:
                 continue
             centered = frame - float(np.mean(frame))
             crossings = int(np.sum((centered[:-1] >= 0.0) != (centered[1:] >= 0.0)))
@@ -370,7 +370,7 @@ def estimate_voice_zcr_hz(audio: Any, sr: int) -> float | None:
     else:
         for start in range(0, n_samples - frame_len + 1, hop):
             frame = arr_py[start : start + frame_len]
-            if math.sqrt(sum(x * x for x in frame) / frame_len) < 0.012:
+            if math.sqrt(sum(x * x for x in frame) / frame_len) < 0.002:
                 continue
             mean_v = sum(frame) / frame_len
             c = [x - mean_v for x in frame]
@@ -569,8 +569,18 @@ def resolve_candidate_filename(cand_name: str, bank_dir: Path | None = None) -> 
     return safe
 
 
+def _unwrap_archetype(arch: str) -> str:
+    """Return base archetype prefix for direct Voice Bank 'cand:<arch>__*.wav' specs."""
+    if arch.startswith("cand:"):
+        stem = Path(arch[5:]).stem
+        prefix = stem.partition("__")[0]
+        if prefix:
+            return prefix
+    return arch
+
+
 def _f0_band_distance(arch: str, f0: float | None) -> float:
-    band = _VOICE_F0_BANDS.get(arch)
+    band = _VOICE_F0_BANDS.get(_unwrap_archetype(arch))
     if band is None or f0 is None:
         return 0.0 if f0 is not None else 999.0
     lo, hi = band
@@ -581,14 +591,23 @@ def _f0_band_distance(arch: str, f0: float | None) -> float:
     return 0.0
 
 
-def is_cue_f0_out_of_gender(arch: str, f0: float | None) -> bool:
-    """Return True when an adult voiced cue crosses gender F0 boundaries."""
-    if f0 is None or arch.startswith("cand:") or arch in {"male_boy", "female_child"}:
+def is_cue_f0_out_of_gender(
+    arch: str,
+    f0: float | None,
+    ref_f0: float | None = None,
+) -> bool:
+    """Return True when a synthesized cue crosses gender bounds or drifts >=24% from its reference WAV."""
+    if f0 is None:
         return False
-    if arch.startswith("male_"):
-        return f0 > 175.0
-    if arch.startswith("female_"):
-        return f0 < 145.0
+    base = _unwrap_archetype(arch)
+    if base not in {"male_boy", "female_child"}:
+        if base.startswith("male_") and f0 > 175.0:
+            return True
+        if base.startswith("female_") and f0 < 145.0:
+            return True
+    if ref_f0 is not None and ref_f0 > 0:
+        if abs(f0 - ref_f0) / ref_f0 >= 0.24:
+            return True
     return False
 
 
@@ -598,8 +617,15 @@ def select_better_take(
     f0_a: float | None,
     wav_b: Any,
     f0_b: float | None,
+    ref_f0: float | None = None,
 ) -> tuple[Any, float | None]:
-    """Keep whichever synthesized take sits closer to the archetype's F0 band."""
+    """Keep whichever synthesized take sits closer to ref_f0 (or the archetype F0 band)."""
+    if ref_f0 is not None and ref_f0 > 0:
+        da = abs(f0_a - ref_f0) if f0_a is not None else 999.0
+        db = abs(f0_b - ref_f0) if f0_b is not None else 999.0
+        if db < da:
+            return wav_b, f0_b
+        return wav_a, f0_a
     if _f0_band_distance(arch, f0_b) < _f0_band_distance(arch, f0_a):
         return wav_b, f0_b
     return wav_a, f0_a
@@ -722,13 +748,202 @@ def _estimate_pitch_hz(clip_16k, sr: int = 16000) -> float | None:
     return float(np.percentile(voiced, 25))
 
 
+_AGE_GENDER_MODEL_ID = "audeering/wav2vec2-large-robust-24-ft-age-gender"
+
+
+def _load_age_gender_model(device: str) -> tuple[Any, Any]:
+    """Load official audeering wav2vec2 age+gender classifier, or return (None, None) on error."""
+    try:
+        import torch
+        import torch.nn as nn
+        from transformers import AutoFeatureExtractor
+        from transformers.models.wav2vec2.modeling_wav2vec2 import (
+            Wav2Vec2Model,
+            Wav2Vec2PreTrainedModel,
+        )
+
+        class ModelHead(nn.Module):
+            """Classification head matching audeering/wav2vec2-large-robust-24-ft-age-gender."""
+
+            def __init__(self, config: Any, num_labels: int) -> None:
+                super().__init__()
+                self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+                self.dropout = nn.Dropout(config.final_dropout)
+                self.out_proj = nn.Linear(config.hidden_size, num_labels)
+
+            def forward(self, features: Any, **kwargs: Any) -> Any:
+                x = features
+                x = self.dropout(x)
+                x = self.dense(x)
+                x = torch.tanh(x)
+                x = self.dropout(x)
+                x = self.out_proj(x)
+                return x
+
+        class AgeGenderModel(Wav2Vec2PreTrainedModel):
+            """Wav2Vec2 age (0..1 = 0..100y) and gender ([female, male, child]) model."""
+
+            _tied_weights_keys = None
+            all_tied_weights_keys: dict[str, str] = {}
+
+            def __init__(self, config: Any) -> None:
+                super().__init__(config)
+                self.config = config
+                self.wav2vec2 = Wav2Vec2Model(config)
+                self.age = ModelHead(config, 1)
+                self.gender = ModelHead(config, 3)
+                self.all_tied_weights_keys = {}
+                if hasattr(self, "post_init"):
+                    self.post_init()
+                else:
+                    self.init_weights()
+
+            def forward(self, input_values: Any) -> tuple[Any, Any, Any]:
+                outputs = self.wav2vec2(input_values)
+                hidden_states = torch.mean(outputs[0], dim=1)
+                logits_age = self.age(hidden_states)
+                logits_gender = torch.softmax(self.gender(hidden_states), dim=1)
+                return hidden_states, logits_age, logits_gender
+
+        print(f"[diarize] Loading {_AGE_GENDER_MODEL_ID} on {device}...", flush=True)
+        processor = AutoFeatureExtractor.from_pretrained(_AGE_GENDER_MODEL_ID)
+        model = AgeGenderModel.from_pretrained(_AGE_GENDER_MODEL_ID).to(device).eval()
+        return processor, model
+    except Exception as exc:
+        print(
+            f"[diarize] Warning: could not load {_AGE_GENDER_MODEL_ID} ({exc}); falling back to F0-only cluster hints.",
+            flush=True,
+        )
+        return None, None
+
+
+def _median_float(values: list[float]) -> float:
+    s = sorted(values)
+    n = len(s)
+    mid = n // 2
+    if n % 2 == 1:
+        return float(s[mid])
+    return 0.5 * (float(s[mid - 1]) + float(s[mid]))
+
+
+def classify_speaker_clusters(
+    final_speakers: list[str],
+    pitches: list[float | None],
+    cue_gender_probs: list[tuple[float, float, float] | None] | None = None,
+    cue_ages: list[float | None] | None = None,
+) -> dict[str, Any]:
+    """Classify speaker clusters into Khmer archetypes using neural (female, male, child)+age with F0 fallback."""
+    cluster_pitches: dict[str, list[float]] = {}
+    cluster_probs: dict[str, list[tuple[float, float, float]]] = {}
+    cluster_ages: dict[str, list[float]] = {}
+    cluster_counts: dict[str, int] = {}
+
+    for i, spk in enumerate(final_speakers):
+        cluster_counts[spk] = cluster_counts.get(spk, 0) + 1
+        if i < len(pitches) and pitches[i] is not None:
+            cluster_pitches.setdefault(spk, []).append(float(pitches[i]))  # type: ignore[arg-type]
+        if cue_gender_probs is not None and i < len(cue_gender_probs) and cue_gender_probs[i] is not None:
+            p = cue_gender_probs[i]
+            assert p is not None
+            cluster_probs.setdefault(spk, []).append((float(p[0]), float(p[1]), float(p[2])))
+        if cue_ages is not None and i < len(cue_ages) and cue_ages[i] is not None:
+            a = max(5.0, min(85.0, float(cue_ages[i])))  # type: ignore[arg-type]
+            cluster_ages.setdefault(spk, []).append(a)
+
+    sorted_clusters = sorted(cluster_counts.items(), key=lambda kv: -kv[1])
+    spk_f0 = {
+        spk: (_median_float(cluster_pitches[spk]) if cluster_pitches.get(spk) else 185.0)
+        for spk, _ in sorted_clusters
+    }
+    speaker_gender: dict[str, str] = {}
+    speaker_gender_conf: dict[str, float] = {}
+    speaker_age: dict[str, int] = {}
+    cluster_mean_probs: dict[str, tuple[float, float, float]] = {}
+
+    for spk, _ in sorted_clusters:
+        probs_list = cluster_probs.get(spk)
+        if probs_list:
+            n_p = float(len(probs_list))
+            mean_fem = sum(p[0] for p in probs_list) / n_p
+            mean_male = sum(p[1] for p in probs_list) / n_p
+            mean_child = sum(p[2] for p in probs_list) / n_p
+            cluster_mean_probs[spk] = (mean_fem, mean_male, mean_child)
+            if mean_child >= 0.45 or (mean_child > mean_male and mean_child > mean_fem):
+                speaker_gender[spk] = "child"
+                speaker_gender_conf[spk] = round(mean_child, 3)
+            elif mean_male >= mean_fem:
+                speaker_gender[spk] = "male"
+                speaker_gender_conf[spk] = round(mean_male, 3)
+            else:
+                speaker_gender[spk] = "female"
+                speaker_gender_conf[spk] = round(mean_fem, 3)
+        ages_list = cluster_ages.get(spk)
+        if ages_list:
+            med_age = max(5.0, min(85.0, _median_float(ages_list)))
+            speaker_age[spk] = int(round(med_age))
+
+    speaker_to_archetype: dict[str, str] = {}
+    male_adult_candidates: list[str] = []
+    female_adult_candidates: list[str] = []
+
+    for spk, _ in sorted_clusters:
+        g = speaker_gender.get(spk, "")
+        conf = speaker_gender_conf.get(spk, 0.0)
+        age = speaker_age.get(spk)
+        mean_fem, mean_male, _mean_child = cluster_mean_probs.get(spk, (0.5, 0.5, 0.0))
+
+        is_child = g == "child" or (conf >= 0.55 and age is not None and age <= 13)
+        if is_child:
+            speaker_to_archetype[spk] = "male_boy" if mean_male >= mean_fem else "female_child"
+            continue
+
+        is_male = (g == "male" and conf >= 0.50) or (g == "" and spk_f0[spk] < 172.0)
+        if is_male:
+            if age is not None and age >= 65:
+                speaker_to_archetype[spk] = "male_elder"
+            elif age is not None and age <= 25:
+                speaker_to_archetype[spk] = "male_young"
+            elif spk_f0[spk] < 120.0:
+                speaker_to_archetype[spk] = "male_deep"
+            else:
+                male_adult_candidates.append(spk)
+        else:
+            if age is not None and age >= 64:
+                speaker_to_archetype[spk] = "female_mature"
+            elif age is not None and age <= 26:
+                speaker_to_archetype[spk] = "female_young"
+            else:
+                female_adult_candidates.append(spk)
+
+    male_general_pool = tuple(a for a in _MALE_POOL if a not in {"male_boy", "male_elder", "male_young"})
+    male_adult_candidates.sort(key=lambda s: spk_f0[s])
+    for rank, spk in enumerate(male_adult_candidates):
+        speaker_to_archetype[spk] = male_general_pool[min(rank, len(male_general_pool) - 1)]
+
+    female_general_pool = tuple(a for a in _FEMALE_POOL if a not in {"female_child", "female_mature"})
+    female_adult_candidates.sort(key=lambda s: -cluster_counts[s])
+    for rank, spk in enumerate(female_adult_candidates):
+        if len(female_adult_candidates) == 1 and spk_f0[spk] >= 225.0 and speaker_age.get(spk) is None:
+            speaker_to_archetype[spk] = "female_young"
+        else:
+            speaker_to_archetype[spk] = female_general_pool[min(rank, len(female_general_pool) - 1)]
+
+    return {
+        "speaker_to_archetype": speaker_to_archetype,
+        "speaker_f0": {spk: round(float(f0), 1) for spk, f0 in spk_f0.items()},
+        "speaker_gender": speaker_gender,
+        "speaker_gender_conf": speaker_gender_conf,
+        "speaker_age": speaker_age,
+    }
+
+
 def diarize_and_classify_cues_detailed(
     vocals_wav: Path,
     cues: list,
     device: str = "cuda",
-    distance_threshold: float = 0.36,
+    distance_threshold: float = 0.28,
 ) -> dict[str, Any]:
-    """Cluster cues by WavLM speaker embedding and return speakers, archetypes, and F0 hints."""
+    """Cluster cues by WavLM speaker embedding and return speakers, neural age/gender, archetypes, and F0 hints."""
     import librosa
     import numpy as np
     import soundfile as sf
@@ -742,51 +957,102 @@ def diarize_and_classify_cues_detailed(
             "speakers": [],
             "speaker_to_archetype": {},
             "speaker_f0": {},
+            "speaker_gender": {},
+            "speaker_gender_conf": {},
+            "speaker_age": {},
             "cue_f0": [],
+            "cue_gender": [],
+            "cue_age": [],
+            "cue_valid": [],
         }
 
     sv_model_id = "microsoft/wavlm-base-plus-sv"
     print(f"[diarize] Loading {sv_model_id} on {device}...", flush=True)
     extractor = AutoFeatureExtractor.from_pretrained(sv_model_id)
     sv_model = AutoModelForAudioXVector.from_pretrained(sv_model_id).to(device).eval()
+    ag_processor, ag_model = _load_age_gender_model(device)
 
     embeddings: list[np.ndarray | None] = []
     pitches: list[float | None] = []
+    cue_gender_probs: list[tuple[float, float, float] | None] = []
+    cue_genders: list[str | None] = []
+    cue_ages: list[float | None] = []
+    ag_labels = ("female", "male", "child")
 
-    with sf.SoundFile(vocals_wav) as fh:
-        src_sr = fh.samplerate
-        total_frames = len(fh)
-        for cue in cues:
-            pad_ms = 140 if cue.duration_ms < 850 else 0
-            s_ms = max(0, cue.start_ms - pad_ms)
-            e_ms = cue.end_ms + pad_ms
-            start_idx = max(0, int(src_sr * (s_ms / 1000.0)))
-            end_idx = min(total_frames, int(src_sr * (e_ms / 1000.0)))
-            frames = end_idx - start_idx
-            if frames < int(src_sr * 0.25):
-                embeddings.append(None)
-                pitches.append(None)
-                continue
+    try:
+        with sf.SoundFile(vocals_wav) as fh:
+            src_sr = fh.samplerate
+            total_frames = len(fh)
+            for cue in cues:
+                pad_ms = 140 if cue.duration_ms < 850 else 0
+                s_ms = max(0, cue.start_ms - pad_ms)
+                e_ms = cue.end_ms + pad_ms
+                start_idx = max(0, int(src_sr * (s_ms / 1000.0)))
+                end_idx = min(total_frames, int(src_sr * (e_ms / 1000.0)))
+                frames = end_idx - start_idx
+                if frames < int(src_sr * 0.25):
+                    embeddings.append(None)
+                    pitches.append(None)
+                    cue_gender_probs.append(None)
+                    cue_genders.append(None)
+                    cue_ages.append(None)
+                    continue
 
-            fh.seek(start_idx)
-            clip = fh.read(frames, dtype="float32")
-            if clip.ndim > 1:
-                clip = clip.mean(axis=1)
-            rms = float(np.sqrt(np.mean(clip**2)))
-            if rms < 0.008:
-                embeddings.append(None)
-                pitches.append(None)
-                continue
+                fh.seek(start_idx)
+                clip = fh.read(frames, dtype="float32")
+                if clip.ndim > 1:
+                    clip = clip.mean(axis=1)
+                rms = float(np.sqrt(np.mean(clip**2)))
+                if rms < 0.0015:
+                    embeddings.append(None)
+                    pitches.append(None)
+                    cue_gender_probs.append(None)
+                    cue_genders.append(None)
+                    cue_ages.append(None)
+                    continue
 
-            clip_16k = librosa.resample(clip, orig_sr=src_sr, target_sr=16000) if src_sr != 16000 else clip
-            pitches.append(_estimate_pitch_hz(clip_16k, 16000))
-            inputs = extractor(clip_16k, sampling_rate=16000, return_tensors="pt", padding=True)
-            inputs = {k: v.to(device) for k, v in inputs.items()}
-            with torch.no_grad():
-                emb = sv_model(**inputs).embeddings[0].detach().cpu().numpy().astype(np.float32)
-            norm = float(np.linalg.norm(emb))
-            embeddings.append(emb / max(norm, 1e-8))
+                clip_16k = librosa.resample(clip, orig_sr=src_sr, target_sr=16000) if src_sr != 16000 else clip
+                gain = min(0.10 / max(rms, 1e-6), 25.0)
+                clip_norm = np.clip(clip_16k * gain, -0.95, 0.95).astype(np.float32)
+                pitches.append(_estimate_pitch_hz(clip_norm, 16000))
+                inputs = extractor(clip_norm, sampling_rate=16000, return_tensors="pt", padding=True)
+                inputs = {k: v.to(device) for k, v in inputs.items()}
+                with torch.no_grad():
+                    emb = sv_model(**inputs).embeddings[0].detach().cpu().numpy().astype(np.float32)
+                norm = float(np.linalg.norm(emb))
+                embeddings.append(emb / max(norm, 1e-8))
 
+                if ag_processor is not None and ag_model is not None:
+                    try:
+                        clip_ag = clip_norm[: 16000 * 12]
+                        ag_in = ag_processor(clip_ag, sampling_rate=16000)
+                        ag_arr = np.asarray(ag_in["input_values"][0], dtype=np.float32).reshape(1, -1)
+                        ag_t = torch.from_numpy(ag_arr).to(device)
+                        with torch.no_grad():
+                            _hs, logits_age, logits_gender = ag_model(ag_t)
+                        age_val = float(logits_age[0][0].detach().cpu().item()) * 100.0
+                        age_val = max(5.0, min(85.0, age_val))
+                        gp = logits_gender[0].detach().cpu().numpy().tolist()
+                        p_fem, p_male, p_child = float(gp[0]), float(gp[1]), float(gp[2])
+                        cue_gender_probs.append((p_fem, p_male, p_child))
+                        cue_genders.append(ag_labels[int(max(range(3), key=lambda idx: gp[idx]))])
+                        cue_ages.append(age_val)
+                    except Exception:
+                        cue_gender_probs.append(None)
+                        cue_genders.append(None)
+                        cue_ages.append(None)
+                else:
+                    cue_gender_probs.append(None)
+                    cue_genders.append(None)
+                    cue_ages.append(None)
+    finally:
+        del sv_model
+        if ag_model is not None:
+            del ag_model
+        if device == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    cue_valid = [bool(e is not None) for e in embeddings]
     valid_idx = [i for i, e in enumerate(embeddings) if e is not None]
     if not valid_idx:
         return {
@@ -794,7 +1060,13 @@ def diarize_and_classify_cues_detailed(
             "speakers": ["SPK_0"] * len(cues),
             "speaker_to_archetype": {"SPK_0": "female_warm"},
             "speaker_f0": {},
+            "speaker_gender": {},
+            "speaker_gender_conf": {},
+            "speaker_age": {},
             "cue_f0": [round(float(p), 1) if p is not None else None for p in pitches],
+            "cue_gender": cue_genders,
+            "cue_age": [round(float(a), 1) if a is not None else None for a in cue_ages],
+            "cue_valid": cue_valid,
         }
 
     if len(valid_idx) == 1:
@@ -813,7 +1085,7 @@ def diarize_and_classify_cues_detailed(
     for pos, lbl in zip(valid_idx, labels_valid):
         cluster_indices.setdefault(lbl, []).append(pos)
 
-    min_cluster_size = max(2, min(10, int(0.02 * len(valid_idx))))
+    min_cluster_size = max(2, min(3, int(0.01 * len(valid_idx))))
     major_lbls = [lbl for lbl, idxs in cluster_indices.items() if len(idxs) >= min_cluster_size]
     if not major_lbls:
         major_lbls = [max(cluster_indices, key=lambda k: len(cluster_indices[k]))]
@@ -842,53 +1114,48 @@ def diarize_and_classify_cues_detailed(
             last_spk = cue_speakers[i]
 
     final_speakers = [s or "SPK_0" for s in cue_speakers]
-
-    cluster_pitches: dict[str, list[float]] = {}
     cluster_counts: dict[str, int] = {}
-    for spk, p in zip(final_speakers, pitches):
+    for spk in final_speakers:
         cluster_counts[spk] = cluster_counts.get(spk, 0) + 1
-        if p is not None:
-            cluster_pitches.setdefault(spk, []).append(p)
-
     sorted_clusters = sorted(cluster_counts.items(), key=lambda kv: -kv[1])
-    spk_f0 = {
-        spk: (float(np.median(cluster_pitches[spk])) if cluster_pitches.get(spk) else 185.0)
-        for spk, _ in sorted_clusters
-    }
 
-    male_clusters = sorted(
-        [s for s, f0 in spk_f0.items() if f0 < 172.0],
-        key=lambda s: spk_f0[s],
+    cls_res = classify_speaker_clusters(
+        final_speakers=final_speakers,
+        pitches=pitches,
+        cue_gender_probs=cue_gender_probs,
+        cue_ages=cue_ages,
     )
-    female_clusters = sorted(
-        [s for s, f0 in spk_f0.items() if f0 >= 172.0],
-        key=lambda s: -cluster_counts[s],
-    )
+    speaker_to_archetype = cls_res["speaker_to_archetype"]
+    spk_f0 = cls_res["speaker_f0"]
+    speaker_gender = cls_res["speaker_gender"]
+    speaker_gender_conf = cls_res["speaker_gender_conf"]
+    speaker_age = cls_res["speaker_age"]
 
-    speaker_to_archetype: dict[str, str] = {}
-    for rank, spk in enumerate(male_clusters):
-        speaker_to_archetype[spk] = _MALE_POOL[min(rank, len(_MALE_POOL) - 1)]
+    def _fmt_spk(spk: str, cnt: int) -> str:
+        g_lbl = speaker_gender.get(spk)
+        g_conf = speaker_gender_conf.get(spk)
+        a_lbl = speaker_age.get(spk)
+        extra = ""
+        if g_lbl:
+            extra += f", {g_lbl}={g_conf:.2f}" if g_conf is not None else f", {g_lbl}"
+        if a_lbl is not None:
+            extra += f", age~{a_lbl}"
+        return f"{spk}({speaker_to_archetype[spk]}{extra}, F0={spk_f0[spk]:.0f}Hz, n={cnt})"
 
-    if len(female_clusters) == 1:
-        s0 = female_clusters[0]
-        speaker_to_archetype[s0] = "female_young" if spk_f0[s0] >= 225.0 else "female_warm"
-    elif len(female_clusters) >= 2:
-        by_pitch_desc = sorted(female_clusters, key=lambda s: -spk_f0[s])
-        speaker_to_archetype[by_pitch_desc[0]] = "female_young"
-        for rank, spk in enumerate(by_pitch_desc[1:]):
-            speaker_to_archetype[spk] = _FEMALE_POOL[min(rank, len(_FEMALE_POOL) - 1)]
-
-    summary = ", ".join(
-        f"{spk}({speaker_to_archetype[spk]}, F0={spk_f0[spk]:.0f}Hz, n={cluster_counts[spk]})"
-        for spk, _ in sorted_clusters
-    )
+    summary = ", ".join(_fmt_spk(spk, cnt) for spk, cnt in sorted_clusters)
     print(f"[diarize] Found {len(sorted_clusters)} speaker(s): {summary}", flush=True)
     return {
         "cues": [asdict(c) for c in cues],
         "speakers": final_speakers,
         "speaker_to_archetype": speaker_to_archetype,
-        "speaker_f0": {spk: round(float(f0), 1) for spk, f0 in spk_f0.items()},
+        "speaker_f0": spk_f0,
+        "speaker_gender": speaker_gender,
+        "speaker_gender_conf": speaker_gender_conf,
+        "speaker_age": speaker_age,
         "cue_f0": [round(float(p), 1) if p is not None else None for p in pitches],
+        "cue_gender": cue_genders,
+        "cue_age": [round(float(a), 1) if a is not None else None for a in cue_ages],
+        "cue_valid": cue_valid,
     }
 
 
@@ -896,7 +1163,7 @@ def diarize_and_classify_cues(
     vocals_wav: Path,
     cues: list,
     device: str = "cuda",
-    distance_threshold: float = 0.36,
+    distance_threshold: float = 0.28,
 ) -> tuple[list[str], dict[str, str]]:
     """Cluster cues by WavLM speaker embedding and assign each cluster a Khmer archetype."""
     res = diarize_and_classify_cues_detailed(

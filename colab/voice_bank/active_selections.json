@@ -4,13 +4,13 @@
   "female_soft": "female_soft__khddir_westernc18.wav",
   "female_warm": "female_warm__khddir_human6.wav",
   "female_warrior": "female_warrior__khdv6_human9.wav",
-  "female_young": "female_young__khddir_koreanb11.wav",
-  "male_adult": "male_adult__khddir_westernc14.wav",
-  "male_boy": "male_boy__khdv4_human2.wav",
-  "male_brisk": "male_brisk__khddir_indianc19.wav",
-  "male_commander": "male_commander__khddir_animation1.wav",
+  "female_young": "female_young__khddir_koreanb4.wav",
+  "male_adult": "male_adult__khddir_chineseb24.wav",
+  "male_boy": "male_boy__khdv7_human8.wav",
+  "male_brisk": "male_brisk__khddir_westernc9.wav",
+  "male_commander": "male_commander__khdv7_human4.wav",
   "male_deep": "male_deep__khddir_chineseb2.wav",
-  "male_elder": "male_elder__khddir_chineseb24.wav",
+  "male_elder": "male_elder__khddir_koreanv527.wav",
   "male_gruff": "male_gruff__khddir_humanv54.wav",
-  "male_young": "male_young__khddir_westernv59.wav"
+  "male_young": "male_young__khdv4_animation1.wav"
 }

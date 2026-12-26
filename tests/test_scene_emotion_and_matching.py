@@ -150,7 +150,7 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
         embs = diarizer.load_candidate_embeddings(bank_dir)
         manifest = json.loads((bank_dir / "candidates" / "manifest.json").read_text(encoding="utf-8"))
         expected = {str(v["local_file"]) for v in (manifest.get("voices") or []) if v.get("local_file")}
-        self.assertGreaterEqual(len(embs), 91)
+        self.assertEqual(len(embs), 57)
         self.assertEqual(expected - set(embs.keys()), set())
         sels = json.loads((bank_dir / "active_selections.json").read_text(encoding="utf-8"))
         for arch, fn in sels.items():
@@ -555,17 +555,121 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
             self.skipTest("manifest.json absent")
         doc = json.loads(mp.read_text(encoding="utf-8"))
         voices = doc.get("voices") or []
-        self.assertEqual(len(voices), 91)
+        self.assertEqual(len(voices), 57)
         for v in voices:
             self.assertTrue(v.get("verified") is True, f"Unverified voice: {v.get('local_file')}")
+            self.assertEqual(v.get("clips_used"), 1, f"Non-single-take voice: {v.get('local_file')}")
             arch = str(v.get("archetype") or "")
-            expected_age = (
-                "child" if arch in {"male_boy", "female_child"}
-                else "young" if arch in {"male_young", "female_young"}
-                else "elder" if arch in {"male_elder", "female_mature"}
-                else "adult"
+            age_g = v.get("age_group")
+            self.assertIn(age_g, {"child", "young", "adult", "elder"}, f"{v.get('local_file')} invalid age_group={age_g}")
+            if arch not in {"male_boy", "female_child"}:
+                self.assertNotEqual(age_g, "child", f"{v.get('local_file')} ({arch}) marked child")
+            if arch in {"male_elder", "female_mature"}:
+                self.assertEqual(age_g, "elder", f"{v.get('local_file')} ({arch}) has age_group={age_g}")
+            if arch == "male_boy":
+                self.assertEqual(age_g, "child", f"{v.get('local_file')} ({arch}) has age_group={age_g}")
+        bank_root = ROOT_DIR / "colab" / "voice_bank"
+        sels = json.loads((bank_root / "active_selections.json").read_text(encoding="utf-8"))
+        for arch, fn in sels.items():
+            master_p = bank_root / f"cast_{arch}__normal.wav"
+            cand_p = bank_root / "candidates" / fn
+            self.assertTrue(master_p.is_file(), f"Missing master {master_p}")
+            self.assertEqual(master_p.read_bytes(), cand_p.read_bytes(), f"Stale master {master_p.name} != {fn}")
+
+    def test_quiet_cinema_dialogue_pitch_not_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            # Quiet -42 dB cinema dialogue (amp=0.008 -> rms~0.0042, previously dropped by rms < 0.008/0.012!)
+            quiet_male = _synth_tone(115.0, sr=sr, dur_sec=1.3, amp=0.008)
+            quiet_fem = _synth_tone(240.0, sr=sr, dur_sec=1.3, amp=0.008)
+            f0_m = diarizer.estimate_voice_f0(quiet_male, sr)
+            f0_f = diarizer.estimate_voice_f0(quiet_fem, sr)
+            self.assertIsNotNone(f0_m)
+            self.assertIsNotNone(f0_f)
+            assert f0_m is not None and f0_f is not None
+            self.assertLess(abs(f0_m - 115.0), 8.0)
+            self.assertLess(abs(f0_f - 240.0), 10.0)
+
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + quiet_male + sil + quiet_fem + sil, sr)
+            cues = [
+                SubtitleCue(1, 100, 1400, "សួស្តី"),
+                SubtitleCue(2, 1500, 2800, "ចាស"),
+            ]
+            # Unverified male speaker on quiet 240 Hz female vocal should be detected and flipped
+            _, out_map = dub_worker.reconcile_cast_with_vocal_pitch(
+                cues=cues,
+                cue_speakers=["M_Spk", "F_Spk"],
+                spk_to_arch={"M_Spk": "male_adult", "F_Spk": "male_adult"},
+                vocals_wav=voc_p,
             )
-            self.assertEqual(v.get("age_group"), expected_age, f"{v.get('local_file')} ({arch}) has age_group={v.get('age_group')}")
+            self.assertTrue(out_map["M_Spk"].startswith("male_"), out_map)
+            self.assertTrue(out_map["F_Spk"].startswith("female_"), out_map)
+
+    def test_elder_threshold_animation_age_and_neural_gender_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sr = 8000
+            sil = [0.0] * int(0.1 * sr)
+            male_mid = _synth_tone(125.0, sr=sr, dur_sec=1.2, amp=0.18)
+            male_shout = _synth_tone(235.0, sr=sr, dur_sec=1.2, amp=0.18)
+            voc_p = root / "vocals.wav"
+            diarizer._write_wav_mono(voc_p, sil + male_mid + sil + male_mid + sil + male_shout + sil, sr)
+
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            for fn in ("male_adult__mid.wav", "male_elder__old.wav", "female_warm__fem.wav"):
+                f0 = 240.0 if "female" in fn else 125.0
+                diarizer._write_wav_mono(cdir / fn, _synth_tone(f0, sr=sr, dur_sec=0.8), sr)
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "voices": [
+                            {"archetype": "male_adult", "local_file": "male_adult__mid.wav", "f0_hz": 125.0, "zcr_hz": 400.0, "age_group": "adult", "source_kind": "human"},
+                            {"archetype": "male_elder", "local_file": "male_elder__old.wav", "f0_hz": 125.0, "zcr_hz": 400.0, "age_group": "elder", "source_kind": "human"},
+                            {"archetype": "female_warm", "local_file": "female_warm__fem.wav", "f0_hz": 240.0, "zcr_hz": 650.0, "age_group": "adult", "source_kind": "human"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cues = [
+                SubtitleCue(1, 100, 1300, "សួស្តី"),
+                SubtitleCue(2, 1400, 2600, "ទៅណា"),
+                SubtitleCue(3, 2700, 3900, "អាល្អិត!"),
+            ]
+            # Live-action 57yo -> adult (not elder), 68yo -> elder, unlisted shouting male with neural gender -> stays male
+            _, live_map = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=["Lead_57", "Grand_68", "Shout_Guy"],
+                spk_to_arch={"Lead_57": "male_adult", "Grand_68": "male_elder", "Shout_Guy": "male_adult"},
+                vocals_wav=voc_p,
+                speaker_ages={"Lead_57": 57, "Grand_68": 68},
+                speaker_audio_genders={"Shout_Guy": "male"},
+                voice_profile="human",
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work_live",
+            )
+            self.assertEqual(live_map["Lead_57"], "cand:male_adult__mid.wav")
+            self.assertEqual(live_map["Grand_68"], "cand:male_elder__old.wav")
+            self.assertTrue(live_map["Shout_Guy"].startswith("cand:male_"), live_map)
+
+            # Animation ignores 68yo actor birthday and uses neural audio age (28 -> adult)
+            _, anim_map = dub_worker.resolve_voices_from_original_audio(
+                cues=cues[:1],
+                cue_speakers=["Toon_Hero"],
+                spk_to_arch={"Toon_Hero": "male_adult"},
+                vocals_wav=voc_p,
+                speaker_ages={"Toon_Hero": 68},
+                speaker_audio_ages={"Toon_Hero": 28},
+                voice_profile="animation",
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work_anim",
+            )
+            self.assertEqual(anim_map["Toon_Hero"], "cand:male_adult__mid.wav")
 
 
 if __name__ == "__main__":

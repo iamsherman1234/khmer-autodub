@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -169,7 +171,7 @@ def suggest_archetype_for_credit(
     if tokens & {"elder", "grandpa", "grandfather", "grandma", "grandmother", "old", "professor", "dr", "doctor", "rinpoche"}:
         return "female_mature" if gender == "female" else "male_elder"
     if (tokens & {"commander", "general", "captain", "admiral", "king", "queen", "boss", "director"}) and (
-        eff_age is None or 16 <= eff_age <= 54
+        eff_age is None or 16 <= eff_age <= 64
     ):
         return "female_warrior" if gender == "female" else "male_commander"
 
@@ -179,14 +181,14 @@ def suggest_archetype_for_credit(
                 return "female_child"
             if eff_age <= 26:
                 return ("female_young", "female_soft")[order % 2]
-            if eff_age <= 52:
+            if eff_age <= 63:
                 return ("female_warm", "female_warrior", "female_soft")[order % 3]
             return ("female_mature", "female_warm")[order % 2]
         if eff_age <= 14:
             return "male_boy"
         if eff_age <= 25:
             return ("male_young", "male_brisk")[order % 2]
-        if eff_age <= 54:
+        if eff_age <= 64:
             return ("male_adult", "male_brisk", "male_gruff", "male_deep", "male_commander")[order % 5]
         return ("male_elder", "male_deep", "male_gruff")[order % 3]
 
@@ -250,15 +252,37 @@ class StremioAddonClient:
         tmdb_api_key: str | None = None,
         env_path: Path = DEFAULT_AUTODUB_ENV,
     ) -> None:
+        self.env_path = env_path
+        self._dynamic_env = addons is None
         self.addons = list(load_configured_addons(env_path) if addons is None else addons)
         self.addons_by_id = {a["id"]: a for a in self.addons}
+        self._env_sig = self._read_env_sig() if self._dynamic_env else None
         self.cinemeta_base = cinemeta_base.rstrip("/")
         self.tmdb_base = tmdb_base.rstrip("/")
         self.tmdb_api_key = tmdb_api_key
         self._meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._person_cache: dict[int, dict[str, Any]] = {}
 
+    def _read_env_sig(self) -> tuple[int, int] | None:
+        try:
+            if not self.env_path.exists():
+                return None
+            st = self.env_path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _refresh_addons_if_needed(self) -> None:
+        if not self._dynamic_env:
+            return
+        sig = self._read_env_sig()
+        if sig != self._env_sig:
+            self.addons = list(load_configured_addons(self.env_path))
+            self.addons_by_id = {a["id"]: a for a in self.addons}
+            self._env_sig = sig
+
     def list_presets(self) -> list[dict[str, str]]:
+        self._refresh_addons_if_needed()
         return [{"id": a["id"], "name": a["name"], "kind": a["kind"]} for a in self.addons]
 
     def _catalog_urls_for_source(
@@ -268,6 +292,7 @@ class StremioAddonClient:
         source: str,
         custom_url: str,
     ) -> list[tuple[str, str]]:
+        self._refresh_addons_if_needed()
         q_enc = urllib.parse.quote(query, safe="")
         urls: list[tuple[str, str]] = []
 
@@ -361,6 +386,7 @@ class StremioAddonClient:
         return items[:40]
 
     def _target_stream_addons(self, source: str, custom_url: str) -> list[tuple[str, str]]:
+        self._refresh_addons_if_needed()
         if source == "custom":
             base = normalize_addon_base(custom_url)
             return [("Custom Addon", base)]
@@ -391,11 +417,18 @@ class StremioAddonClient:
 
         def _query_one(src_name: str, base_url: str) -> tuple[str, list[dict[str, Any]], str]:
             url = f"{base_url.rstrip('/')}/stream/{clean_type}/{encoded_id}.json"
-            try:
-                data = _fetch_json(url, timeout=8.0)
-                return src_name, list(data.get("streams", []) or []), ""
-            except Exception as exc:
-                return src_name, [], str(exc)
+            for attempt in range(2):
+                try:
+                    data = _fetch_json(url, timeout=15.0)
+                    return src_name, list(data.get("streams", []) or []), ""
+                except urllib.error.HTTPError as exc:
+                    if exc.code in {502, 503, 504} and attempt == 0:
+                        time.sleep(0.5)
+                        continue
+                    return src_name, [], str(exc)
+                except Exception as exc:
+                    return src_name, [], str(exc)
+            return src_name, [], "upstream error"
 
         with ThreadPoolExecutor(max_workers=max(1, min(6, len(targets)))) as pool:
             futures = [pool.submit(_query_one, name, base) for name, base in targets]
@@ -465,9 +498,10 @@ class StremioAddonClient:
         self,
         media_id: str,
         media_type: str = "movie",
-        limit_cast: int = 16,
+        limit_cast: int = 40,
     ) -> dict[str, Any]:
         """Fetch live title metadata and actor/character cast from Cinemeta + TMDB."""
+        self._refresh_addons_if_needed()
         raw_id = media_id.strip()
         if not raw_id:
             raise ValueError("media_id is required")
@@ -575,17 +609,19 @@ class StremioAddonClient:
                     rel_raw = str(meta.get("releaseInfo") or meta.get("year") or "").strip()[:4]
                     release_year = int(rel_raw) if rel_raw.isdigit() else 2026
                     raw_cast = [c for c in (cred.get("cast") or [])[:limit_cast] if isinstance(c, dict)]
+                    genres_pre = [str(g) for g in (meta.get("genres") or []) if g]
+                    is_animation = "animation" in {g.lower() for g in genres_pre}
                     pids_to_fetch = list(
                         {
                             pid
-                            for c in raw_cast
+                            for c in raw_cast[:24]
                             if isinstance((pid := c.get("id")), int)
                             and not isinstance(pid, bool)
                             and pid > 0
                             and pid not in self._person_cache
                         }
                     )
-                    if pids_to_fetch:
+                    if pids_to_fetch and not is_animation:
                         def _fetch_person(pid: int) -> tuple[int, dict[str, Any]]:
                             purl = f"{self.tmdb_base}/person/{pid}?api_key={urllib.parse.quote(tmdb_key, safe='')}"
                             try:
@@ -610,14 +646,17 @@ class StremioAddonClient:
                         )
                         if gender == "unknown" and pinfo.get("gender") in gmap:
                             gender = gmap[pinfo["gender"]]
-                        bday = str(pinfo.get("birthday") or "")[:4]
-                        age: int | None = None
-                        if bday.isdigit():
-                            raw_age = release_year - int(bday)
-                            if 1 <= raw_age <= 105:
-                                age = raw_age
-                        if age is None:
-                            age = parse_character_age(character)
+                        if is_animation:
+                            age: int | None = parse_character_age(character)
+                        else:
+                            bday = str(pinfo.get("birthday") or "")[:4]
+                            age = None
+                            if bday.isdigit():
+                                raw_age = release_year - int(bday)
+                                if 1 <= raw_age <= 105:
+                                    age = raw_age
+                            if age is None:
+                                age = parse_character_age(character)
                         prof_path = str(c.get("profile_path") or "").strip()
                         order_val = int(c.get("order", idx))
                         cast_entries.append(

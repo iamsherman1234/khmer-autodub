@@ -179,6 +179,14 @@ class TestVoiceBankGenderGuard(unittest.TestCase):
         chosen, f0 = select_better_take("male_adult", "bad", 215.0, "good", 122.0)
         self.assertEqual((chosen, f0), ("good", 122.0))
 
+        # Direct cand: voices enforce both gender bounds and >=24% drift relative to ref_f0
+        deep_cand = "cand:male_deep__khddir_chineseb2.wav"
+        self.assertTrue(is_cue_f0_out_of_gender(deep_cand, 188.6, ref_f0=122.0))
+        self.assertTrue(is_cue_f0_out_of_gender(deep_cand, 156.0, ref_f0=122.0))
+        self.assertFalse(is_cue_f0_out_of_gender(deep_cand, 128.0, ref_f0=122.0))
+        chosen_c, f0_c = select_better_take(deep_cand, "drifted", 165.0, "locked", 126.0, ref_f0=122.0)
+        self.assertEqual((chosen_c, f0_c), ("locked", 126.0))
+
     def test_smart_bed_preserves_singing_vocals_in_songs_while_muting_dialogue(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -329,6 +330,53 @@ class TestStremioAddonClient(unittest.TestCase):
             suggest_archetype_for_credit("female", "Daughter", order=0, age=None),
             "female_child",
         )
+
+    def test_hot_reloads_env_addons_when_file_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "# PENGU_ADDON_URL=https://pengu.uk/%7B%22auth_token%22%3A%22tok%22%7D/manifest.json\n",
+                encoding="utf-8",
+            )
+            with patch.dict("os.environ", {}, clear=True):
+                client = StremioAddonClient(env_path=env_file)
+                self.assertNotIn("pengu", [p["id"] for p in client.list_presets()])
+
+                env_file.write_text(
+                    "PENGU_ADDON_URL=https://pengu.uk/%7B%22auth_token%22%3A%22tok%22%7D/manifest.json\n",
+                    encoding="utf-8",
+                )
+                self.assertIn("pengu", [p["id"] for p in client.list_presets()])
+                self.assertIn("pengu", client.addons_by_id)
+
+    def test_list_streams_retries_once_on_transient_503(self) -> None:
+        client = StremioAddonClient(
+            addons=({"id": "pengu", "name": "PenguPlay", "base_url": "https://pengu.local", "kind": "stream"},)
+        )
+        err_503 = urllib.error.HTTPError(
+            url="https://pengu.local/stream/movie/tt0133093.json",
+            code=503,
+            msg="Service Unavailable",
+            hdrs=None,
+            fp=None,
+        )
+        ok_resp = {
+            "streams": [
+                {"name": "2Peckle 1080p", "description": "WEB-DL", "url": "https://pengu.uk/play/ok123"}
+            ]
+        }
+        with (
+            patch("stremio_addon_client._fetch_json", side_effect=[err_503, ok_resp]) as mock_fetch,
+            patch("stremio_addon_client.time.sleep") as mock_sleep,
+        ):
+            payload = client.list_streams("tt0133093", source="pengu")
+
+        self.assertEqual(mock_fetch.call_count, 2)
+        self.assertEqual(mock_fetch.call_args.kwargs.get("timeout"), 15.0)
+        mock_sleep.assert_called_once_with(0.5)
+        self.assertEqual(payload["errors"], [])
+        self.assertEqual(len(payload["streams"]), 1)
+        self.assertEqual(payload["streams"][0]["url"], "https://pengu.uk/play/ok123")
 
 
 if __name__ == "__main__":

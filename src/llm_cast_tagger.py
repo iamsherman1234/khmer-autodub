@@ -136,7 +136,7 @@ def build_metadata_cast_context(
         "man", "woman", "boy", "girl", "king", "queen", "guard", "soldier",
     }
     token_genders: dict[str, set[str]] = {}
-    for entry in metadata_cast[:16]:
+    for entry in metadata_cast[:40]:
         if not isinstance(entry, dict):
             continue
         actor = str(entry.get("actor") or "").strip()
@@ -228,7 +228,7 @@ _SYSTEM_PROMPT = (
     f"Allowed voice archetypes: {', '.join(VALID_ARCHETYPES)}.\n"
     "Rules:\n"
     "- Use the EXACT canonical `Character_Name` key from Verified movie cast whenever a listed character speaks (e.g., Jin_Cheng, Saul_Durand, Ye_Wenjie) — NEVER substitute generic buckets like Scientist, Assistant, Man, or Woman for named cast.\n"
-    "- When [audio=SPK_X/archetype, F0Hz] acoustic hints are present, treat them as strong ground truth from the movie soundtrack: cues sharing the same SPK_X ID are almost always the SAME actor/character, and low male pitch (<155Hz) MUST be assigned to a male character while high female/child pitch (>205Hz) MUST be assigned to a female or child character unless overwhelming dialogue context proves otherwise.\n"
+    "- When [audio=SPK_X, male, age~47, 191Hz] acoustic hints are present, treat them as strong ground truth from a neural speech age+gender classifier: cues sharing the same SPK_X ID are almost always the SAME actor/character, and an explicit male, female, or child label (with age~N) MUST be respected unless overwhelming dialogue context proves otherwise. When [audio=SPK_X, 191Hz] omits gender, acoustic gender was uncertain — rely on Verified movie cast and dialogue context rather than guessing from pitch Hz alone (excited or shouting men can reach 180-210Hz).\n"
     "- For unnamed minor/background characters, use gender-specific role names inferred from [en: ...], pronouns (she/her/Mom/ម៉ែ/ម៉ាក់ vs he/him/Dad/ពុក/ប៉ា), and replies (e.g., Female_Guard, Old_Mother, Young_Woman, Male_Officer; a parent replying to 'Mom!' / 'ម៉ែ!' MUST use a female voice).\n"
     "- Rapid Q&A, interruptions, or cues marked `[dual-turn reply]` MUST switch speakers cleanly to the replying character unless context clearly proves the same person spoke twice.\n"
     "- Differentiate multiple same-gender characters with distinct archetypes "
@@ -460,6 +460,9 @@ def _match_acoustic_hint(cue: SubtitleCue, acoustic_diarize: dict | None) -> str
             best_idx = idx
     if not best_spk or best_overlap <= 0:
         return ""
+    cue_valid = acoustic_diarize.get("cue_valid")
+    if isinstance(cue_valid, list) and 0 <= best_idx < len(cue_valid) and not cue_valid[best_idx]:
+        return ""
     arch = s2a.get(best_spk, "")
     f0 = None
     if 0 <= best_idx < len(cue_f0_list) and cue_f0_list[best_idx] is not None:
@@ -476,6 +479,30 @@ def _match_acoustic_hint(cue: SubtitleCue, acoustic_diarize: dict | None) -> str
                 f0_hz = int(round(fv))
         except (TypeError, ValueError):
             f0_valid = False
+    speaker_gender_map = acoustic_diarize.get("speaker_gender")
+    if isinstance(speaker_gender_map, dict) and speaker_gender_map:
+        speaker_conf_map = acoustic_diarize.get("speaker_gender_conf") or {}
+        speaker_age_map = acoustic_diarize.get("speaker_age") or {}
+        g = str(speaker_gender_map.get(best_spk) or "").strip().lower()
+        try:
+            conf = float(speaker_conf_map.get(best_spk, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            conf = 0.0
+        age = speaker_age_map.get(best_spk)
+        if g in {"male", "female", "child"} and conf >= 0.65:
+            parts = [best_spk, g]
+            if age is not None:
+                try:
+                    parts.append(f"age~{int(round(float(age)))}")
+                except (TypeError, ValueError):
+                    pass
+            if f0_valid:
+                parts.append(f"{f0_hz}Hz")
+            return f" [audio={', '.join(parts)}]"
+        if f0_valid:
+            return f" [audio={best_spk}, {f0_hz}Hz]"
+        return f" [audio={best_spk}]"
+
     if arch and f0_valid:
         return f" [audio={best_spk}/{arch}, {f0_hz}Hz]"
     if arch:
@@ -604,7 +631,7 @@ def tag_cues_with_llm(
         known_items = sorted(
             ((k, v) for k, v in speaker_to_arch.items() if k != "SPK_Default"),
             key=lambda kv: -speaker_counts.get(kv[0], 0),
-        )[:20]
+        )[:40]
         if known_items:
             lines.append(f"Known cast so far: {json.dumps(dict(known_items), ensure_ascii=False)}")
         if lo > 0 and tagged_history:

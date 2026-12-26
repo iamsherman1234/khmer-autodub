@@ -401,7 +401,52 @@ class TestLlmCastTagger(unittest.TestCase):
             "speaker_to_archetype": {"SPK_3": "male_deep"},
         }
         self.assertEqual(_match_acoustic_hint(cue, ac_no_f0), " [audio=SPK_3/male_deep]")
-        self.assertIn("[audio=SPK_X/archetype, F0Hz]", _SYSTEM_PROMPT)
+        ac_invalid = dict(ac_with_f0, cue_valid=[False])
+        self.assertEqual(_match_acoustic_hint(cue, ac_invalid), "")
+        self.assertIn("age~47", _SYSTEM_PROMPT)
+
+        # Neural v3 confidence-gated hints: high confidence includes gender + age, uncertain omits gender
+        ac_neural_conf = {
+            "cues": [{"start_ms": 1000, "end_ms": 2500}],
+            "speakers": ["SPK_2"],
+            "speaker_to_archetype": {"SPK_2": "male_adult"},
+            "speaker_f0": {"SPK_2": 190.7},
+            "speaker_gender": {"SPK_2": "male"},
+            "speaker_gender_conf": {"SPK_2": 0.91},
+            "speaker_age": {"SPK_2": 47},
+            "cue_f0": [191.0],
+        }
+        self.assertEqual(_match_acoustic_hint(cue, ac_neural_conf), " [audio=SPK_2, male, age~47, 191Hz]")
+
+        ac_neural_uncertain = dict(ac_neural_conf, speaker_gender_conf={"SPK_2": 0.48})
+        self.assertEqual(_match_acoustic_hint(cue, ac_neural_uncertain), " [audio=SPK_2, 191Hz]")
+
+    def test_diarizer_classify_speaker_clusters_neural_overrides_f0(self) -> None:
+        import sys
+        from pathlib import Path
+        colab_dir = str(Path(__file__).resolve().parents[1] / "colab")
+        if colab_dir not in sys.path:
+            sys.path.insert(0, colab_dir)
+        import diarizer
+
+        # High-pitched male (191 Hz) + 68yo male must classify as male adult / male_elder (NOT female_young)
+        res = diarizer.classify_speaker_clusters(
+            final_speakers=["SPK_2", "SPK_2", "SPK_5", "SPK_5"],
+            pitches=[190.7, 192.0, 128.0, 130.0],
+            cue_gender_probs=[
+                (0.05, 0.92, 0.03),
+                (0.06, 0.90, 0.04),
+                (0.03, 0.95, 0.02),
+                (0.04, 0.94, 0.02),
+            ],
+            cue_ages=[46.0, 48.0, 68.0, 69.0],
+        )
+        self.assertEqual(res["speaker_gender"]["SPK_2"], "male")
+        self.assertGreaterEqual(res["speaker_gender_conf"]["SPK_2"], 0.9)
+        self.assertEqual(res["speaker_age"]["SPK_2"], 47)
+        self.assertTrue(res["speaker_to_archetype"]["SPK_2"].startswith("male_"), res["speaker_to_archetype"])
+        self.assertNotEqual(res["speaker_to_archetype"]["SPK_2"], "male_elder")
+        self.assertEqual(res["speaker_to_archetype"]["SPK_5"], "male_elder")
 
     def test_cast_plan_cache_separates_audio_guided_and_diarize_cache_hit(self) -> None:
         import argparse
@@ -475,7 +520,7 @@ class TestLlmCastTagger(unittest.TestCase):
 
             # _run_colab_diarize returns cached file without calling pool.allocate_session
             srt_digest = hashlib.sha256(srt.read_bytes() + b"|None").hexdigest()[:12]
-            diar_cache = cache_dir / f"diarize_vid123_{srt_digest}.json"
+            diar_cache = cache_dir / f"diarize_v3_vid123_{srt_digest}.json"
             diar_cache.write_text(json.dumps(ac, ensure_ascii=False), encoding="utf-8")
             fake_pool = MagicMock()
             fake_args = argparse.Namespace(
@@ -494,6 +539,25 @@ class TestLlmCastTagger(unittest.TestCase):
             )
             self.assertEqual(got["speaker_f0"]["SPK_0"], 125.0)
             fake_pool.allocate_session.assert_not_called()
+
+            # Incomplete diarize_v3 cache with empty speaker_gender {} must NOT be reused
+            ac_incomplete = dict(ac, speaker_gender={})
+            diar_cache.write_text(json.dumps(ac_incomplete, ensure_ascii=False), encoding="utf-8")
+            fake_pool2 = MagicMock()
+            fake_pool2.allocate_session.side_effect = RuntimeError("recompute_triggered")
+            with self.assertRaisesRegex(RuntimeError, "recompute_triggered"):
+                vrc._run_colab_diarize(
+                    audio_m4a=td / "a.m4a",
+                    srt_local=srt,
+                    max_seconds=None,
+                    vid_digest="vid123",
+                    pool=fake_pool2,
+                    args=fake_args,
+                    colab_proxy="",
+                    tmp_dir=td,
+                    cache_dir=cache_dir,
+                )
+            fake_pool2.allocate_session.assert_called_once()
 
 
 if __name__ == "__main__":

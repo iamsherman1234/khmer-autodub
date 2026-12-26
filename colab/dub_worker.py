@@ -104,18 +104,23 @@ _EXPLICIT_ADULT_ROLE_TOKENS = frozenset(
 )
 
 
-def _lookup_speaker_gender(spk: str, speaker_genders: dict[str, str] | None = None) -> str | None:
-    """Resolve locked speaker gender from TMDB cast metadata or explicit male/female title tokens."""
+def _lookup_speaker_gender(
+    spk: str,
+    speaker_genders: dict[str, str] | None = None,
+    allow_child: bool = False,
+) -> str | None:
+    """Resolve locked speaker gender from TMDB/audio cast metadata or explicit male/female title tokens."""
+    valid_vals = {"male", "female", "child"} if allow_child else {"male", "female"}
     norm_spk = re.sub(r"[^a-z0-9]+", " ", spk.lower()).strip()
     if speaker_genders:
         raw_exact = str(speaker_genders.get(spk) or "").strip().lower()
-        if raw_exact in {"male", "female"}:
+        if raw_exact in valid_vals:
             return raw_exact
         if norm_spk:
             spk_toks_norm = {t for t in norm_spk.split() if len(t) >= 3}
             for k, val in speaker_genders.items():
                 g = str(val or "").strip().lower()
-                if g not in {"male", "female"}:
+                if g not in valid_vals:
                     continue
                 nk = re.sub(r"[^a-z0-9]+", " ", str(k).lower()).strip()
                 if nk == norm_spk or (spk_toks_norm and (norm_spk in nk.split() or bool(spk_toks_norm & set(nk.split())))):
@@ -173,7 +178,7 @@ def reconcile_cast_with_vocal_pitch(
                         if clip.ndim > 1:
                             clip = clip.mean(axis=1)
                         rms = float(np.sqrt(np.mean(clip * clip)))
-                        if rms < 0.012:
+                        if rms < 0.002:
                             continue
                         if bg_fh is not None and s_idx + frames <= bg_total:
                             bg_fh.seek(s_idx)
@@ -184,7 +189,9 @@ def reconcile_cast_with_vocal_pitch(
                             snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
                         else:
                             snr_db = 12.0
-                        f0 = estimate_voice_f0(clip, v_sr)
+                        gain = min(0.10 / max(rms, 1e-6), 25.0)
+                        clip_norm = np.clip(clip * gain, -0.95, 0.95).astype(np.float32)
+                        f0 = estimate_voice_f0(clip_norm, v_sr)
                         dur_ms = int((frames / v_sr) * 1000.0)
                         if f0 is not None:
                             results.append((i, f0, dur_ms, snr_db))
@@ -221,7 +228,7 @@ def reconcile_cast_with_vocal_pitch(
                             continue
                         floats = _read_wave_mono(wf, s_idx, frames)
                         rms = math.sqrt(sum(x * x for x in floats) / max(1, len(floats)))
-                        if rms < 0.012:
+                        if rms < 0.002:
                             continue
                         if bg_wf is not None and s_idx + frames <= bg_total:
                             bg_floats = _read_wave_mono(bg_wf, s_idx, frames)
@@ -229,7 +236,9 @@ def reconcile_cast_with_vocal_pitch(
                             snr_db = 20.0 * math.log10((rms + 1e-6) / (bg_rms + 1e-6))
                         else:
                             snr_db = 12.0
-                        f0 = estimate_voice_f0(floats, v_sr)
+                        gain = min(0.10 / max(rms, 1e-6), 25.0)
+                        norm_floats = [max(-0.95, min(0.95, x * gain)) for x in floats]
+                        f0 = estimate_voice_f0(norm_floats, v_sr)
                         dur_ms = int((frames / v_sr) * 1000.0)
                         if f0 is not None:
                             results.append((i, f0, dur_ms, snr_db))
@@ -389,7 +398,7 @@ def _collect_speaker_slices(
                 clip_np = clip_np.mean(axis=1)
             n_samp = int(clip_np.size)
             rms = float(np.sqrt(np.mean(clip_np * clip_np))) if n_samp else 0.0
-            if rms < 0.010 or n_samp < int(v_sr * 0.45):
+            if rms < 0.002 or n_samp < int(v_sr * 0.45):
                 return
             if bg_obj is not None and getattr(bg_obj, "size", 0):
                 bg_np = bg_obj.mean(axis=1) if getattr(bg_obj, "ndim", 1) > 1 else bg_obj
@@ -402,7 +411,7 @@ def _collect_speaker_slices(
             clip_py: list[float] = clip_obj  # type: ignore[assignment]
             n_samp = len(clip_py)
             rms = _rms_of(clip_py)
-            if rms < 0.010 or n_samp < int(v_sr * 0.45):
+            if rms < 0.002 or n_samp < int(v_sr * 0.45):
                 return
             if bg_obj:
                 bg_py: list[float] = bg_obj  # type: ignore[assignment]
@@ -412,8 +421,13 @@ def _collect_speaker_slices(
                 snr_db = 12.0
             clip_store = clip_py
 
-        f0 = estimate_voice_f0(clip_store, v_sr)
-        zcr = estimate_voice_zcr_hz(clip_store, v_sr)
+        gain = min(0.10 / max(rms, 1e-6), 25.0)
+        if has_sf:
+            clip_for_feat: object = np.clip(clip_store * gain, -0.95, 0.95).astype(np.float32)  # type: ignore[operator]
+        else:
+            clip_for_feat = [max(-0.95, min(0.95, float(x) * gain)) for x in clip_store]  # type: ignore[union-attr]
+        f0 = estimate_voice_f0(clip_for_feat, v_sr)
+        zcr = estimate_voice_zcr_hz(clip_for_feat, v_sr)
         slices_by_spk.setdefault(spk, []).append(
             {
                 "clip": clip_store,
@@ -716,6 +730,8 @@ def resolve_voices_from_original_audio(
     locked_speakers: set[str] | list[str] | None = None,
     speaker_ages: dict[str, int] | None = None,
     speaker_genders: dict[str, str] | None = None,
+    speaker_audio_ages: dict[str, int] | None = None,
+    speaker_audio_genders: dict[str, str] | None = None,
     clone_actors: bool = False,
     voice_profile: str = "human",
     audio_lang: str = "",
@@ -726,7 +742,7 @@ def resolve_voices_from_original_audio(
     voice_bank_dir: Path | None = None,
     global_speaker_counts: dict[str, int] | None = None,
 ) -> tuple[list[str], dict[str, str]]:
-    """Match unlocked characters to Khmer Voice Bank by original F0/ZCR/age or clone clean actor composites."""
+    """Match unlocked characters to Khmer Voice Bank by original F0/ZCR/age/WavLM or clone clean actor composites."""
     try:
         import numpy as np
 
@@ -734,13 +750,22 @@ def resolve_voices_from_original_audio(
     except ImportError:
         has_np = False
 
+    reconcile_genders: dict[str, str] = {}
+    if speaker_audio_genders:
+        for k, v in speaker_audio_genders.items():
+            gv = str(v or "").strip().lower()
+            if gv in {"male", "female"}:
+                reconcile_genders[k] = gv
+    if speaker_genders:
+        reconcile_genders.update(speaker_genders)
+
     cue_speakers, spk_to_arch = reconcile_cast_with_vocal_pitch(
         cues=cues,
         cue_speakers=cue_speakers,
         spk_to_arch=spk_to_arch,
         vocals_wav=vocals_wav,
         locked_speakers=locked_speakers,
-        speaker_genders=speaker_genders,
+        speaker_genders=reconcile_genders or None,
         no_vocals_wav=no_vocals_wav,
     )
     new_speakers = list(cue_speakers)
@@ -895,38 +920,46 @@ def resolve_voices_from_original_audio(
         actor_f0 = float(statistics.median(f0s)) if f0s else None
         actor_zcr = float(statistics.median(zcrs)) if zcrs else None
         tmdb_age = _lookup_speaker_age(spk, speaker_ages)
+        audio_age = _lookup_speaker_age(spk, speaker_audio_ages)
+        audio_gender = _lookup_speaker_gender(spk, speaker_audio_genders, allow_child=True) if speaker_audio_genders else None
+        is_anim = str(voice_profile or "").strip().lower() == "animation"
+        eff_age = audio_age if is_anim else (tmdb_age if tmdb_age is not None else audio_age)
 
         low_spk = spk.lower()
         spk_toks = set(re.findall(r"[a-z]+", low_spk))
         verified_gender = _lookup_speaker_gender(spk, speaker_genders)
-        is_explicit_adult = bool(spk_toks & _EXPLICIT_ADULT_ROLE_TOKENS) and tmdb_age is None
+        is_explicit_adult = bool(spk_toks & _EXPLICIT_ADULT_ROLE_TOKENS) and eff_age is None
 
         is_fem = hint_arch.startswith("female_")
         if verified_gender in {"male", "female"}:
             is_fem = verified_gender == "female"
+        elif audio_gender in {"male", "female"}:
+            is_fem = audio_gender == "female"
         elif cur_val in {"auto_match", "clone_original"}:
             pick_f0 = gender_f0 if gender_f0 is not None else actor_f0
             if pick_f0 is not None:
                 is_fem = pick_f0 >= 185.0
-        elif not is_fem and gender_f0 is not None and gender_f0 >= 210.0 and hint_arch != "male_boy" and (tmdb_age is None or tmdb_age > 15):
+        elif not is_fem and gender_f0 is not None and gender_f0 >= 210.0 and hint_arch != "male_boy" and (eff_age is None or eff_age > 15):
             is_fem = True
         elif is_fem and gender_f0 is not None and gender_f0 <= 140.0:
             is_fem = False
         gender = "female" if is_fem else "male"
-        if (spk_toks & {"boy", "kid", "child", "girl"}) and (tmdb_age is None or tmdb_age <= 15):
+        if (spk_toks & {"boy", "kid", "child", "girl"}) and (eff_age is None or eff_age <= 15):
             target_age = "child" if (actor_f0 is None or actor_f0 >= 185.0) else "young"
+        elif audio_gender == "child" and not is_explicit_adult and (tmdb_age is None or tmdb_age <= 15):
+            target_age = "child"
         elif is_explicit_adult:
             target_age = "elder" if (hint_arch in {"male_elder", "female_mature"} or (spk_toks & {"elder", "grandpa", "grandfather", "grandma", "grandmother", "old"})) else "adult"
-        elif "young" in spk_toks and tmdb_age is None:
+        elif "young" in spk_toks and eff_age is None:
             target_age = "young"
         elif spk_toks & {"elder", "grandpa", "grandfather", "grandma", "grandmother", "rinpoche", "old"}:
             target_age = "elder"
-        elif tmdb_age is not None:
-            if tmdb_age <= 14:
+        elif eff_age is not None:
+            if eff_age <= 14:
                 target_age = "child"
-            elif tmdb_age <= 26:
+            elif eff_age <= 26:
                 target_age = "young"
-            elif tmdb_age >= 55:
+            elif eff_age >= 65:
                 target_age = "elder"
             else:
                 target_age = "adult"
@@ -1004,7 +1037,7 @@ def resolve_voices_from_original_audio(
             a_emb = actor_embs.get(spk)
             c_emb = cand_embs.get(fn)
             sim = cosine_similarity(a_emb, c_emb) if (a_emb and c_emb) else None
-            timbre_cost = 55.0 * (1.0 - sim) if sim is not None else 0.0
+            timbre_cost = 85.0 * (1.0 - sim) if sim is not None else 0.0
             style_bonus = -26.0 if c_arch == hint_arch else 0.0
             profile_bonus = -5.0 if c.get("source_kind") == voice_profile else 0.0
             c_region = str(c.get("style_region") or "").strip().lower()
@@ -1046,7 +1079,7 @@ def resolve_voices_from_original_audio(
         c_emb = cand_embs.get(chosen_fn)
         sim_txt = f", sim={cosine_similarity(a_emb, c_emb):.2f}" if (a_emb and c_emb) else ""
         log(
-            f"[cast-match] Matched '{spk}' (gender={gender}, age={tmdb_age or target_age}, F0={f0_txt}{sim_txt}) "
+            f"[cast-match] Matched '{spk}' (gender={gender}, age={eff_age or target_age}, F0={f0_txt}{sim_txt}) "
             f"-> cand:{chosen_fn} ({best_cand.get('archetype')}, {chosen_f0:.0f}Hz{reg_txt})"
         )
 
@@ -1303,13 +1336,13 @@ def refine_deliveries_from_original_audio(
             new_deliv = "whisper"
         elif delta_db >= 6.5 and (f0_ratio >= 1.16 or zcr_ratio >= 1.15):
             new_deliv = "shout"
-        elif (delta_db >= 4.5 and f0_ratio >= 1.04) or (
-            delta_db >= 3.5 and (f0_ratio >= 1.06 or zcr_ratio >= 1.12)
+        elif (delta_db >= 5.0 and f0_ratio >= 1.06) or (
+            delta_db >= 4.5 and f0_ratio >= 1.12 and zcr_ratio >= 1.12
         ):
             new_deliv = "angry"
         elif env_cv >= 0.85 and delta_db >= -2.0 and f0_spread >= 0.20:
             new_deliv = "laugh"
-        elif delta_db <= -4.5:
+        elif delta_db <= -6.5:
             new_deliv = "soft"
 
         if new_deliv != "normal":
@@ -2381,7 +2414,7 @@ def main() -> None:
     parser.add_argument("--style", default="Warm, clear movie dubbing voice, natural pace")
     parser.add_argument("--reference-wav", default=None)
     parser.add_argument("--steps", type=int, default=8)
-    parser.add_argument("--cfg", type=float, default=2.0)
+    parser.add_argument("--cfg", type=float, default=2.35)
     parser.add_argument("--separate", action="store_true", help="Use Demucs for M&E bed")
     parser.add_argument("--auto-clone", action="store_true", help="Clone actor voice per cue from separated vocals")
     parser.add_argument("--cast-diarize", action="store_true", help="Diarize speakers and lock native Khmer cast voices")
@@ -2546,6 +2579,8 @@ def main() -> None:
                 locked_speakers=cast_plan.get("locked_speakers"),
                 speaker_ages=cast_plan.get("speaker_ages"),
                 speaker_genders=cast_plan.get("speaker_genders"),
+                speaker_audio_ages=cast_plan.get("speaker_audio_ages"),
+                speaker_audio_genders=cast_plan.get("speaker_audio_genders"),
                 clone_actors=bool(args.clone_actors),
                 voice_profile=str(args.voice_profile or "human"),
                 audio_lang=str(args.audio_lang or "eng"),
@@ -2672,6 +2707,7 @@ def main() -> None:
     timeline = np.zeros(int(sr * (total_ms / 1000.0)) + sr, dtype=np.float32)
     dubbed_spans_ms: list[tuple[int, int]] = []
     music_lyric_spans_ms: list[tuple[int, int]] = []
+    ref_f0_cache: dict[str, float | None] = {}
 
     t_synth_start = time.perf_counter()
     for idx, (cue, window_ms) in enumerate(zip(cues, windows)):
@@ -2714,7 +2750,10 @@ def main() -> None:
                         or arch[4:]
                     )
                 else:
-                    p_wav, _p_text = cast_bank.get((arch, deliv_now)) or cast_bank[(arch, "normal")]
+                    if deliv_now == "soft" and (arch, "normal") in cast_bank:
+                        p_wav, _p_text = cast_bank[(arch, "normal")]
+                    else:
+                        p_wav, _p_text = cast_bank.get((arch, deliv_now)) or cast_bank[(arch, "normal")]
                 gen_text = spoken
                 gen_ref = p_wav
             else:
@@ -2732,22 +2771,40 @@ def main() -> None:
             )
             wav = trim_silence(wav, sr)
             if using_cast and arch and not arch.startswith("ref:") and len(wav) >= int(sr * 0.4):
+                ref_f0: float | None = None
+                if gen_ref:
+                    if gen_ref not in ref_f0_cache:
+                        try:
+                            rs, rsr = _read_wav_mono(Path(gen_ref))
+                            ref_f0_cache[gen_ref] = estimate_voice_f0(rs, rsr)
+                        except Exception:
+                            ref_f0_cache[gen_ref] = None
+                    ref_f0 = ref_f0_cache[gen_ref]
                 cue_f0 = estimate_voice_f0(wav, sr)
-                if is_cue_f0_out_of_gender(arch, cue_f0):
-                    retry_wav = trim_silence(
-                        tts_cache.generate(
-                            text=gen_text,
-                            reference_wav_path=gen_ref,
-                            cfg_value=min(3.0, float(cue_cfg) + 0.4),
-                            inference_timesteps=args.steps,
-                        ),
-                        sr,
-                    )
-                    retry_f0 = estimate_voice_f0(retry_wav, sr)
-                    wav, chosen_f0 = select_better_take(arch, wav, cue_f0, retry_wav, retry_f0)
+                if is_cue_f0_out_of_gender(arch, cue_f0, ref_f0=ref_f0):
+                    chosen_f0 = cue_f0
+                    for retry_boost in (0.35, 0.65):
+                        retry_cfg = min(3.2, float(cue_cfg) + retry_boost)
+                        retry_wav = trim_silence(
+                            tts_cache.generate(
+                                text=gen_text,
+                                reference_wav_path=gen_ref,
+                                cfg_value=retry_cfg,
+                                inference_timesteps=args.steps,
+                            ),
+                            sr,
+                        )
+                        retry_f0 = estimate_voice_f0(retry_wav, sr)
+                        wav, chosen_f0 = select_better_take(
+                            arch, wav, chosen_f0, retry_wav, retry_f0, ref_f0=ref_f0
+                        )
+                        if not is_cue_f0_out_of_gender(arch, chosen_f0, ref_f0=ref_f0):
+                            break
+                    ref_lbl = f"{ref_f0:.0f} Hz" if ref_f0 else "n/a"
+                    chosen_lbl = f"{chosen_f0:.0f} Hz" if chosen_f0 else "unvoiced"
                     log(
-                        f"[tts] Cue #{cue.index} ({arch}) F0={cue_f0:.0f} Hz drifted; "
-                        f"retried -> {f'{chosen_f0:.0f} Hz' if chosen_f0 else 'unvoiced'}"
+                        f"[tts] Cue #{cue.index} ({arch}) F0={cue_f0:.0f} Hz drifted "
+                        f"(ref={ref_lbl}); retried -> {chosen_lbl}"
                     )
             fitted = fit_cue_audio_array(
                 wav,

@@ -298,11 +298,15 @@ def make_handler(
             for ep in sorted(emo_root.glob("*.wav")):
                 stem_part, sep, emo_name = ep.stem.rpartition("__")
                 if sep and stem_part:
+                    try:
+                        ev = ep.stat().st_mtime_ns // 1_000_000
+                    except OSError:
+                        ev = 0
                     emo_by_stem.setdefault(stem_part, []).append(
                         {
                             "name": emo_name,
                             "file": ep.name,
-                            "url": f"/api/voice-bank/emotion/{urllib.parse.quote(ep.name, safe='')}",
+                            "url": f"/api/voice-bank/emotion/{urllib.parse.quote(ep.name, safe='')}?v={ev}",
                         }
                     )
 
@@ -329,6 +333,10 @@ def make_handler(
                     verified_count += 1
                 elif needs_check:
                     needs_check_count += 1
+                try:
+                    cv = cp.stat().st_mtime_ns // 1_000_000
+                except OSError:
+                    cv = 0
                 item = {
                     "name": cp.name,
                     "label": label,
@@ -343,7 +351,7 @@ def make_handler(
                     "needs_check": needs_check,
                     "hint": hint,
                     "pixeldrain_url": pd_lookup.get(cp.name, ""),
-                    "url": f"/api/voice-bank/file/{urllib.parse.quote(cp.name, safe='')}",
+                    "url": f"/api/voice-bank/file/{urllib.parse.quote(cp.name, safe='')}?v={cv}",
                     "assigned_to": sorted(assigned_lookup.get(cp.name, [])),
                 }
                 all_candidates.append(item)
@@ -357,13 +365,17 @@ def make_handler(
             cands = by_arch.get(arch, [])
             if active_path.is_file() or cands:
                 selected_cand = active_selections.get(arch, "")
+                try:
+                    av = active_path.stat().st_mtime_ns // 1_000_000 if active_path.is_file() else 0
+                except OSError:
+                    av = 0
                 entries.append(
                     {
                         "archetype": arch,
                         "active_file": active_name if active_path.is_file() else "",
                         "active_candidate": selected_cand,
                         "active_url": (
-                            f"/api/voice-bank/file/{urllib.parse.quote(active_name, safe='')}"
+                            f"/api/voice-bank/file/{urllib.parse.quote(active_name, safe='')}?v={av}"
                             if active_path.is_file()
                             else ""
                         ),
@@ -1002,9 +1014,54 @@ def make_handler(
                             emb_doc["vectors"].pop(cand, None)
                         emb_p.write_text(json.dumps(emb_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                         sels = _load_active_selections()
-                        changed_sels = {k: v for k, v in sels.items() if v != cand}
-                        if len(changed_sels) != len(sels):
-                            _save_active_selections(changed_sels)
+                        updated_sels: dict[str, str] = {}
+                        sels_changed = False
+                        replacement_by_arch: dict[str, str] = {}
+                        for arch_k, sel_fn in sels.items():
+                            if sel_fn == cand:
+                                sels_changed = True
+                                replacement = next(
+                                    (
+                                        str(v.get("local_file"))
+                                        for v in manifest["voices"]
+                                        if v.get("archetype") == arch_k and v.get("local_file")
+                                        and (cdir / str(v["local_file"])).is_file()
+                                    ),
+                                    "",
+                                )
+                                master_p = bank_dir / f"cast_{arch_k}__normal.wav"
+                                if replacement:
+                                    updated_sels[arch_k] = replacement
+                                    replacement_by_arch[arch_k] = replacement
+                                    shutil.copy2(cdir / replacement, master_p)
+                                else:
+                                    master_p.unlink(missing_ok=True)
+                            else:
+                                updated_sels[arch_k] = sel_fn
+                        if sels_changed:
+                            _save_active_selections(updated_sels)
+                        cand_arch = str((entry or {}).get("archetype") or cand[:-4].partition("__")[0])
+                        alias_fb = replacement_by_arch.get(cand_arch) or next(
+                            (
+                                str(v.get("local_file"))
+                                for v in manifest["voices"]
+                                if v.get("archetype") == cand_arch and v.get("local_file")
+                                and (cdir / str(v["local_file"])).is_file()
+                            ),
+                            "",
+                        )
+                        if alias_fb:
+                            aliases[cand] = alias_fb
+                            for k, v in list(aliases.items()):
+                                if v == cand:
+                                    aliases[k] = alias_fb
+                        else:
+                            aliases = {k: v for k, v in aliases.items() if k != cand and v != cand}
+                        aliases = {k: v for k, v in aliases.items() if k != v}
+                        alias_p.write_text(
+                            json.dumps(aliases, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                            encoding="utf-8",
+                        )
                         _purge_vb_cache()
                         return self._send_json(200, {"ok": True, "action": action, "deleted": cand, "moved_emotions": moved_emos})
 
@@ -1069,6 +1126,9 @@ def make_handler(
                                 }
                                 if updated_sels != {str(k): str(v) for k, v in raw_sels.items() if str(k) in VALID_ARCHETYPES and str(v).endswith(".wav")}:
                                     _save_active_selections(updated_sels)
+                                for arch_k, sel_fn in updated_sels.items():
+                                    if sel_fn == new_name:
+                                        shutil.copy2(cdir / new_name, bank_dir / f"cast_{arch_k}__normal.wav")
 
                     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
                     if entry is None:
