@@ -2927,6 +2927,8 @@ def main() -> None:
             v_args = ["-c:v", "copy"]
 
         trim_args = ["-t", str(args.max_seconds)] if args.max_seconds is not None else []
+        srt_p = Path(args.srt)
+        has_srt = srt_p.is_file() and srt_p.stat().st_size > 0
         mux_cmd = [
             "ffmpeg",
             "-y",
@@ -2936,19 +2938,59 @@ def main() -> None:
             str(bed_wav),
             "-i",
             str(dub_voice_wav),
-            "-filter_complex",
-            filter_complex,
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
-            *trim_args,
-            *v_args,
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
         ]
+        if has_srt:
+            mux_cmd.extend(["-i", str(srt_p)])
+        mux_cmd.extend(
+            [
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "0:v:0",
+                "-map",
+                "[aout]",
+                "-map",
+                "0:a:0?",
+            ]
+        )
+        if has_srt:
+            mux_cmd.extend(["-map", "3:0"])
+        mux_cmd.extend(trim_args)
+        mux_cmd.extend(v_args)
+        mux_cmd.extend(
+            [
+                "-c:a:0",
+                "aac",
+                "-b:a:0",
+                "192k",
+                "-metadata:s:a:0",
+                "language=khm",
+                "-metadata:s:a:0",
+                "title=Khmer Dub",
+                "-disposition:a:0",
+                "default",
+                "-c:a:1",
+                "aac" if is_mp4 else "copy",
+                *(["-b:a:1", "192k", "-ac:a:1", "2"] if is_mp4 else []),
+                "-metadata:s:a:1",
+                "title=Original",
+                "-disposition:a:1",
+                "0",
+            ]
+        )
+        if has_srt:
+            mux_cmd.extend(
+                [
+                    "-c:s",
+                    "mov_text" if is_mp4 else "srt",
+                    "-metadata:s:s:0",
+                    "language=khm",
+                    "-metadata:s:s:0",
+                    "title=Khmer",
+                    "-disposition:s:0",
+                    "default",
+                ]
+            )
         if is_mp4:
             mux_cmd.extend(["-movflags", "+faststart"])
         mux_cmd.append(str(out_path))

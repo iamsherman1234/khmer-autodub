@@ -142,6 +142,19 @@ const I18N = {
     'q.terminal_logs': 'Terminal Logs',
     'q.btn_cancel': 'Cancel',
     'q.btn_retry': 'Retry',
+    'q.btn_delete': 'Delete',
+    'q.btn_clear_failed': 'Clear Failed',
+    'q.btn_clear_history': 'Clear History',
+    'q.btn_reset_db': 'Reset DB',
+    'q.confirm_del_title': 'Delete Job',
+    'q.confirm_del_msg': 'Delete "{title}" from the queue database?',
+    'q.confirm_del_active_msg': 'Stop and delete active job "{title}"?',
+    'q.confirm_clear_failed_msg': 'Delete {n} failed/cancelled job(s) from history?',
+    'q.confirm_clear_history_msg': 'Delete all {n} finished job(s) (completed + failed)? Active/queued jobs remain untouched.',
+    'q.confirm_reset_db_msg': 'Reset the entire queue database ({n} job(s) + saved series cast mappings)? Any running jobs will be stopped.',
+    'q.toast_deleted': 'Deleted job',
+    'q.toast_cleared': 'Deleted {n} job(s)',
+    'q.toast_nothing_to_clear': 'Nothing matching to delete',
     'state.QUEUED': 'QUEUED',
     'state.COMPLETED': 'COMPLETED',
     'state.FAILED': 'FAILED',
@@ -324,6 +337,19 @@ const I18N = {
     'q.terminal_logs': 'កំណត់ហេតុ Terminal',
     'q.btn_cancel': 'បោះបង់',
     'q.btn_retry': 'សាកល្បងម្តងទៀត',
+    'q.btn_delete': 'លុប',
+    'q.btn_clear_failed': 'លុបការងារបរាជ័យ',
+    'q.btn_clear_history': 'លុបប្រវត្តិ',
+    'q.btn_reset_db': 'សម្អាតទិន្នន័យទាំងអស់',
+    'q.confirm_del_title': 'លុបការងារ',
+    'q.confirm_del_msg': 'លុប "{title}" ចេញពីទិន្នន័យជួរឬ?',
+    'q.confirm_del_active_msg': 'បញ្ឈប់ និងលុបការងារកំពុងដំណើរការ "{title}" ឬ?',
+    'q.confirm_clear_failed_msg': 'លុបការងារបរាជ័យ/បោះបង់ចំនួន {n} ចេញពីប្រវត្តិឬ?',
+    'q.confirm_clear_history_msg': 'លុបប្រវត្តិការងារដែលចប់ទាំង {n} ឬ? ការងារកំពុងដំណើរការមិនប៉ះពាល់ទេ។',
+    'q.confirm_reset_db_msg': 'សម្អាតមូលដ្ឋានទិន្នន័យទាំងអស់ ({n} ការងារ + តួអង្គរឿងភាគដែលបានរក្សាទុក) ឬ? ការងារកំពុងដំណើរការនឹងត្រូវបញ្ឈប់។',
+    'q.toast_deleted': 'បានលុបការងារ',
+    'q.toast_cleared': 'បានលុប {n} ការងារ',
+    'q.toast_nothing_to_clear': 'គ្មានទិន្នន័យត្រូវលុបទេ',
     'state.QUEUED': 'ក្នុងជួររង់ចាំ',
     'state.COMPLETED': 'បានបញ្ចប់',
     'state.FAILED': 'បរាជ័យ',
@@ -1187,6 +1213,69 @@ async function jobAction(id, action) {
   loadJobs();
 }
 
+function confirmDeleteJob(id) {
+  const job = (lastJobsData || []).find(j => j.id === id);
+  const title = job ? job.title : id;
+  const isActive = job ? ACTIVE_STATES.includes(job.state) : false;
+  const msgKey = isActive ? 'q.confirm_del_active_msg' : 'q.confirm_del_msg';
+  askConfirm(t('q.confirm_del_title'), t(msgKey, { title }), async () => {
+    const res = await fetch('/api/jobs/' + encodeURIComponent(id) + '/delete', { method: 'POST' });
+    if (res.ok) {
+      openLogs.delete(id);
+      toast(t('q.toast_deleted'), 'ok');
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast('Error: ' + (data.error || res.status), 'err');
+    }
+    loadJobs(true);
+  }, t('q.btn_delete'));
+}
+
+function confirmClearJobs(scope) {
+  const jobs = lastJobsData || [];
+  const failCount = jobs.filter(j => ['FAILED', 'CANCELLED'].includes(j.state)).length;
+  const finishedCount = jobs.filter(j => ['COMPLETED', 'FAILED', 'CANCELLED'].includes(j.state)).length;
+  if (scope === 'failed' && failCount === 0) {
+    toast(t('q.toast_nothing_to_clear'), 'warn');
+    return;
+  }
+  if (scope === 'history' && finishedCount === 0) {
+    toast(t('q.toast_nothing_to_clear'), 'warn');
+    return;
+  }
+  let title = t('q.btn_clear_history');
+  let msg = t('q.confirm_clear_history_msg', { n: finishedCount });
+  let okLabel = t('q.btn_clear_history');
+  if (scope === 'failed') {
+    title = t('q.btn_clear_failed');
+    msg = t('q.confirm_clear_failed_msg', { n: failCount });
+    okLabel = t('q.btn_clear_failed');
+  } else if (scope === 'all') {
+    title = t('q.btn_reset_db');
+    msg = t('q.confirm_reset_db_msg', { n: jobs.length });
+    okLabel = t('q.btn_reset_db');
+  }
+  askConfirm(title, msg, async () => {
+    const res = await fetch('/api/jobs/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      if (Array.isArray(data.deleted_ids)) {
+        data.deleted_ids.forEach(id => openLogs.delete(id));
+      } else if (scope === 'all') {
+        openLogs.clear();
+      }
+      toast(t('q.toast_cleared', { n: data.deleted_jobs || 0 }), 'ok');
+    } else {
+      toast('Error: ' + (data.error || res.status), 'err');
+    }
+    loadJobs(true);
+  }, okLabel);
+}
+
 const ACTIVE_STATES = ['QUEUED', 'TRANSCRIBING', 'TRANSLATING_SUB', 'TAGGING', 'DUBBING', 'MUXING', 'UPLOADING'];
 
 function renderJobsList() {
@@ -1216,6 +1305,10 @@ function renderJobsList() {
   document.getElementById('qKpiQueued').textContent = String(queuedCount);
   document.getElementById('qKpiDone').textContent = String(doneCount);
   document.getElementById('qKpiFail').textContent = String(failCount);
+  const btnCF = document.getElementById('btnClearFailed');
+  const btnCH = document.getElementById('btnClearHistory');
+  if (btnCF) btnCF.disabled = failCount === 0;
+  if (btnCH) btnCH.disabled = (doneCount + failCount) === 0;
 
   const badge = document.getElementById('navQueueBadge');
   const pendingTotal = activeCount + queuedCount;
@@ -1272,6 +1365,7 @@ function renderJobsList() {
           ${j.pixeldrain_direct ? `<button type="button" class="ghost sm" onclick='copyText(${JSON.stringify(j.pixeldrain_direct)}, ${JSON.stringify(t('q.direct_url'))})'>${esc(t('q.copy_direct'))}</button>` : ''}
           ${ACTIVE_STATES.includes(j.state) ? `<button type="button" class="danger sm" onclick="jobAction('${esc(j.id)}','cancel')">${esc(t('q.btn_cancel'))}</button>` : ''}
           ${['FAILED', 'CANCELLED'].includes(j.state) ? `<button type="button" class="sec sm" onclick="jobAction('${esc(j.id)}','retry')">${esc(t('q.btn_retry'))}</button>` : ''}
+          <button type="button" class="ghost sm" style="color:#fda4af;" onclick="confirmDeleteJob('${esc(j.id)}')">${esc(t('q.btn_delete'))}</button>
         </div>
         ${j.log_tail ? `<details data-job-id="${esc(j.id)}" ${isOpen ? 'open' : ''} ontoggle="if(this.open)openLogs.add('${esc(j.id)}');else openLogs.delete('${esc(j.id)}');" style="margin-top:10px;"><summary class="meta" style="cursor:pointer;">${esc(t('q.terminal_logs'))}</summary><pre>${esc(j.log_tail)}</pre></details>` : ''}
       </div>
@@ -2085,6 +2179,9 @@ function wireEvents() {
   document.getElementById('btnAutosubSearch').onclick = () => loadAutosub();
   document.getElementById('btnPreviewCast').onclick = () => previewCast();
   document.getElementById('jobForm').onsubmit = submitJob;
+  document.getElementById('btnClearFailed').onclick = () => confirmClearJobs('failed');
+  document.getElementById('btnClearHistory').onclick = () => confirmClearJobs('history');
+  document.getElementById('btnResetDb').onclick = () => confirmClearJobs('all');
   document.getElementById('btnRefreshJobs').onclick = () => loadJobs(true);
   document.getElementById('btnRefreshVoices').onclick = () => loadVoiceBank();
   document.getElementById('btnCheckLiveGpus').onclick = () => loadColabPool(true);

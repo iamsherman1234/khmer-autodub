@@ -16,6 +16,7 @@ from pathlib import Path
 
 from autosub_client import AutosubClient
 from colab_pool import PAID_ONLY_GPUS, ColabPool
+from env_utils import read_env_value
 from job_store import JobStore
 from stremio_addon_client import StremioAddonClient, split_media_base_and_episode
 from vps_run_colab import DEFAULT_COLAB_BIN
@@ -23,6 +24,20 @@ from vps_run_colab import DEFAULT_COLAB_BIN
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT_DIR / "build" / "jobs"
 RUNNER_PATH = ROOT_DIR / "src" / "vps_run_colab.py"
+DEFAULT_MAX_WORKERS = 2
+
+
+def _resolve_max_workers(explicit: int | None = None) -> int:
+    raw: object = explicit
+    if raw is None:
+        raw = os.environ.get("DUB_QUEUE_WORKERS") or read_env_value(
+            "DUB_QUEUE_WORKERS", ROOT_DIR / ".env"
+        )
+    try:
+        val = int(str(raw).strip()) if raw not in (None, "") else DEFAULT_MAX_WORKERS
+    except ValueError:
+        val = DEFAULT_MAX_WORKERS
+    return max(1, min(4, val))
 
 _TTS_PROGRESS_RE = re.compile(r"\[tts\]\s+Synthesized\s+(\d+)/(\d+)\s+cues")
 _CAST_MAP_RE = re.compile(r"\[(?:llm-cast|cast|diarize)\].*?(\{.*\})")
@@ -48,7 +63,7 @@ def _safe_slug(text: str) -> str:
 
 
 class DubQueueWorker:
-    """Single-worker queue processor running Colab T4 dub jobs sequentially."""
+    """Multi-worker queue processor running Colab dub jobs concurrently."""
 
     def __init__(
         self,
@@ -57,27 +72,36 @@ class DubQueueWorker:
         autosub: AutosubClient | None = None,
         colab_pool: ColabPool | None = None,
         colab_bin: str = DEFAULT_COLAB_BIN,
+        max_workers: int | None = None,
     ) -> None:
         self.store = store
         self.poll_interval = poll_interval
         self.autosub = autosub
         self.pool = colab_pool or ColabPool()
         self.colab_bin = colab_bin
+        self.max_workers = _resolve_max_workers(max_workers)
         self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._active_proc: subprocess.Popen[str] | None = None
-        self._active_job_id: str | None = None
+        self._threads: list[threading.Thread] = []
+        self._active_procs: dict[str, subprocess.Popen[str]] = {}
         self._lock = threading.Lock()
 
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop_event.clear()
-        self._thread = threading.Thread(target=self._loop, daemon=True, name="dub-queue-worker")
-        self._thread.start()
+        with self._lock:
+            self._threads = [t for t in self._threads if t.is_alive()]
+            if self._threads:
+                return
+            self._stop_event.clear()
+            for idx in range(self.max_workers):
+                t = threading.Thread(
+                    target=self._loop,
+                    daemon=True,
+                    name=f"dub-queue-worker-{idx + 1}",
+                )
+                self._threads.append(t)
+                t.start()
 
-    def _terminate_active_proc(self) -> None:
-        proc = self._active_proc
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen[str] | None) -> None:
         if not proc or proc.poll() is not None:
             return
         try:
@@ -88,14 +112,27 @@ class DubQueueWorker:
     def stop(self) -> None:
         self._stop_event.set()
         with self._lock:
-            self._terminate_active_proc()
-        if self._thread:
-            self._thread.join(timeout=5.0)
+            procs = list(self._active_procs.values())
+            threads = list(self._threads)
+        for proc in procs:
+            self._terminate_proc(proc)
+        for t in threads:
+            t.join(timeout=5.0)
+        with self._lock:
+            self._threads = [t for t in self._threads if t.is_alive()]
 
     def cancel_if_active(self, job_id: str) -> None:
         with self._lock:
-            if self._active_job_id == job_id:
-                self._terminate_active_proc()
+            proc = self._active_procs.get(job_id)
+        self._terminate_proc(proc)
+
+    def cancel_all_active(self) -> list[str]:
+        """Terminate all currently running worker subprocesses and return their job IDs."""
+        with self._lock:
+            items = list(self._active_procs.items())
+        for _jid, proc in items:
+            self._terminate_proc(proc)
+        return [jid for jid, _proc in items]
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
@@ -114,9 +151,6 @@ class DubQueueWorker:
         tail: deque[str] = deque(maxlen=250)
         pixeldrain_id = ""
         pixeldrain_url = ""
-
-        with self._lock:
-            self._active_job_id = job_id
 
         try:
             autosub_key = str(job.get("autosub_key") or "").strip()
@@ -143,7 +177,7 @@ class DubQueueWorker:
 
                 def _is_cancelled() -> bool:
                     latest = self.store.get(job_id)
-                    return self._stop_event.is_set() or bool(latest and latest["state"] == "CANCELLED")
+                    return self._stop_event.is_set() or latest is None or latest["state"] == "CANCELLED"
 
                 self.store.update(job_id, state="TRANSLATING_SUB")
                 autosub_key = client.ensure_khmer_subtitle(
@@ -161,7 +195,7 @@ class DubQueueWorker:
                 )
 
             latest = self.store.get(job_id)
-            if self._stop_event.is_set() or (latest and latest["state"] == "CANCELLED"):
+            if self._stop_event.is_set() or latest is None or latest["state"] == "CANCELLED":
                 return
 
             requested_gpu = str(job.get("gpu") or "T4").strip().upper() or "T4"
@@ -239,7 +273,12 @@ class DubQueueWorker:
                 start_new_session=True,
             )
             with self._lock:
-                self._active_proc = proc
+                self._active_procs[job_id] = proc
+            latest_after_spawn = self.store.get(job_id)
+            if self._stop_event.is_set() or (
+                latest_after_spawn is None or latest_after_spawn["state"] == "CANCELLED"
+            ):
+                self._terminate_proc(proc)
 
             assert proc.stdout is not None
             cur_state = str(job.get("state") or "")
@@ -336,7 +375,7 @@ class DubQueueWorker:
 
             rc = proc.wait()
             latest = self.store.get(job_id)
-            if latest and latest["state"] == "CANCELLED":
+            if latest is None or latest["state"] == "CANCELLED":
                 if requested_paid_gpu and ran_on_paid_gpu and not self._stop_event.is_set():
                     self._maybe_auto_disconnect_paid(job_id, tail, pinned_account=pinned_account)
                 return
@@ -370,13 +409,12 @@ class DubQueueWorker:
                 self._maybe_auto_disconnect_paid(job_id, tail, pinned_account=pinned_account)
         except Exception as exc:
             latest = self.store.get(job_id)
-            if latest and latest["state"] == "CANCELLED":
+            if latest is None or latest["state"] == "CANCELLED":
                 return
             self.store.update(job_id, state="FAILED", error=str(exc)[:400], log_tail="\n".join(tail))
         finally:
             with self._lock:
-                self._active_proc = None
-                self._active_job_id = None
+                self._active_procs.pop(job_id, None)
             time.sleep(0.2)
 
     def _maybe_auto_disconnect_paid(

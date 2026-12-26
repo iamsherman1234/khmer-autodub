@@ -20,6 +20,121 @@ BROWSER_UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 )
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+\d+-\d+/(\d+)", re.IGNORECASE)
+MP4_SAFE_AUDIO_CODECS = frozenset({"aac", "mp3", "alac"})
+MUX_TEXT_SUB_CODECS = frozenset({"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"})
+_ISO2_TO_ISO3 = {
+    "en": "eng",
+    "hi": "hin",
+    "zh": "zho",
+    "ko": "kor",
+    "ja": "jpn",
+    "th": "tha",
+    "fr": "fra",
+    "es": "spa",
+    "km": "khm",
+    "kh": "khm",
+    "chi": "zho",
+    "fre": "fra",
+}
+
+
+def _norm_lang3(raw: str | None, default: str = "und") -> str:
+    clean = str(raw or "").strip().lower()
+    if not clean or clean in {"auto", "und"}:
+        return default
+    if clean in _ISO2_TO_ISO3:
+        return _ISO2_TO_ISO3[clean]
+    if len(clean) == 3 and clean.isalpha():
+        return clean
+    if len(clean) >= 2 and clean[:2] in _ISO2_TO_ISO3:
+        return _ISO2_TO_ISO3[clean[:2]]
+    return default
+
+
+def probe_selected_audio_stream(
+    media_path: Path, audio_lang: str | None = None
+) -> dict[str, str] | None:
+    """Return metadata for the preferred original audio stream, or None if unavailable."""
+    try:
+        raw = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=index,codec_name:stream_tags=language,title",
+                "-of",
+                "json",
+                str(media_path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        streams = json.loads(raw).get("streams") or []
+    except Exception:
+        return None
+    if not streams:
+        return None
+    target = (audio_lang or "").strip().lower()
+    chosen = None
+    if target and target not in {"auto", "und"}:
+        for s in streams:
+            lang = str((s.get("tags") or {}).get("language", "")).strip().lower()
+            if lang == target or (len(target) >= 2 and lang.startswith(target[:2])):
+                chosen = s
+                break
+    if chosen is None:
+        chosen = streams[0]
+    tags = chosen.get("tags") or {}
+    return {
+        "map": f"0:{chosen['index']}",
+        "codec": str(chosen.get("codec_name") or "").strip().lower(),
+        "language": str(tags.get("language") or "").strip().lower(),
+        "title": str(tags.get("title") or "").strip(),
+    }
+
+
+def probe_embedded_text_subtitles(media_path: Path) -> list[dict[str, str]]:
+    """Return embedded text subtitle streams eligible for MP4 mov_text muxing."""
+    try:
+        raw = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "s",
+                "-show_entries",
+                "stream=index,codec_name:stream_tags=language,title",
+                "-of",
+                "json",
+                str(media_path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        streams = json.loads(raw).get("streams") or []
+    except Exception:
+        return []
+    out: list[dict[str, str]] = []
+    for s in streams:
+        if not isinstance(s, dict) or "index" not in s:
+            continue
+        codec = str(s.get("codec_name") or "").strip().lower()
+        if codec not in MUX_TEXT_SUB_CODECS:
+            continue
+        tags = s.get("tags") or {}
+        out.append(
+            {
+                "map": f"0:{s['index']}",
+                "codec": codec,
+                "language": str(tags.get("language") or "").strip().lower(),
+                "title": str(tags.get("title") or "").strip(),
+            }
+        )
+    return out
 
 
 def probe_duration_s(media_path: Path) -> float:
@@ -271,12 +386,45 @@ def encode_mux_mp4(
     max_seconds: float | None = None,
     max_bytes: int | None = None,
     prefer_nvenc: bool = True,
+    *,
+    orig_audio_lang: str = "eng",
+    khmer_srt_path: Path | None = None,
+    orig_srt_path: Path | None = None,
+    orig_sub_lang: str = "eng",
 ) -> str:
-    """Encode source video + dubbed audio into browser-ready H.264 MP4 using T4 NVENC."""
+    """Encode video with Khmer dub + original audio and Khmer + original subtitles using T4 NVENC."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     raw_dur = probe_duration_s(video_path)
     dur_s = min(raw_dur, max_seconds) if (max_seconds is not None and raw_dur > 0) else raw_dur
     trim_args = ["-t", str(max_seconds)] if max_seconds is not None else []
+
+    orig_a = probe_selected_audio_stream(video_path, orig_audio_lang)
+    a1_lang = _norm_lang3(orig_audio_lang, default=_norm_lang3((orig_a or {}).get("language"), "und"))
+    has_km_srt = (
+        khmer_srt_path is not None
+        and khmer_srt_path.is_file()
+        and khmer_srt_path.stat().st_size > 0
+    )
+    has_orig_srt = (
+        orig_srt_path is not None
+        and orig_srt_path.is_file()
+        and orig_srt_path.stat().st_size > 0
+    )
+    s_orig_lang = _norm_lang3(orig_sub_lang, default=a1_lang)
+
+    raw_emb_subs = probe_embedded_text_subtitles(video_path)
+    emb_subs: list[dict[str, str]] = []
+    for sub in raw_emb_subs:
+        sl = (sub.get("language") or "").strip().lower()
+        sl3 = _norm_lang3(sl, "und")
+        if has_km_srt and (sl.startswith("kh") or sl.startswith("km") or sl3 == "khm"):
+            continue
+        if has_orig_srt:
+            if sl3 == s_orig_lang and s_orig_lang != "und":
+                continue
+            if sl in {"", "und"} and s_orig_lang == "eng":
+                continue
+        emb_subs.append(sub)
 
     attempts: list[tuple[str, list[str], list[str]]] = []
     if prefer_nvenc and probe_nvenc_support():
@@ -304,10 +452,9 @@ def encode_mux_mp4(
         )
     )
 
-    used_enc = ""
-    last_exc: Exception | None = None
-    for enc_name, pre_args, v_args in attempts:
-        out_path.unlink(missing_ok=True)
+    def _build_mux_cmd(
+        pre_args: list[str], v_args: list[str], use_emb_subs: list[dict[str, str]]
+    ) -> list[str]:
         cmd = [
             "ffmpeg",
             "-y",
@@ -316,29 +463,127 @@ def encode_mux_mp4(
             str(video_path),
             "-i",
             str(dub_audio_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            *trim_args,
-            *v_args,
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-            "-nostats",
-            "-progress",
-            "pipe:1",
-            str(out_path),
         ]
+        next_idx = 2
+        km_sub_idx: int | None = None
+        orig_sub_idx: int | None = None
+        if has_km_srt and khmer_srt_path is not None:
+            cmd.extend(["-i", str(khmer_srt_path)])
+            km_sub_idx = next_idx
+            next_idx += 1
+        if has_orig_srt and orig_srt_path is not None:
+            cmd.extend(["-i", str(orig_srt_path)])
+            orig_sub_idx = next_idx
+            next_idx += 1
+
+        cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+        if orig_a is not None:
+            cmd.extend(["-map", orig_a["map"]])
+
+        sub_meta: list[str] = []
+        sub_out_idx = 0
+        if km_sub_idx is not None:
+            cmd.extend(["-map", f"{km_sub_idx}:0"])
+            sub_meta.extend(
+                [
+                    f"-metadata:s:s:{sub_out_idx}",
+                    "language=khm",
+                    f"-metadata:s:s:{sub_out_idx}",
+                    "title=Khmer",
+                    f"-disposition:s:{sub_out_idx}",
+                    "default",
+                ]
+            )
+            sub_out_idx += 1
+        if orig_sub_idx is not None:
+            cmd.extend(["-map", f"{orig_sub_idx}:0"])
+            sub_meta.extend(
+                [
+                    f"-metadata:s:s:{sub_out_idx}",
+                    f"language={s_orig_lang}",
+                    f"-metadata:s:s:{sub_out_idx}",
+                    "title=Original",
+                    f"-disposition:s:{sub_out_idx}",
+                    "0",
+                ]
+            )
+            sub_out_idx += 1
+        for es in use_emb_subs:
+            cmd.extend(["-map", es["map"]])
+            es_lang = _norm_lang3(es.get("language"), "und")
+            es_title = (es.get("title") or "Original").replace("=", " ")
+            sub_meta.extend(
+                [
+                    f"-metadata:s:s:{sub_out_idx}",
+                    f"language={es_lang}",
+                    f"-metadata:s:s:{sub_out_idx}",
+                    f"title={es_title}",
+                    f"-disposition:s:{sub_out_idx}",
+                    "0",
+                ]
+            )
+            sub_out_idx += 1
+
+        cmd.extend(trim_args)
+        cmd.extend(v_args)
+        cmd.extend(
+            [
+                "-c:a:0",
+                "copy",
+                "-metadata:s:a:0",
+                "language=khm",
+                "-metadata:s:a:0",
+                "title=Khmer Dub",
+                "-disposition:a:0",
+                "default",
+            ]
+        )
+        if orig_a is not None:
+            if orig_a["codec"] in MP4_SAFE_AUDIO_CODECS:
+                cmd.extend(["-c:a:1", "copy"])
+            else:
+                cmd.extend(["-c:a:1", "aac", "-b:a:1", "192k", "-ac:a:1", "2"])
+            cmd.extend(
+                [
+                    "-metadata:s:a:1",
+                    f"language={a1_lang}",
+                    "-metadata:s:a:1",
+                    "title=Original",
+                    "-disposition:a:1",
+                    "0",
+                ]
+            )
+        if sub_out_idx > 0:
+            cmd.extend(["-c:s", "mov_text"])
+            cmd.extend(sub_meta)
+        cmd.extend(["-movflags", "+faststart", "-nostats", "-progress", "pipe:1", str(out_path)])
+        return cmd
+
+    used_enc = ""
+    last_exc: Exception | None = None
+    for enc_name, pre_args, v_args in attempts:
+        label = "NVENC mux" if enc_name == "h264_nvenc" else "libx264 mux"
+        out_path.unlink(missing_ok=True)
         try:
-            label = "NVENC mux" if enc_name == "h264_nvenc" else "libx264 mux"
-            _run_ffmpeg_mux(cmd, dur_s, label)
+            _run_ffmpeg_mux(_build_mux_cmd(pre_args, v_args, emb_subs), dur_s, label)
             if out_path.is_file() and out_path.stat().st_size > 0 and probe_duration_s(out_path) > 0:
                 used_enc = enc_name
                 break
             raise RuntimeError("Output MP4 empty or invalid")
         except Exception as exc:
+            if emb_subs:
+                out_path.unlink(missing_ok=True)
+                try:
+                    print(
+                        f"[mux] Retrying {label} without embedded container subtitles...",
+                        flush=True,
+                    )
+                    _run_ffmpeg_mux(_build_mux_cmd(pre_args, v_args, []), dur_s, label)
+                    if out_path.is_file() and out_path.stat().st_size > 0 and probe_duration_s(out_path) > 0:
+                        used_enc = enc_name
+                        break
+                except Exception as exc2:
+                    exc = exc2
             last_exc = exc
             out_path.unlink(missing_ok=True)
             print(f"[mux] Encoder attempt ({enc_name}, pre={pre_args}) failed: {exc}", flush=True)
@@ -402,9 +647,13 @@ def encode_mux_mp4(
                 "-map",
                 "0:v:0",
                 "-map",
-                "0:a:0",
+                "0:a",
+                "-map",
+                "0:s?",
                 *v_args,
                 "-c:a",
+                "copy",
+                "-c:s",
                 "copy",
                 "-movflags",
                 "+faststart",
@@ -475,6 +724,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--output", required=True, help="Output MP4 path on Colab")
     parser.add_argument("--max-seconds", type=float, default=None, help="Optional trim duration in seconds")
     parser.add_argument("--max-bytes", type=int, default=None, help="Optional output byte size cap before compaction")
+    parser.add_argument("--orig-audio-lang", default="eng", help="Preferred original audio stream language tag")
+    parser.add_argument("--khmer-srt", default="", help="Optional Khmer SRT subtitle to embed as default")
+    parser.add_argument("--orig-srt", default="", help="Optional original-language SRT subtitle to embed")
+    parser.add_argument("--orig-sub-lang", default="eng", help="ISO-3 language tag for embedded original subtitle")
     parser.add_argument("--upload-pixeldrain", action="store_true", help="Upload output MP4 directly from Colab")
     parser.add_argument("--upload-name", default="", help="Filename to send in Pixeldrain multipart upload")
     parser.add_argument("--result-json", default="", help="Write JSON result summary to this path")
@@ -506,6 +759,10 @@ def main(argv: list[str] | None = None) -> None:
             max_seconds=args.max_seconds,
             max_bytes=args.max_bytes,
             prefer_nvenc=not args.no_nvenc,
+            orig_audio_lang=args.orig_audio_lang,
+            khmer_srt_path=Path(args.khmer_srt) if args.khmer_srt else None,
+            orig_srt_path=Path(args.orig_srt) if args.orig_srt else None,
+            orig_sub_lang=args.orig_sub_lang,
         )
     finally:
         if fetched_tmp:

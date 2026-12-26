@@ -590,10 +590,37 @@ def make_handler(
                 raise ValueError("JSON body must be an object")
             return data
 
+        def _delete_single_job(self, job_id: str) -> tuple[int, dict[str, Any]]:
+            existing = store.get(job_id)
+            if existing is None:
+                return 404, {"error": "not_found"}
+            if existing["state"] not in {"COMPLETED", "FAILED", "CANCELLED"}:
+                store.cancel(job_id)
+                if worker:
+                    worker.cancel_if_active(job_id)
+            deleted = store.delete_job(job_id)
+            return 200, {"ok": True, "deleted": deleted}
+
+        def _clear_jobs(
+            self, scope: str, *, clear_series_cast: bool = False
+        ) -> tuple[int, dict[str, Any]]:
+            clean_scope = (scope or "history").strip().lower()
+            if clean_scope == "all":
+                for j in store.list_jobs(limit=500):
+                    if j["state"] not in {"COMPLETED", "FAILED", "CANCELLED"}:
+                        store.cancel(j["id"])
+                if worker:
+                    worker.cancel_all_active()
+            try:
+                res = store.clear_jobs(scope=scope, clear_series_cast=clear_series_cast)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            return 200, {"ok": True, **res}
+
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
 
@@ -1348,6 +1375,16 @@ def make_handler(
                 except (KeyError, TypeError, ValueError) as exc:
                     return self._send_json(400, {"error": str(exc)})
 
+            if path == "/api/jobs/clear":
+                try:
+                    body = self._read_json()
+                    scope = str(body.get("scope", "history")).strip().lower() or "history"
+                    clear_sc = bool(body.get("clear_series_cast", False))
+                    code, payload = self._clear_jobs(scope, clear_series_cast=clear_sc)
+                    return self._send_json(code, payload)
+                except (KeyError, TypeError, ValueError) as exc:
+                    return self._send_json(400, {"error": str(exc)})
+
             m_action = re.match(r"^/api/jobs/([A-Za-z0-9]+)/([a-z]+)$", path)
             if m_action:
                 job_id, action = m_action.group(1), m_action.group(2)
@@ -1359,6 +1396,30 @@ def make_handler(
                 if action == "retry":
                     job = store.retry(job_id)
                     return self._send_json(200 if job else 404, job or {"error": "not_found"})
+                if action == "delete":
+                    code, payload = self._delete_single_job(job_id)
+                    return self._send_json(code, payload)
+
+            return self._send_json(404, {"error": "not_found"})
+
+        def do_DELETE(self) -> None:
+            if not self._require_admin():
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            m_del = re.match(r"^/api/jobs/([A-Za-z0-9]+)$", path)
+            if m_del:
+                code, payload = self._delete_single_job(m_del.group(1))
+                return self._send_json(code, payload)
+
+            if path == "/api/jobs":
+                scope = (qs.get("scope", ["history"])[0] or "history").strip().lower()
+                raw_sc = (qs.get("clear_series_cast", ["0"])[0] or "0").strip().lower()
+                clear_sc = raw_sc in {"1", "true", "yes"}
+                code, payload = self._clear_jobs(scope, clear_series_cast=clear_sc)
+                return self._send_json(code, payload)
 
             return self._send_json(404, {"error": "not_found"})
 
@@ -1429,7 +1490,11 @@ def main() -> None:
     server, _store, worker = create_server(
         host=args.host, port=args.port, start_worker=not args.no_worker
     )
-    print(f"Khmer AutoDub Studio listening on http://{args.host}:{args.port}", flush=True)
+    print(
+        f"Khmer AutoDub Studio listening on http://{args.host}:{args.port} "
+        f"(queue_workers={worker.max_workers if worker else 0})",
+        flush=True,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

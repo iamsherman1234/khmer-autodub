@@ -865,6 +865,90 @@ class TestColabPool(unittest.TestCase):
             self.assertEqual(seen_stop[0], ["colab", "--config", expected_sp, "stop", "-s", "autodub_abc"])
             self.assertEqual(seen_stop[1], ["colab", "stop", "-s", "autodub_def"])
 
+    def test_account_lease_cross_thread_cross_process_and_release_on_stop(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pool_dir = Path(tmp) / "pool"
+            for name in ("acc2",):
+                kr = pool_dir / name / "data" / "python_keyring" / "keyring_pass.cfg"
+                kr.parent.mkdir(parents=True)
+                kr.write_text("[google-colab-cli]\noauth=dummy_token_1234567890\n", encoding="utf-8")
+
+            pool = ColabPool(pool_dir=pool_dir)
+            self.assertTrue(pool.try_acquire_account_lease("default"))
+            # Same-thread re-acquire allowed
+            self.assertTrue(pool.try_acquire_account_lease("default"))
+
+            # Another thread cannot acquire 'default' while held
+            other_thread_results: list[bool] = []
+            def _worker():
+                other_thread_results.append(pool.try_acquire_account_lease("default"))
+            th = threading.Thread(target=_worker)
+            th.start()
+            th.join()
+            self.assertEqual(other_thread_results, [False])
+
+            # Another OS process cannot acquire 'default' while held
+            src_dir = str(Path(__file__).resolve().parents[1] / "src")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"import sys; from pathlib import Path; sys.path.insert(0, {src_dir!r}); "
+                    f"from colab_pool import ColabPool; "
+                    f"p = ColabPool(Path({str(pool_dir)!r})); "
+                    f"print('ACQUIRED' if p.try_acquire_account_lease('default') else 'BUSY')",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(proc.stdout.strip(), "BUSY")
+
+            # allocate_session on another thread automatically skips leased 'default' and picks 'acc2'
+            picked: list[str] = []
+            def _alloc_worker():
+                with (
+                    patch.object(ColabProfile, "is_authenticated", return_value=True),
+                    patch(
+                        "colab_pool.subprocess.run",
+                        return_value=subprocess.CompletedProcess(["colab"], 0, stdout="[colab] READY\n"),
+                    ),
+                ):
+                    prof = pool.allocate_session("colab", "s2", gpu="T4", wait_cycles=1)
+                    picked.append(prof.name)
+                    pool.release_account_lease(prof.name)
+            th2 = threading.Thread(target=_alloc_worker)
+            th2.start()
+            th2.join()
+            self.assertEqual(picked, ["acc2"])
+
+            # safe_stop_colab_session releases lease via COLAB_POOL_DIR / COLAB_POOL_ACCOUNT in env
+            def_env = pool.get_profile("default", resolve_email=False).build_env()
+            self.assertEqual(def_env["COLAB_POOL_ACCOUNT"], "default")
+            self.assertEqual(def_env["COLAB_POOL_DIR"], str(pool_dir.resolve()))
+            with patch(
+                "colab_pool.subprocess.run",
+                return_value=subprocess.CompletedProcess(["colab"], 0, stdout=""),
+            ):
+                safe_stop_colab_session("colab", "s1", def_env)
+
+            proc2 = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"import sys; from pathlib import Path; sys.path.insert(0, {src_dir!r}); "
+                    f"from colab_pool import ColabPool; "
+                    f"p = ColabPool(Path({str(pool_dir)!r})); "
+                    f"print('ACQUIRED' if p.try_acquire_account_lease('default') else 'BUSY')",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(proc2.stdout.strip(), "ACQUIRED")
+
 
 if __name__ == "__main__":
     unittest.main()

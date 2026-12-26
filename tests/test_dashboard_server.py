@@ -1046,6 +1046,212 @@ class TestDashboardServer(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_concurrent_queue_runs_two_jobs_and_cancels_independently(self) -> None:
+        import threading
+        from dub_queue_worker import DubQueueWorker
+        from job_store import JobStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JobStore(Path(tmp) / "jobs.db")
+            pool = ColabPool(pool_dir=Path(tmp) / "pool")
+            worker = DubQueueWorker(
+                store,
+                poll_interval=0.05,
+                autosub=_FakeAutosub(),  # type: ignore[arg-type]
+                colab_pool=pool,
+                colab_bin="colab",
+                max_workers=2,
+            )
+            j1 = store.enqueue(title="Job One", autosub_key="k1", video_url="https://cdn.example/1.mp4")
+            j2 = store.enqueue(title="Job Two", autosub_key="k2", video_url="https://cdn.example/2.mp4")
+
+            both_started = threading.Barrier(2, timeout=5.0)
+            term_pids: list[int] = []
+
+            class _ConcurrentProc:
+                def __init__(self, pid: int, pd_id: str) -> None:
+                    self.pid = pid
+                    self._pd_id = pd_id
+                    self._cancelled = threading.Event()
+                    self.stdout = self._iter_lines()
+
+                def _iter_lines(self):
+                    both_started.wait()
+                    if self.pid == 1001:
+                        self._cancelled.wait(timeout=4.0)
+                        return
+                    yield f"Pixeldrain URL: https://pixeldrain.com/u/{self._pd_id}\n"
+
+                def poll(self):
+                    return 0 if self._pd_id == "OK2" else (-15 if self._cancelled.is_set() else None)
+
+                def wait(self):
+                    return 0 if self._pd_id == "OK2" else -15
+
+            procs_by_pid: dict[int, _ConcurrentProc] = {}
+
+            def _fake_popen(cmd, **_kw):
+                if any("1.mp4" in str(x) for x in cmd):
+                    p = _ConcurrentProc(1001, "C1")
+                else:
+                    p = _ConcurrentProc(1002, "OK2")
+                procs_by_pid[p.pid] = p
+                return p
+
+            def _fake_killpg(pid, _sig):
+                term_pids.append(pid)
+                procs_by_pid[pid]._cancelled.set()
+
+            with (
+                patch("dub_queue_worker.subprocess.Popen", side_effect=_fake_popen),
+                patch("dub_queue_worker.os.killpg", side_effect=_fake_killpg),
+            ):
+                worker.start()
+                deadline = time.time() + 5.0
+                while len(procs_by_pid) < 2 and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual(len(procs_by_pid), 2)
+
+                store.cancel(j1["id"])
+                worker.cancel_if_active(j1["id"])
+
+                deadline = time.time() + 5.0
+                while time.time() < deadline:
+                    d2 = store.get(j2["id"])
+                    if d2 and d2["state"] == "COMPLETED":
+                        break
+                    time.sleep(0.05)
+                worker.stop()
+
+            self.assertEqual(term_pids, [1001])
+            d1_final = store.get(j1["id"])
+            d2_final = store.get(j2["id"])
+            assert d1_final is not None and d2_final is not None
+            self.assertEqual(d1_final["state"], "CANCELLED")
+            self.assertEqual(d2_final["state"], "COMPLETED")
+            self.assertEqual(d2_final["pixeldrain_id"], "OK2")
+
+    def test_delete_job_clear_history_and_reset_db_endpoints(self) -> None:
+        import threading
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_worker = MagicMock()
+            server, store, _worker = create_server(
+                host="127.0.0.1",
+                port=0,
+                db_path=Path(tmp) / "jobs.db",
+                start_worker=False,
+                autosub_client=_FakeAutosub(),  # type: ignore[arg-type]
+                admin_token="tok_del_123",
+                addon_client=_FakeAddons(),  # type: ignore[arg-type]
+            )
+            # Rebuild server handler with fake_worker attached to verify active cancellation calls
+            server.server_close()
+            from http.server import ThreadingHTTPServer
+            from dashboard_server import make_handler
+
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                make_handler(
+                    store,
+                    _FakeAutosub(),  # type: ignore[arg-type]
+                    fake_worker,
+                    "tok_del_123",
+                    addons=_FakeAddons(),  # type: ignore[arg-type]
+                ),
+            )
+            port = server.server_address[1]
+            base = f"http://127.0.0.1:{port}"
+            th = threading.Thread(target=server.serve_forever, daemon=True)
+            th.start()
+            auth = {"Authorization": "Bearer tok_del_123"}
+            try:
+                j_active = store.enqueue(title="Running", autosub_key="k1", video_url="https://x/1.mp4")
+                store.update(j_active["id"], state="DUBBING")
+                j_done = store.enqueue(
+                    title="Done",
+                    media_id="tt999:1:1",
+                    autosub_key="k2",
+                    video_url="https://x/2.mp4",
+                    cast_map={"Lead": "male_adult"},
+                )
+                store.update(j_done["id"], state="COMPLETED")
+                j_fail = store.enqueue(title="Failed", autosub_key="k3", video_url="https://x/3.mp4")
+                store.update(j_fail["id"], state="FAILED")
+                j_q = store.enqueue(title="Queued", autosub_key="k4", video_url="https://x/4.mp4")
+
+                # Unauth DELETE blocked with 401
+                unauth_req = urllib.request.Request(f"{base}/api/jobs/{j_fail['id']}", method="DELETE")
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(unauth_req)
+                self.assertEqual(ctx.exception.code, 401)
+
+                # POST /api/jobs/<active>/delete cancels active worker and deletes row
+                del_active = urllib.request.Request(
+                    f"{base}/api/jobs/{j_active['id']}/delete",
+                    headers=auth,
+                    method="POST",
+                )
+                with urllib.request.urlopen(del_active) as r:
+                    self.assertEqual(r.status, 200)
+                fake_worker.cancel_if_active.assert_called_once_with(j_active["id"])
+                self.assertIsNone(store.get(j_active["id"]))
+
+                # DELETE /api/jobs?scope=failed removes failed job only
+                del_fail = urllib.request.Request(
+                    f"{base}/api/jobs?scope=failed",
+                    headers=auth,
+                    method="DELETE",
+                )
+                with urllib.request.urlopen(del_fail) as r:
+                    payload = json.loads(r.read().decode())
+                self.assertEqual(payload["deleted_jobs"], 1)
+                self.assertIsNone(store.get(j_fail["id"]))
+                self.assertIsNotNone(store.get(j_done["id"]))
+                self.assertIsNotNone(store.get(j_q["id"]))
+
+                # POST /api/jobs/clear scope=history removes completed, preserves queued
+                clr_hist = urllib.request.Request(
+                    f"{base}/api/jobs/clear",
+                    data=json.dumps({"scope": "history"}).encode(),
+                    headers={**auth, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(clr_hist) as r:
+                    payload = json.loads(r.read().decode())
+                self.assertEqual(payload["deleted_jobs"], 1)
+                self.assertIsNone(store.get(j_done["id"]))
+                self.assertIsNotNone(store.get(j_q["id"]))
+
+                # POST /api/jobs/clear scope=all stops workers, wipes jobs + series_cast
+                clr_all = urllib.request.Request(
+                    f"{base}/api/jobs/clear",
+                    data=json.dumps({"scope": "all"}).encode(),
+                    headers={**auth, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(clr_all) as r:
+                    payload = json.loads(r.read().decode())
+                fake_worker.cancel_all_active.assert_called_once()
+                self.assertEqual(payload["deleted_jobs"], 1)
+                self.assertEqual(payload["cleared_series_cast"], 1)
+                self.assertEqual(store.list_jobs(), [])
+                self.assertEqual(store.get_series_cast("tt999:1:2"), {})
+
+                # DELETE /api/jobs/<missing> returns 404
+                miss_req = urllib.request.Request(
+                    f"{base}/api/jobs/nonexistent",
+                    headers=auth,
+                    method="DELETE",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                    urllib.request.urlopen(miss_req)
+                self.assertEqual(ctx2.exception.code, 404)
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

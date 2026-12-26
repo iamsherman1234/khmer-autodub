@@ -11,6 +11,16 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_DB_PATH = Path("/home/ubuntu/apps/video/khmer-autodub/data/autodub.db")
+TERMINAL_STATES = ("COMPLETED", "FAILED", "CANCELLED")
+ACTIVE_STATES = (
+    "QUEUED",
+    "TRANSCRIBING",
+    "TRANSLATING_SUB",
+    "TAGGING",
+    "DUBBING",
+    "MUXING",
+    "UPLOADING",
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS dub_jobs (
@@ -350,6 +360,83 @@ class JobStore:
                 "AND gpu IN ('AUTO', 'L4', 'A100', 'G4', 'H100') LIMIT 1"
             ).fetchone()
         return row is not None
+
+    def _unlink_job_output(self, output_path_str: str) -> None:
+        raw = str(output_path_str or "").strip()
+        if not raw:
+            return
+        try:
+            p = Path(raw).resolve()
+            if p.is_file() and p.parent.name == "jobs" and "build" in p.parts:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def delete_job(self, job_id: str) -> dict[str, Any] | None:
+        """Delete a single job row from SQLite and remove its local output file if present."""
+        existing = self.get(job_id)
+        if existing is None:
+            return None
+        with self._connect() as conn:
+            conn.execute("DELETE FROM dub_jobs WHERE id = ?", (job_id,))
+        self._unlink_job_output(str(existing.get("output_path") or ""))
+        return existing
+
+    def clear_jobs(
+        self,
+        scope: str = "history",
+        *,
+        clear_series_cast: bool = False,
+    ) -> dict[str, Any]:
+        """Bulk-delete queue history or reset the full queue database."""
+        clean_scope = (scope or "history").strip().lower()
+        if clean_scope == "finished":
+            clean_scope = "history"
+        if clean_scope not in {"failed", "completed", "history", "all"}:
+            raise ValueError(f"Unsupported clear scope: {scope}")
+
+        if clean_scope == "failed":
+            where_sql = "WHERE state IN ('FAILED', 'CANCELLED')"
+        elif clean_scope == "completed":
+            where_sql = "WHERE state = 'COMPLETED'"
+        elif clean_scope == "history":
+            where_sql = "WHERE state IN ('COMPLETED', 'FAILED', 'CANCELLED')"
+        else:
+            where_sql = ""
+
+        series_deleted = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, output_path FROM dub_jobs {where_sql}"
+            ).fetchall()
+            deleted_ids = [str(r["id"]) for r in rows]
+            output_paths = [str(r["output_path"] or "") for r in rows]
+            conn.execute(f"DELETE FROM dub_jobs {where_sql}")
+            if clean_scope == "all" or clear_series_cast:
+                cnt_row = conn.execute("SELECT COUNT(*) FROM series_cast").fetchone()
+                series_deleted = int(cnt_row[0]) if cnt_row else 0
+                conn.execute("DELETE FROM series_cast")
+
+        if clean_scope == "all":
+            try:
+                vac_conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
+                try:
+                    vac_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                    vac_conn.execute("VACUUM;")
+                finally:
+                    vac_conn.close()
+            except sqlite3.Error:
+                pass
+
+        for op in output_paths:
+            self._unlink_job_output(op)
+
+        return {
+            "scope": clean_scope,
+            "deleted_jobs": len(deleted_ids),
+            "deleted_ids": deleted_ids,
+            "cleared_series_cast": series_deleted,
+        }
 
     def list_completed_for_media(self, media_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import base64
 import configparser
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 import json
 import os
 import queue
@@ -202,6 +206,40 @@ def colab_config_args(env: dict[str, str] | None) -> list[str]:
     return ["--config", cfg_path] if cfg_path else []
 
 
+_LEASE_LOCK = threading.Lock()
+_HELD_LEASES: dict[tuple[str, str], tuple[int, int]] = {}
+
+
+def release_colab_lease_for_env(env: dict[str, str] | None) -> None:
+    """Release any in-process/OS account lease recorded in `env`."""
+    if not env:
+        return
+    pool_dir_raw = (env.get("COLAB_POOL_DIR") or "").strip()
+    acct_name = (env.get("COLAB_POOL_ACCOUNT") or "").strip()
+    if not pool_dir_raw or not acct_name:
+        return
+    try:
+        key = (str(Path(pool_dir_raw).resolve()), acct_name)
+    except OSError:
+        key = (pool_dir_raw, acct_name)
+    with _LEASE_LOCK:
+        held = _HELD_LEASES.pop(key, None)
+    if held is None:
+        return
+    fd, _tid = held
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 @dataclass(frozen=True)
 class ColabProfile:
     """Isolated google-colab-cli credential and session profile."""
@@ -214,6 +252,7 @@ class ColabProfile:
     tier: str = "free"
     adopted_endpoint: str = ""
     adopted_gpu: str = ""
+    pool_dir: Path | None = None
 
     def sessions_path(self) -> Path | None:
         if self.config_home is None:
@@ -263,6 +302,9 @@ class ColabProfile:
         else:
             for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
                 env.pop(k, None)
+        env["COLAB_POOL_ACCOUNT"] = self.name
+        if self.pool_dir is not None:
+            env["COLAB_POOL_DIR"] = str(self.pool_dir.resolve())
         return env
 
 
@@ -393,13 +435,27 @@ def safe_stop_colab_session(
     keep_backend: bool = False,
 ) -> None:
     """Stop a CLI Colab session, or detach non-destructively when sharing a browser GPU VM."""
-    if keep_backend:
-        py_bin = _resolve_colab_python(colab_bin)
-        if not py_bin:
+    try:
+        if keep_backend:
+            py_bin = _resolve_colab_python(colab_bin)
+            if not py_bin:
+                return
+            try:
+                subprocess.run(
+                    [py_bin, "-c", _DETACH_SCRIPT, session],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=timeout_s,
+                    check=False,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                pass
             return
         try:
             subprocess.run(
-                [py_bin, "-c", _DETACH_SCRIPT, session],
+                [colab_bin, *colab_config_args(env), "stop", "-s", session],
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -409,19 +465,8 @@ def safe_stop_colab_session(
             )
         except (subprocess.TimeoutExpired, OSError):
             pass
-        return
-    try:
-        subprocess.run(
-            [colab_bin, *colab_config_args(env), "stop", "-s", session],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout_s,
-            check=False,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        pass
+    finally:
+        release_colab_lease_for_env(env)
 
 
 class ColabPool:
@@ -447,6 +492,57 @@ class ColabPool:
 
     def _settings_file(self) -> Path:
         return self.pool_dir / "settings.json"
+
+    def _lock_file_for(self, name: str) -> Path:
+        return self.pool_dir / ".locks" / f"{self._validate_profile_name(name)}.lock"
+
+    def try_acquire_account_lease(self, name: str) -> bool:
+        """Acquire a non-blocking cross-thread & cross-process lease for a Colab account."""
+        clean_name = self._validate_profile_name(name)
+        key = (str(self.pool_dir.resolve()), clean_name)
+        tid = threading.get_ident()
+        with _LEASE_LOCK:
+            existing = _HELD_LEASES.get(key)
+            if existing is not None:
+                return existing[1] == tid
+            lock_file = self._lock_file_for(clean_name)
+            lock_file.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                return False
+            try:
+                payload = f"{os.getpid()}:{tid}:{int(time.time())}\n".encode("utf-8")
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, payload, 0)
+            except OSError:
+                pass
+            _HELD_LEASES[key] = (fd, tid)
+            return True
+
+    def release_account_lease(self, name: str) -> None:
+        """Release this process's lease for `name` if currently held."""
+        clean_name = self._validate_profile_name(name)
+        key = (str(self.pool_dir.resolve()), clean_name)
+        with _LEASE_LOCK:
+            held = _HELD_LEASES.pop(key, None)
+        if held is None:
+            return
+        fd, _tid = held
+        try:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     def get_settings(self) -> dict[str, bool]:
         """Return persisted paid-GPU automation toggles."""
@@ -556,7 +652,7 @@ class ColabPool:
         profiles: list[ColabProfile] = [self.get_profile("default")]
         if self.pool_dir.is_dir():
             for d in sorted(self.pool_dir.iterdir()):
-                if not d.is_dir() or d.name == "default":
+                if not d.is_dir() or d.name == "default" or d.name.startswith("."):
                     continue
                 profiles.append(self.get_profile(d.name))
         return profiles
@@ -577,6 +673,7 @@ class ColabPool:
                 proxy_url=proxy_url,
                 email=email,
                 tier=self._load_tier("default", email),
+                pool_dir=self.pool_dir,
             )
         base = self.pool_dir / clean
         prof = ColabProfile(
@@ -584,6 +681,7 @@ class ColabPool:
             config_home=base / "config",
             data_home=base / "data",
             proxy_url=proxy_url,
+            pool_dir=self.pool_dir,
         )
         email = (
             self._load_or_backfill_email(clean, prof.keyring_path(), proxy_url=proxy_url)
@@ -597,6 +695,7 @@ class ColabPool:
             proxy_url=proxy_url,
             email=email,
             tier=self._load_tier(clean, email),
+            pool_dir=self.pool_dir,
         )
 
     def remove_account(self, name: str) -> bool:
@@ -1041,99 +1140,114 @@ class ColabPool:
                 for prof in candidates:
                     if (prof.name, target_gpu) in rejected_pairs:
                         continue
-                    adopted_ep = self._try_adopt_browser_session(colab_bin, session, target_gpu, prof)
-                    if adopted_ep:
-                        if target_gpu != clean_gpu:
-                            print(
-                                f"[pool] '{clean_gpu}' unavailable; attached to existing browser "
-                                f"'{target_gpu}' runtime ({adopted_ep}) on account '{prof.name}'",
-                                flush=True,
-                            )
-                        else:
-                            print(
-                                f"[pool] Attached to existing browser {target_gpu} runtime "
-                                f"({adopted_ep}) on account '{prof.name}'",
-                                flush=True,
-                            )
-                        return replace(prof, adopted_endpoint=adopted_ep, adopted_gpu=target_gpu)
-
-                    has_proxy = bool((prof.proxy_url or fallback_proxy).strip())
-                    env = prof.build_env(fallback_proxy=fallback_proxy, include_proxy=True)
-                    rc, out = _try_new(target_gpu, env)
-                    if (
-                        rc != 0
-                        and has_proxy
-                        and any(
-                            tok in out.lower()
-                            for tok in (
-                                "proxyerror",
-                                "502 bad gateway",
-                                "tunnel connection failed",
-                                "cannot connect to proxy",
-                                "connection reset",
-                            )
+                    if not self.try_acquire_account_lease(prof.name):
+                        print(
+                            f"[pool] Skipping busy account '{prof.name}' "
+                            "(leased by another active job)",
+                            flush=True,
                         )
-                    ):
-                        print(f"[pool] Proxy error on '{prof.name}'; retrying '{target_gpu}' direct...", flush=True)
-                        rc, out = _try_new(target_gpu, prof.build_env(fallback_proxy="", include_proxy=False))
-                    if out:
-                        print(out, flush=True)
-                    if rc == 0:
-                        actual_gpu = target_gpu
-                        if target_gpu == "G4" and _resolve_colab_python(colab_bin):
-                            try:
-                                sess_rows = self.list_active_sessions(prof.name, colab_bin)
-                                eps = [str(r.get("endpoint") or "").lower() for r in sess_rows]
-                                if any(ep.startswith("gpu-a100-") for ep in eps) and not any(
-                                    ep.startswith("gpu-g4-") for ep in eps
-                                ):
-                                    actual_gpu = "A100"
-                            except Exception:
-                                pass
-                        if actual_gpu != clean_gpu:
-                            print(
-                                f"[pool] '{clean_gpu}' capacity unavailable; connected fallback "
-                                f"'{actual_gpu}' runtime on '{prof.name}'",
-                                flush=True,
-                            )
-                        else:
-                            print(f"[pool] Allocated {actual_gpu} runtime on account '{prof.name}'", flush=True)
-                        return replace(prof, adopted_gpu=actual_gpu)
-
-                    low_out = out.lower()
-                    if "allocation request for" in low_out and "timed out" in low_out:
-                        reconcile_chain = ("G4", "A100") if target_gpu == "G4" else (target_gpu,)
-                        for check_gpu in reconcile_chain:
-                            reconciled_ep = self._try_adopt_browser_session(
-                                colab_bin, session, check_gpu, prof
-                            )
-                            if reconciled_ep:
+                        continue
+                    allocated = False
+                    try:
+                        adopted_ep = self._try_adopt_browser_session(colab_bin, session, target_gpu, prof)
+                        if adopted_ep:
+                            if target_gpu != clean_gpu:
                                 print(
-                                    f"[pool] Reconciled server-assigned {check_gpu} runtime "
-                                    f"({reconciled_ep}) on '{prof.name}' after client timeout",
+                                    f"[pool] '{clean_gpu}' unavailable; attached to existing browser "
+                                    f"'{target_gpu}' runtime ({adopted_ep}) on account '{prof.name}'",
                                     flush=True,
                                 )
-                                return replace(prof, adopted_endpoint="", adopted_gpu=check_gpu)
+                            else:
+                                print(
+                                    f"[pool] Attached to existing browser {target_gpu} runtime "
+                                    f"({adopted_ep}) on account '{prof.name}'",
+                                    flush=True,
+                                )
+                            allocated = True
+                            return replace(prof, adopted_endpoint=adopted_ep, adopted_gpu=target_gpu)
 
-                    lines = [l.strip() for l in out.splitlines() if l.strip()]
-                    last_err = lines[-1] if lines else f"exit {rc}"
-                    print(
-                        f"[pool] Account '{prof.name}' failed to allocate {target_gpu} ({last_err})",
-                        flush=True,
-                    )
-                    if "backend rejected accelerator" in low_out:
-                        rejected_pairs.add((prof.name, target_gpu))
-                    elif not any(
-                        tok in low_out
-                        for tok in (
-                            "invalid_grant",
-                            "expired or revoked",
-                            "aborted",
-                            "authorization",
-                            "allocation refused",
+                        has_proxy = bool((prof.proxy_url or fallback_proxy).strip())
+                        env = prof.build_env(fallback_proxy=fallback_proxy, include_proxy=True)
+                        rc, out = _try_new(target_gpu, env)
+                        if (
+                            rc != 0
+                            and has_proxy
+                            and any(
+                                tok in out.lower()
+                                for tok in (
+                                    "proxyerror",
+                                    "502 bad gateway",
+                                    "tunnel connection failed",
+                                    "cannot connect to proxy",
+                                    "connection reset",
+                                )
+                            )
+                        ):
+                            print(f"[pool] Proxy error on '{prof.name}'; retrying '{target_gpu}' direct...", flush=True)
+                            rc, out = _try_new(target_gpu, prof.build_env(fallback_proxy="", include_proxy=False))
+                        if out:
+                            print(out, flush=True)
+                        if rc == 0:
+                            actual_gpu = target_gpu
+                            if target_gpu == "G4" and _resolve_colab_python(colab_bin):
+                                try:
+                                    sess_rows = self.list_active_sessions(prof.name, colab_bin)
+                                    eps = [str(r.get("endpoint") or "").lower() for r in sess_rows]
+                                    if any(ep.startswith("gpu-a100-") for ep in eps) and not any(
+                                        ep.startswith("gpu-g4-") for ep in eps
+                                    ):
+                                        actual_gpu = "A100"
+                                except Exception:
+                                    pass
+                            if actual_gpu != clean_gpu:
+                                print(
+                                    f"[pool] '{clean_gpu}' capacity unavailable; connected fallback "
+                                    f"'{actual_gpu}' runtime on '{prof.name}'",
+                                    flush=True,
+                                )
+                            else:
+                                print(f"[pool] Allocated {actual_gpu} runtime on account '{prof.name}'", flush=True)
+                            allocated = True
+                            return replace(prof, adopted_gpu=actual_gpu)
+
+                        low_out = out.lower()
+                        if "allocation request for" in low_out and "timed out" in low_out:
+                            reconcile_chain = ("G4", "A100") if target_gpu == "G4" else (target_gpu,)
+                            for check_gpu in reconcile_chain:
+                                reconciled_ep = self._try_adopt_browser_session(
+                                    colab_bin, session, check_gpu, prof
+                                )
+                                if reconciled_ep:
+                                    print(
+                                        f"[pool] Reconciled server-assigned {check_gpu} runtime "
+                                        f"({reconciled_ep}) on '{prof.name}' after client timeout",
+                                        flush=True,
+                                    )
+                                    allocated = True
+                                    return replace(prof, adopted_endpoint="", adopted_gpu=check_gpu)
+
+                        lines = [l.strip() for l in out.splitlines() if l.strip()]
+                        last_err = lines[-1] if lines else f"exit {rc}"
+                        print(
+                            f"[pool] Account '{prof.name}' failed to allocate {target_gpu} ({last_err})",
+                            flush=True,
                         )
-                    ):
-                        safe_stop_colab_session(colab_bin, session, prof.build_env(include_proxy=False))
+                        if "backend rejected accelerator" in low_out:
+                            rejected_pairs.add((prof.name, target_gpu))
+                        elif not any(
+                            tok in low_out
+                            for tok in (
+                                "invalid_grant",
+                                "expired or revoked",
+                                "aborted",
+                                "authorization",
+                                "allocation refused",
+                            )
+                        ):
+                            safe_stop_colab_session(colab_bin, session, prof.build_env(include_proxy=False))
+                    finally:
+                        if not allocated:
+                            self.release_account_lease(prof.name)
 
             if cycle < cycles - 1 and cooldown_s > 0:
                 print(

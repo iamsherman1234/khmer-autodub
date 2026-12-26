@@ -355,6 +355,53 @@ class TestMediaAndCache(unittest.TestCase):
                 self.assertTrue(cached.is_file())
                 mocked_run.assert_not_called()
 
+    def test_prepare_mux_subtitles_from_autosub_and_warped_map(self) -> None:
+        from vps_run_colab import prepare_mux_subtitles
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            km_srt = tmp / "km.srt"
+            km_srt.write_text(
+                "1\n00:00:01,000 --> 00:00:03,000\nសួស្តី\n\n"
+                "2\n00:00:10,000 --> 00:00:12,000\nលាហើយ\n",
+                encoding="utf-8",
+            )
+
+            fake_map = {
+                (1000, 3000): "Hello",
+                (10000, 12000): "Goodbye",
+            }
+            with patch("vps_run_colab.AutosubClient.export_source_cue_map", return_value=fake_map):
+                km_out, orig_out, lang = prepare_mux_subtitles(
+                    srt_local=km_srt,
+                    tmp_dir=tmp,
+                    max_seconds=5.0,
+                    autosub_key="key123",
+                    autosub_src_lang="eng",
+                )
+            self.assertIsNotNone(km_out)
+            self.assertIsNotNone(orig_out)
+            assert km_out is not None and orig_out is not None
+            self.assertEqual(lang, "eng")
+            self.assertIn("សួស្តី", km_out.read_text(encoding="utf-8"))
+            self.assertNotIn("លាហើយ", km_out.read_text(encoding="utf-8"))
+            self.assertIn("Hello", orig_out.read_text(encoding="utf-8"))
+            self.assertNotIn("Goodbye", orig_out.read_text(encoding="utf-8"))
+
+            # warped_source_cue_map overrides AutosubClient lookup
+            with patch("vps_run_colab.AutosubClient.export_source_cue_map") as mocked_exp:
+                _, orig_out2, lang2 = prepare_mux_subtitles(
+                    srt_local=km_srt,
+                    tmp_dir=tmp,
+                    warped_source_cue_map={(2000, 4000): "Warped line"},
+                    autosub_key="key123",
+                    autosub_src_lang="und",
+                )
+            mocked_exp.assert_not_called()
+            assert orig_out2 is not None
+            self.assertIn("Warped line", orig_out2.read_text(encoding="utf-8"))
+            self.assertEqual(lang2, "eng")
+
 
 if __name__ == "__main__":
     unittest.main()

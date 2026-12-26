@@ -356,6 +356,132 @@ class TestVpsColabMuxOrchestration(unittest.TestCase):
             self.assertFalse(old_dub.exists())
             self.assertTrue(fresh_dub.exists())
 
+    def test_real_ffmpeg_dual_audio_and_dual_subtitles_mp4_mkv_and_compaction(self) -> None:
+        import shutil
+        import subprocess
+
+        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("ffmpeg/ffprobe not installed")
+
+        def _probe_streams(path: Path) -> tuple[list[dict], list[dict]]:
+            raw = subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=index,codec_type,codec_name:stream_tags=language,title:stream_disposition=default",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
+                text=True,
+            )
+            streams = json.loads(raw)["streams"]
+            auds = [s for s in streams if s["codec_type"] == "audio"]
+            subs = [s for s in streams if s["codec_type"] == "subtitle"]
+            return auds, subs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            src_mkv = td / "source.mkv"
+            dub_mka = td / "dub.mka"
+            km_srt = td / "khmer.srt"
+            orig_srt = td / "orig.srt"
+            orig_srt.write_text("1\n00:00:00,100 --> 00:00:01,500\nHello world\n", encoding="utf-8")
+            km_srt.write_text("1\n00:00:00,100 --> 00:00:01,500\nសួស្តីពិភពលោក\n", encoding="utf-8")
+
+            # Build source MKV with H.264 video + EAC3 English audio + embedded English SRT
+            subprocess.check_call(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=320x240:d=2",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-i", str(orig_srt),
+                    "-map", "0:v:0", "-map", "1:a:0", "-map", "2:0",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "eac3", "-b:a", "192k", "-metadata:s:a:0", "language=eng",
+                    "-c:s", "srt", "-metadata:s:s:0", "language=eng",
+                    str(src_mkv),
+                ]
+            )
+            subprocess.check_call(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=880:duration=2",
+                    "-c:a", "aac", "-b:a", "128k",
+                    str(dub_mka),
+                ]
+            )
+
+            # 1) Local media_utils.mux_dubbed_media -> MP4 (eac3 transcoded to aac, dual audio + dual mov_text subs + compaction)
+            out_mp4 = td / "out.mp4"
+            media_utils.mux_dubbed_media(
+                src_mkv,
+                dub_mka,
+                out_mp4,
+                max_bytes=1,  # force compaction path to verify all tracks survive
+                orig_audio_lang="eng",
+                khmer_srt_path=km_srt,
+                orig_srt_path=orig_srt,
+                orig_sub_lang="eng",
+            )
+            auds, subs = _probe_streams(out_mp4)
+            self.assertEqual(len(auds), 2)
+            self.assertEqual(auds[0]["tags"]["language"], "khm")
+            self.assertEqual(auds[0]["disposition"]["default"], 1)
+            self.assertEqual(auds[1]["tags"]["language"], "eng")
+            self.assertEqual(auds[1]["codec_name"], "aac")
+            self.assertEqual(auds[1]["disposition"]["default"], 0)
+            self.assertEqual(len(subs), 2)
+            self.assertEqual(subs[0]["codec_name"], "mov_text")
+            self.assertEqual(subs[0]["tags"]["language"], "khm")
+            self.assertEqual(subs[0]["disposition"]["default"], 1)
+            self.assertEqual(subs[1]["codec_name"], "mov_text")
+            self.assertEqual(subs[1]["tags"]["language"], "eng")
+            self.assertEqual(subs[1]["disposition"]["default"], 0)
+
+            # 2) Local media_utils.mux_dubbed_media -> MKV (preserves EAC3 copy + dual SRT)
+            out_mkv = td / "out.mkv"
+            media_utils.mux_dubbed_media(
+                src_mkv,
+                dub_mka,
+                out_mkv,
+                orig_audio_lang="eng",
+                khmer_srt_path=km_srt,
+                orig_srt_path=orig_srt,
+                orig_sub_lang="eng",
+            )
+            mkv_auds, mkv_subs = _probe_streams(out_mkv)
+            self.assertEqual(len(mkv_auds), 2)
+            self.assertEqual(mkv_auds[0]["tags"]["language"], "khm")
+            self.assertEqual(mkv_auds[1]["codec_name"], "eac3")
+            self.assertEqual(len(mkv_subs), 2)
+            self.assertEqual(mkv_subs[0]["tags"]["language"], "khm")
+            self.assertEqual(mkv_subs[1]["tags"]["language"], "eng")
+
+            # 3) Colab mux_worker.encode_mux_mp4 (libx264) -> MP4 dual audio + dual mov_text subs
+            out_colab_mp4 = td / "colab_out.mp4"
+            enc = mux_worker.encode_mux_mp4(
+                src_mkv,
+                dub_mka,
+                out_colab_mp4,
+                prefer_nvenc=False,
+                orig_audio_lang="eng",
+                khmer_srt_path=km_srt,
+                orig_srt_path=orig_srt,
+                orig_sub_lang="eng",
+            )
+            self.assertEqual(enc, "libx264")
+            cauds, csubs = _probe_streams(out_colab_mp4)
+            self.assertEqual(len(cauds), 2)
+            self.assertEqual(cauds[0]["tags"]["language"], "khm")
+            self.assertEqual(cauds[1]["tags"]["language"], "eng")
+            self.assertEqual(cauds[1]["codec_name"], "aac")
+            self.assertEqual(len(csubs), 2)
+            self.assertEqual(csubs[0]["tags"]["language"], "khm")
+            self.assertEqual(csubs[1]["tags"]["language"], "eng")
+
 
 if __name__ == "__main__":
     unittest.main()

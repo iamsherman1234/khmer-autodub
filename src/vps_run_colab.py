@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -40,10 +41,12 @@ from khmer_text import is_passthrough_vocal_cue
 from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
 from media_utils import (
     PIXELDRAIN_SAFE_MAX_BYTES,
+    can_acquire_exclusive_lock,
     cleanup_stale_files,
     concat_audio_segments,
     download_with_resume,
     extract_audio_flac,
+    file_lock,
     get_or_create_mux_stage_secret,
     is_complete_media_file,
     is_direct_public_media_url,
@@ -61,6 +64,7 @@ from stremio_addon_client import StremioAddonClient
 from sub_sync import (
     VALID_SUBTITLE_SOURCES,
     VIDEO_LOCKED_SUBTITLE_SOURCES,
+    is_khmer_cues,
     resolve_video_synced_khmer_srt,
 )
 
@@ -1193,9 +1197,16 @@ def build_voice_bank_bundle(voice_bank_dir: Path, bank_root: Path, cache_dir: Pa
     if bundle_path.is_file() and bundle_path.stat().st_size > 0:
         return bundle_path
 
+    now_ts = time.time()
     for old_b in cache_dir.glob("vb_bundle_*.tar"):
-        old_b.unlink(missing_ok=True)
-    tmp_tar = cache_dir / f"vb_bundle_{bundle_hash}.tar.tmp"
+        if old_b == bundle_path:
+            continue
+        try:
+            if now_ts - old_b.stat().st_mtime > 7200:
+                old_b.unlink(missing_ok=True)
+        except OSError:
+            pass
+    tmp_tar = cache_dir / f"vb_bundle_{bundle_hash}.tar.{os.getpid()}.tmp"
     with tarfile.open(tmp_tar, "w") as tf:
         for p, arcname in items:
             tf.add(p, arcname=arcname, recursive=False)
@@ -1365,10 +1376,12 @@ def build_lora_bundle(lora_dir: Path | None, cache_dir: Path) -> Path | None:
     tar_path = cache_dir / f"lora_bundle_{fp_tag}.tar"
     if tar_path.is_file() and tar_path.stat().st_size > 1024:
         return tar_path
-    with tarfile.open(tar_path, "w") as tf:
+    tmp_tar = cache_dir / f"lora_bundle_{fp_tag}.tar.{os.getpid()}.tmp"
+    with tarfile.open(tmp_tar, "w") as tf:
         for f in sorted(lora_dir.iterdir()):
             if f.is_file():
                 tf.add(f, arcname=f.name)
+    tmp_tar.replace(tar_path)
     return tar_path
 
 
@@ -1469,6 +1482,94 @@ def _build_colab_mux_video_urls(
     return urls, expected_size
 
 
+def prepare_mux_subtitles(
+    *,
+    srt_local: Path,
+    tmp_dir: Path,
+    max_seconds: float | None = None,
+    autosub_key: str = "",
+    warped_source_cue_map: dict[tuple[int, int], str] | None = None,
+    asr_srt_path: Path | None = None,
+    local_source_vid: Path | None = None,
+    autosub_src_lang: str = "und",
+    acoustic_diarize: dict | None = None,
+) -> tuple[Path | None, Path | None, str]:
+    """Prepare Khmer and original-language SRT files for embedding into output video."""
+    cutoff_ms = int(max_seconds * 1000) if max_seconds is not None else None
+    km_out: Path | None = None
+    if srt_local.is_file() and srt_local.stat().st_size > 0:
+        try:
+            km_cues = load_subtitles(srt_local)
+            if cutoff_ms is not None:
+                km_cues = [c for c in km_cues if c.start_ms < cutoff_ms]
+            if km_cues:
+                km_out = tmp_dir / "mux_khmer.srt"
+                _write_srt_from_cues([asdict(c) for c in km_cues], km_out)
+        except Exception:
+            km_out = None
+
+    orig_rows: list[dict] = []
+    if warped_source_cue_map:
+        for (s_ms, e_ms), txt in sorted(warped_source_cue_map.items()):
+            clean_txt = str(txt or "").strip()
+            if clean_txt and e_ms > s_ms:
+                orig_rows.append({"start_ms": int(s_ms), "end_ms": int(e_ms), "text": clean_txt})
+    elif asr_srt_path is not None and asr_srt_path.is_file() and asr_srt_path.stat().st_size > 0:
+        try:
+            orig_rows = [asdict(c) for c in load_subtitles(asr_srt_path)]
+        except Exception:
+            orig_rows = []
+    elif autosub_key:
+        try:
+            src_map = AutosubClient().export_source_cue_map(autosub_key)
+            for (s_ms, e_ms), txt in sorted(src_map.items()):
+                clean_txt = str(txt or "").strip()
+                if clean_txt and e_ms > s_ms:
+                    orig_rows.append({"start_ms": int(s_ms), "end_ms": int(e_ms), "text": clean_txt})
+        except Exception:
+            orig_rows = []
+
+    if not orig_rows and local_source_vid is not None:
+        for ext in (".sidecar.srt", ".sidecar.vtt"):
+            sc = local_source_vid.with_name(f"{local_source_vid.name}{ext}")
+            if sc.is_file() and sc.stat().st_size > 0:
+                try:
+                    sc_cues = load_subtitles(sc)
+                    if sc_cues and not is_khmer_cues(sc_cues):
+                        orig_rows = [asdict(c) for c in sc_cues]
+                        break
+                except Exception:
+                    pass
+
+    if cutoff_ms is not None and orig_rows:
+        orig_rows = [r for r in orig_rows if int(r["start_ms"]) < cutoff_ms]
+
+    orig_out: Path | None = None
+    if orig_rows:
+        orig_out = tmp_dir / "mux_original.srt"
+        _write_srt_from_cues(orig_rows, orig_out)
+
+    clean_src_lang = (autosub_src_lang or "").strip().lower()
+    if clean_src_lang and clean_src_lang not in {"auto", "und"}:
+        orig_sub_lang = resolve_source_language_codes(clean_src_lang)[2]
+    elif isinstance(acoustic_diarize, dict) and acoustic_diarize.get("detected_language"):
+        orig_sub_lang = resolve_source_language_codes(str(acoustic_diarize["detected_language"]))[2]
+    elif orig_rows:
+        ascii_alpha = 0
+        total_alpha = 0
+        for row in orig_rows:
+            for ch in str(row.get("text") or ""):
+                if ch.isalpha():
+                    total_alpha += 1
+                    if ch.isascii():
+                        ascii_alpha += 1
+        orig_sub_lang = "eng" if (total_alpha > 0 and (ascii_alpha / total_alpha) > 0.60) else "und"
+    else:
+        orig_sub_lang = "eng"
+
+    return km_out, orig_out, orig_sub_lang
+
+
 def _try_colab_gpu_mux(
     *,
     local_source_vid: Path,
@@ -1485,6 +1586,10 @@ def _try_colab_gpu_mux(
     max_bytes: int | None = None,
     upload_to_pixeldrain: bool = False,
     keep_output: bool = False,
+    orig_audio_lang: str = "eng",
+    khmer_srt_path: Path | None = None,
+    orig_srt_path: Path | None = None,
+    orig_sub_lang: str = "eng",
 ) -> dict[str, str] | None:
     """Mux re-encoded MP4 on a Free Colab T4 GPU (NVENC) and optionally upload directly to Pixeldrain."""
     direct_upload_video = (
@@ -1567,6 +1672,32 @@ def _try_colab_gpu_mux(
             mux_args.extend(["--max-seconds", str(max_seconds)])
         if max_bytes is not None:
             mux_args.extend(["--max-bytes", str(max_bytes)])
+        if orig_audio_lang:
+            mux_args.extend(["--orig-audio-lang", orig_audio_lang])
+        if orig_sub_lang:
+            mux_args.extend(["--orig-sub-lang", orig_sub_lang])
+        if khmer_srt_path is not None and khmer_srt_path.is_file() and khmer_srt_path.stat().st_size > 0:
+            remote_km_srt = f"{remote_dir}/khmer.srt"
+            upload_file_chunked(
+                colab_bin,
+                mux_session,
+                khmer_srt_path,
+                remote_km_srt,
+                tmp_dir,
+                env=colab_env,
+            )
+            mux_args.extend(["--khmer-srt", remote_km_srt])
+        if orig_srt_path is not None and orig_srt_path.is_file() and orig_srt_path.stat().st_size > 0:
+            remote_orig_srt = f"{remote_dir}/original.srt"
+            upload_file_chunked(
+                colab_bin,
+                mux_session,
+                orig_srt_path,
+                remote_orig_srt,
+                tmp_dir,
+                env=colab_env,
+            )
+            mux_args.extend(["--orig-srt", remote_orig_srt])
         if upload_to_pixeldrain:
             mux_args.extend(
                 [
@@ -1743,7 +1874,7 @@ def main() -> None:
     if not args.video or not args.output:
         parser.error("--video and --output are required unless using --list-autosub")
 
-    with tempfile.TemporaryDirectory() as tmp_str:
+    with tempfile.TemporaryDirectory() as tmp_str, contextlib.ExitStack() as cache_stack:
         tmp_dir = Path(tmp_str)
         out_local = Path(args.output).resolve()
         out_local.parent.mkdir(parents=True, exist_ok=True)
@@ -1758,20 +1889,25 @@ def main() -> None:
         stream_audio_lang, whisper_lang, autosub_src_lang = resolve_source_language_codes(args.audio_lang)
         local_audio_m4a: Path | None = None
         vid_digest = ""
+        asr_srt_path_used: Path | None = None
         if use_vps_audio_flow:
             if Path(args.video).exists():
                 local_source_vid = Path(args.video).resolve()
             else:
                 local_source_vid = _cached_source_path(args.video, DEFAULT_CACHE_DIR)
-                print(
-                    f"[video] Downloading source video on VPS (resumable) -> {local_source_vid.name}",
-                    flush=True,
-                )
-                download_with_resume(args.video, local_source_vid)
+                with file_lock(DEFAULT_CACHE_DIR / f".dl_{local_source_vid.name}.lock"):
+                    print(
+                        f"[video] Downloading source video on VPS (resumable) -> {local_source_vid.name}",
+                        flush=True,
+                    )
+                    download_with_resume(args.video, local_source_vid)
                 downloaded_source_temp = True
             vid_digest = hashlib.sha256(
                 f"{local_source_vid.name}|{stream_audio_lang}|{args.max_seconds}".encode("utf-8")
             ).hexdigest()[:16]
+            cache_stack.enter_context(
+                file_lock(DEFAULT_CACHE_DIR / f".use_{vid_digest}.lock", shared=True)
+            )
             cached_audio_m4a = DEFAULT_CACHE_DIR / f"audio_{vid_digest}.m4a"
             if is_complete_media_file(cached_audio_m4a):
                 print(
@@ -1781,18 +1917,26 @@ def main() -> None:
                 )
                 local_audio_m4a = cached_audio_m4a
             else:
+                with file_lock(DEFAULT_CACHE_DIR / ".local_ffmpeg.lock"):
+                    if is_complete_media_file(cached_audio_m4a):
+                        print(
+                            f"[audio] Reusing extracted audio cache: {cached_audio_m4a.name} "
+                            f"({cached_audio_m4a.stat().st_size / 1e6:.1f} MB)",
+                            flush=True,
+                        )
+                    else:
+                        audio_map = extract_audio_flac(
+                            local_source_vid,
+                            cached_audio_m4a,
+                            audio_lang=stream_audio_lang,
+                            max_seconds=args.max_seconds,
+                        )
+                        audio_mb = cached_audio_m4a.stat().st_size / (1024 * 1024)
+                        print(
+                            f"[audio] Extracted {audio_map} -> {cached_audio_m4a.name} ({audio_mb:.1f} MB)",
+                            flush=True,
+                        )
                 local_audio_m4a = cached_audio_m4a
-                audio_map = extract_audio_flac(
-                    local_source_vid,
-                    local_audio_m4a,
-                    audio_lang=stream_audio_lang,
-                    max_seconds=args.max_seconds,
-                )
-                audio_mb = local_audio_m4a.stat().st_size / (1024 * 1024)
-                print(
-                    f"[audio] Extracted {audio_map} -> {local_audio_m4a.name} ({audio_mb:.1f} MB)",
-                    flush=True,
-                )
 
         acoustic_diarize: dict | None = None
         resolved_autosub_key = args.autosub_key
@@ -1857,6 +2001,7 @@ def main() -> None:
                 whisper_prompt=whisper_prompt,
                 whisper_lang=whisper_lang,
             )
+            asr_srt_path_used = asr_srt_path
             asr_text = asr_srt_path.read_text(encoding="utf-8")
             detected_iso = str((acoustic_diarize or {}).get("detected_language") or "").strip().lower()
             if autosub_src_lang == "und" and detected_iso:
@@ -2375,6 +2520,17 @@ def main() -> None:
                 colab_download_target = stitched_dub_cache
 
             assert local_source_vid is not None
+            km_mux_srt, orig_mux_srt, orig_sub_lang = prepare_mux_subtitles(
+                srt_local=srt_local,
+                tmp_dir=tmp_dir,
+                max_seconds=args.max_seconds,
+                autosub_key=resolved_autosub_key or "",
+                warped_source_cue_map=warped_source_cue_map,
+                asr_srt_path=asr_srt_path_used,
+                local_source_vid=local_source_vid,
+                autosub_src_lang=autosub_src_lang,
+                acoustic_diarize=acoustic_diarize,
+            )
             max_pd_bytes = PIXELDRAIN_SAFE_MAX_BYTES if args.upload_pixeldrain else None
             need_reencode, mux_reason = needs_video_reencode(
                 local_source_vid,
@@ -2405,6 +2561,10 @@ def main() -> None:
                         max_bytes=max_pd_bytes,
                         upload_to_pixeldrain=bool(args.upload_pixeldrain),
                         keep_output=bool(args.keep_output),
+                        orig_audio_lang=stream_audio_lang or args.audio_lang,
+                        khmer_srt_path=km_mux_srt,
+                        orig_srt_path=orig_mux_srt,
+                        orig_sub_lang=orig_sub_lang,
                     )
                     muxed_remotely = True
                 except Exception as exc:
@@ -2414,14 +2574,19 @@ def main() -> None:
                     )
 
             if not muxed_remotely:
-                print(f"[mux] Muxing dubbed audio with source video -> {out_local}", flush=True)
-                mux_dubbed_media(
-                    video_path=local_source_vid,
-                    dub_audio_path=colab_download_target,
-                    out_path=out_local,
-                    max_seconds=args.max_seconds,
-                    max_bytes=max_pd_bytes,
-                )
+                print(f"[mux] Muxing dubbed audio + original audio & subtitles -> {out_local}", flush=True)
+                with file_lock(DEFAULT_CACHE_DIR / ".local_ffmpeg.lock"):
+                    mux_dubbed_media(
+                        video_path=local_source_vid,
+                        dub_audio_path=colab_download_target,
+                        out_path=out_local,
+                        max_seconds=args.max_seconds,
+                        max_bytes=max_pd_bytes,
+                        orig_audio_lang=stream_audio_lang or args.audio_lang,
+                        khmer_srt_path=km_mux_srt,
+                        orig_srt_path=orig_mux_srt,
+                        orig_sub_lang=orig_sub_lang,
+                    )
             deferred_cleanup.extend(
                 [
                     stitched_dub_cache,
@@ -2583,8 +2748,15 @@ def main() -> None:
                 out_local.unlink(missing_ok=True)
                 print(f"[cleanup] Removed local output after upload: {out_local.name}", flush=True)
 
-        for cp in deferred_cleanup:
-            cp.unlink(missing_ok=True)
+        cache_stack.close()
+        if deferred_cleanup:
+            if vid_digest and not can_acquire_exclusive_lock(
+                DEFAULT_CACHE_DIR / f".use_{vid_digest}.lock"
+            ):
+                print("[cleanup] Keeping shared cache files for active concurrent job", flush=True)
+            else:
+                for cp in deferred_cleanup:
+                    cp.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

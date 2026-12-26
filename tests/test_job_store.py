@@ -153,6 +153,66 @@ class TestJobStore(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.enqueue(title="Bad GPU", autosub_key="k3", video_url="https://x/3.mp4", gpu="RTX999")
 
+    def test_delete_job_and_clear_jobs_scopes_with_output_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs_dir = root / "build" / "jobs"
+            jobs_dir.mkdir(parents=True)
+            out_done = jobs_dir / "done.mp4"
+            out_fail = jobs_dir / "fail.mp4"
+            out_done.write_bytes(b"mp4")
+            out_fail.write_bytes(b"bad")
+
+            store = JobStore(root / "data" / "test.db")
+            j_q = store.enqueue(title="Queued", autosub_key="k1", video_url="https://x/1.mp4")
+            j_done = store.enqueue(
+                title="Done",
+                media_id="tt123:1:1",
+                autosub_key="k2",
+                video_url="https://x/2.mp4",
+                cast_map={"Hero": "male_deep"},
+            )
+            store.update(j_done["id"], state="COMPLETED", output_path=str(out_done))
+            j_fail = store.enqueue(title="Fail", autosub_key="k3", video_url="https://x/3.mp4")
+            store.update(j_fail["id"], state="FAILED", output_path=str(out_fail))
+            j_cancel = store.enqueue(title="Cancel", autosub_key="k4", video_url="https://x/4.mp4")
+            store.cancel(j_cancel["id"])
+            j_single = store.enqueue(title="Single", autosub_key="k5", video_url="https://x/5.mp4")
+
+            # Single delete removes row; missing returns None
+            self.assertIsNotNone(store.delete_job(j_single["id"]))
+            self.assertIsNone(store.get(j_single["id"]))
+            self.assertIsNone(store.delete_job("missingid"))
+
+            # scope='failed' removes FAILED + CANCELLED + fail file, leaves COMPLETED + QUEUED + series_cast
+            res_fail = store.clear_jobs("failed")
+            self.assertEqual(res_fail["deleted_jobs"], 2)
+            self.assertEqual(set(res_fail["deleted_ids"]), {j_fail["id"], j_cancel["id"]})
+            self.assertFalse(out_fail.exists())
+            self.assertTrue(out_done.exists())
+            self.assertIsNotNone(store.get(j_done["id"]))
+            self.assertIsNotNone(store.get(j_q["id"]))
+            self.assertEqual(store.get_series_cast("tt123:1:2"), {"Hero": "male_deep"})
+
+            # scope='history' removes COMPLETED too, leaves QUEUED + series_cast
+            res_hist = store.clear_jobs("history")
+            self.assertEqual(res_hist["deleted_jobs"], 1)
+            self.assertEqual(res_hist["deleted_ids"], [j_done["id"]])
+            self.assertFalse(out_done.exists())
+            self.assertIsNotNone(store.get(j_q["id"]))
+            self.assertEqual(store.get_series_cast("tt123:1:2"), {"Hero": "male_deep"})
+
+            # scope='all' removes remaining QUEUED job and clears series_cast
+            res_all = store.clear_jobs("all")
+            self.assertEqual(res_all["deleted_jobs"], 1)
+            self.assertEqual(res_all["deleted_ids"], [j_q["id"]])
+            self.assertEqual(res_all["cleared_series_cast"], 1)
+            self.assertEqual(store.list_jobs(), [])
+            self.assertEqual(store.get_series_cast("tt123:1:2"), {})
+
+            with self.assertRaises(ValueError):
+                store.clear_jobs("invalid_scope")
+
 
 if __name__ == "__main__":
     unittest.main()

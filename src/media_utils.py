@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 import hashlib
 import hmac
 import ipaddress
@@ -19,6 +24,47 @@ from pathlib import Path
 
 PIXELDRAIN_SAFE_MAX_BYTES = 9_800_000_000
 AUDIO_ONLY_SUFFIXES = {".mka", ".aac", ".mp3", ".wav", ".flac"}
+MP4_SAFE_AUDIO_CODECS = frozenset({"aac", "mp3", "alac"})
+MUX_TEXT_SUB_CODECS = frozenset({"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"})
+
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path, shared: bool = False):
+    """Cross-process advisory file lock (LOCK_SH or LOCK_EX)."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            os.close(fd)
+
+
+def can_acquire_exclusive_lock(lock_path: Path) -> bool:
+    """Return True if no process currently holds a shared or exclusive lock on lock_path."""
+    if fcntl is None or not lock_path.exists():
+        return True
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return True
+    finally:
+        os.close(fd)
 
 _LANG_CODE_TABLE: dict[str, tuple[str, str, str]] = {
     "auto": ("", "", "und"),
@@ -537,14 +583,105 @@ def extract_audio_flac(
     return audio_map
 
 
+def probe_selected_audio_stream(
+    media_path: str | Path, audio_lang: str | None = None
+) -> dict[str, str] | None:
+    """Return metadata for the preferred original audio stream, or None if unavailable."""
+    try:
+        raw = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=index,codec_name:stream_tags=language,title",
+                "-of",
+                "json",
+                str(media_path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        streams = json.loads(raw).get("streams") or []
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+    if not streams:
+        return None
+    target = (audio_lang or "").strip().lower()
+    chosen = None
+    if target and target not in {"auto", "und"}:
+        for s in streams:
+            lang = str((s.get("tags") or {}).get("language", "")).strip().lower()
+            if lang == target or (len(target) >= 2 and lang.startswith(target[:2])):
+                chosen = s
+                break
+    if chosen is None:
+        chosen = streams[0]
+    tags = chosen.get("tags") or {}
+    return {
+        "map": f"0:{chosen['index']}",
+        "codec": str(chosen.get("codec_name") or "").strip().lower(),
+        "language": str(tags.get("language") or "").strip().lower(),
+        "title": str(tags.get("title") or "").strip(),
+    }
+
+
+def probe_embedded_text_subtitles(media_path: str | Path) -> list[dict[str, str]]:
+    """Return embedded text subtitle streams eligible for container muxing."""
+    try:
+        raw = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "s",
+                "-show_entries",
+                "stream=index,codec_name:stream_tags=language,title",
+                "-of",
+                "json",
+                str(media_path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        streams = json.loads(raw).get("streams") or []
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return []
+    out: list[dict[str, str]] = []
+    for s in streams:
+        if not isinstance(s, dict) or "index" not in s:
+            continue
+        codec = str(s.get("codec_name") or "").strip().lower()
+        if codec not in MUX_TEXT_SUB_CODECS:
+            continue
+        tags = s.get("tags") or {}
+        out.append(
+            {
+                "map": f"0:{s['index']}",
+                "codec": codec,
+                "language": str(tags.get("language") or "").strip().lower(),
+                "title": str(tags.get("title") or "").strip(),
+            }
+        )
+    return out
+
+
 def mux_dubbed_media(
     video_path: Path,
     dub_audio_path: Path,
     out_path: Path,
     max_seconds: float | None = None,
     max_bytes: int | None = None,
+    *,
+    orig_audio_lang: str | None = "eng",
+    khmer_srt_path: Path | None = None,
+    orig_srt_path: Path | None = None,
+    orig_sub_lang: str | None = None,
 ) -> Path:
-    """Mux original video with dubbed audio stream into browser-ready MP4/MKV or audio-only."""
+    """Mux video with Khmer dub + original audio and Khmer + original embedded subtitles."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     suffix = out_path.suffix.lower()
     if suffix in AUDIO_ONLY_SUFFIXES:
@@ -561,26 +698,161 @@ def mux_dubbed_media(
     trim_args = ["-t", str(max_seconds)] if max_seconds is not None else []
     faststart_args = ["-movflags", "+faststart"] if is_mp4 else []
 
-    run_cmd(
-        [
+    orig_a = probe_selected_audio_stream(video_path, orig_audio_lang)
+    a1_lang = "und"
+    if orig_audio_lang and orig_audio_lang.strip().lower() not in {"auto", "und"}:
+        a1_lang = resolve_source_language_codes(orig_audio_lang)[2]
+    elif orig_a and orig_a.get("language"):
+        a1_lang = resolve_source_language_codes(orig_a["language"])[2]
+
+    has_km_srt = (
+        khmer_srt_path is not None
+        and khmer_srt_path.is_file()
+        and khmer_srt_path.stat().st_size > 0
+    )
+    has_orig_srt = (
+        orig_srt_path is not None
+        and orig_srt_path.is_file()
+        and orig_srt_path.stat().st_size > 0
+    )
+    clean_orig_sub = (orig_sub_lang or "").strip().lower()
+    if clean_orig_sub and clean_orig_sub not in {"auto", "und"}:
+        s_orig_lang = resolve_source_language_codes(clean_orig_sub)[2]
+    elif a1_lang != "und":
+        s_orig_lang = a1_lang
+    else:
+        s_orig_lang = resolve_source_language_codes(orig_audio_lang)[2]
+
+    raw_emb_subs = probe_embedded_text_subtitles(video_path)
+    emb_subs: list[dict[str, str]] = []
+    for sub in raw_emb_subs:
+        sl = (sub.get("language") or "").strip().lower()
+        sl3 = resolve_source_language_codes(sl)[2] if sl else "und"
+        if has_km_srt and (sl.startswith("kh") or sl.startswith("km") or sl3 == "khm"):
+            continue
+        if has_orig_srt:
+            if sl3 == s_orig_lang and s_orig_lang != "und":
+                continue
+            if sl in {"", "und"} and s_orig_lang == "eng":
+                continue
+        emb_subs.append(sub)
+
+    def _build_cmd(use_emb_subs: list[dict[str, str]]) -> list[str]:
+        cmd = [
             "ffmpeg",
             "-y",
             "-i",
             str(video_path),
             "-i",
             str(dub_audio_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            *trim_args,
-            *v_args,
-            "-c:a",
-            "copy",
-            *faststart_args,
-            str(out_path),
         ]
-    )
+        next_idx = 2
+        km_sub_idx: int | None = None
+        orig_sub_idx: int | None = None
+        if has_km_srt and khmer_srt_path is not None:
+            cmd.extend(["-i", str(khmer_srt_path)])
+            km_sub_idx = next_idx
+            next_idx += 1
+        if has_orig_srt and orig_srt_path is not None:
+            cmd.extend(["-i", str(orig_srt_path)])
+            orig_sub_idx = next_idx
+            next_idx += 1
+
+        cmd.extend(["-map", "0:v:0"])
+        cmd.extend(["-map", "1:a:0"])
+        if orig_a is not None:
+            cmd.extend(["-map", orig_a["map"]])
+
+        sub_out_meta: list[str] = []
+        sub_out_idx = 0
+        if km_sub_idx is not None:
+            cmd.extend(["-map", f"{km_sub_idx}:0"])
+            sub_out_meta.extend(
+                [
+                    f"-metadata:s:s:{sub_out_idx}",
+                    "language=khm",
+                    f"-metadata:s:s:{sub_out_idx}",
+                    "title=Khmer",
+                    f"-disposition:s:{sub_out_idx}",
+                    "default",
+                ]
+            )
+            sub_out_idx += 1
+        if orig_sub_idx is not None:
+            cmd.extend(["-map", f"{orig_sub_idx}:0"])
+            sub_out_meta.extend(
+                [
+                    f"-metadata:s:s:{sub_out_idx}",
+                    f"language={s_orig_lang}",
+                    f"-metadata:s:s:{sub_out_idx}",
+                    "title=Original",
+                    f"-disposition:s:{sub_out_idx}",
+                    "0",
+                ]
+            )
+            sub_out_idx += 1
+        for es in use_emb_subs:
+            cmd.extend(["-map", es["map"]])
+            es_lang = resolve_source_language_codes(es["language"])[2] if es.get("language") else "und"
+            es_title = (es.get("title") or "Original").replace("=", " ")
+            sub_out_meta.extend(
+                [
+                    f"-metadata:s:s:{sub_out_idx}",
+                    f"language={es_lang}",
+                    f"-metadata:s:s:{sub_out_idx}",
+                    f"title={es_title}",
+                    f"-disposition:s:{sub_out_idx}",
+                    "0",
+                ]
+            )
+            sub_out_idx += 1
+
+        cmd.extend(trim_args)
+        cmd.extend(v_args)
+        cmd.extend(
+            [
+                "-c:a:0",
+                "copy",
+                "-metadata:s:a:0",
+                "language=khm",
+                "-metadata:s:a:0",
+                "title=Khmer Dub",
+                "-disposition:a:0",
+                "default",
+            ]
+        )
+        if orig_a is not None:
+            if not is_mp4 or orig_a["codec"] in MP4_SAFE_AUDIO_CODECS:
+                cmd.extend(["-c:a:1", "copy"])
+            else:
+                cmd.extend(["-c:a:1", "aac", "-b:a:1", "192k", "-ac:a:1", "2"])
+            cmd.extend(
+                [
+                    "-metadata:s:a:1",
+                    f"language={a1_lang}",
+                    "-metadata:s:a:1",
+                    "title=Original",
+                    "-disposition:a:1",
+                    "0",
+                ]
+            )
+        if sub_out_idx > 0:
+            cmd.extend(["-c:s", "mov_text" if is_mp4 else "srt"])
+            cmd.extend(sub_out_meta)
+        cmd.extend(faststart_args)
+        cmd.append(str(out_path))
+        return cmd
+
+    try:
+        run_cmd(_build_cmd(emb_subs))
+    except RuntimeError:
+        if not emb_subs:
+            raise
+        print(
+            "[mux] Retrying mux without embedded container subtitles (incompatible stream)...",
+            flush=True,
+        )
+        run_cmd(_build_cmd([]))
 
     if max_bytes is not None and out_path.stat().st_size > max_bytes:
         size_gb = out_path.stat().st_size / 1e9
@@ -600,7 +872,9 @@ def mux_dubbed_media(
                 "-map",
                 "0:v:0",
                 "-map",
-                "0:a:0",
+                "0:a",
+                "-map",
+                "0:s?",
                 "-vf",
                 "scale='min(1280,iw)':-2",
                 "-c:v",
@@ -612,6 +886,8 @@ def mux_dubbed_media(
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",
+                "copy",
+                "-c:s",
                 "copy",
                 *faststart_args,
                 str(compact_tmp),
