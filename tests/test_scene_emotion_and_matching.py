@@ -671,6 +671,58 @@ class TestRealEmbeddingsAndWorkerEmotion(unittest.TestCase):
             )
             self.assertEqual(anim_map["Toon_Hero"], "cand:male_adult__mid.wav")
 
+    def test_human_profile_excludes_animation_candidates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cdir = root / "bank" / "candidates"
+            cdir.mkdir(parents=True)
+            manifest = {
+                "voices": [
+                    {
+                        "local_file": "male_adult__toon.wav",
+                        "archetype": "male_adult",
+                        "age_group": "adult",
+                        "source_kind": "animation",
+                        "style_region": "animation",
+                        "f0_hz": 125.0,
+                        "zcr_hz": 500.0,
+                    },
+                    {
+                        "local_file": "male_adult__real.wav",
+                        "archetype": "male_adult",
+                        "age_group": "adult",
+                        "source_kind": "human",
+                        "style_region": "western",
+                        "f0_hz": 132.0,
+                        "zcr_hz": 520.0,
+                    },
+                ]
+            }
+            (cdir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            sr = 8000
+            diarizer._write_wav_mono(cdir / "male_adult__toon.wav", _synth_tone(125.0, sr=sr, dur_sec=0.8), sr)
+            diarizer._write_wav_mono(cdir / "male_adult__real.wav", _synth_tone(132.0, sr=sr, dur_sec=0.8), sr)
+
+            voc_p = root / "voc.wav"
+            sil = [0.0] * int(0.1 * sr)
+            tone = _synth_tone(125.0, sr=sr, dur_sec=1.0, amp=0.2)
+            diarizer._write_wav_mono(voc_p, sil + tone + sil + tone + sil, sr)
+            cues = [
+                SubtitleCue(index=1, start_ms=0, end_ms=1000, text="one"),
+                SubtitleCue(index=2, start_ms=1200, end_ms=2200, text="two"),
+            ]
+            _, out_map = dub_worker.resolve_voices_from_original_audio(
+                cues=cues,
+                cue_speakers=["Actor_A", "Actor_B"],
+                spk_to_arch={"Actor_A": "male_adult", "Actor_B": "male_adult"},
+                vocals_wav=voc_p,
+                voice_profile="human",
+                voice_bank_dir=root / "bank",
+                work_dir=root / "work",
+            )
+            self.assertEqual(out_map["Actor_A"], "cand:male_adult__real.wav")
+            self.assertEqual(out_map["Actor_B"], "cand:male_adult__real.wav")
+
 
 if __name__ == "__main__":
     unittest.main()

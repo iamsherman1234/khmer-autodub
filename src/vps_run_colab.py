@@ -38,7 +38,7 @@ from colab_pool import (
 )
 from env_utils import read_env_value
 from khmer_text import is_passthrough_vocal_cue
-from llm_cast_tagger import VALID_ARCHETYPES, tag_cues_with_llm
+from llm_cast_tagger import VALID_ARCHETYPES, normalize_speaker_key, tag_cues_with_llm
 from media_utils import (
     PIXELDRAIN_SAFE_MAX_BYTES,
     can_acquire_exclusive_lock,
@@ -764,7 +764,7 @@ def load_or_build_cast_plan(
         if not isinstance(entry, dict):
             continue
         ch = re.sub(r"\([^)]*\)", "", str(entry.get("character") or "")).strip() or str(entry.get("actor") or "").strip()
-        key = re.sub(r"\s+", "_", ch)
+        key = normalize_speaker_key(ch)
         if not key:
             continue
         if not is_animation_meta and isinstance(entry.get("age"), int):
@@ -798,9 +798,9 @@ def load_or_build_cast_plan(
         return out_path
 
     has_audio = bool(acoustic_diarize and acoustic_diarize.get("speakers"))
-    ver_tag = f"|v3|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else "|v3"
+    ver_tag = f"|v4|{meta_sig}|{bool(source_cue_map)}" if (meta_sig or source_cue_map) else "|v4"
     if has_audio:
-        ver_tag += "|aud3"
+        ver_tag += "|aud4"
     digest = hashlib.sha256(
         srt_local.read_bytes() + f"|llm-cast|{max_seconds}{ver_tag}".encode("utf-8")
     ).hexdigest()[:16]
@@ -892,21 +892,34 @@ def _build_metadata_hints(media_id: str, title_hint: str) -> tuple[str, str]:
     try:
         meta = StremioAddonClient().get_media_metadata(mid)
         title = str(meta.get("title") or title_hint or mid)
+        year = str(meta.get("year") or "").strip()
+        genres = [str(g).strip() for g in (meta.get("genres") or []) if str(g).strip()]
         cast = meta.get("cast") or []
         chars = []
         char_names = []
-        for c in cast[:12]:
+        for c in cast[:16]:
             ch = re.sub(r"\([^)]*\)", "", str(c.get("character") or "")).strip()
             act = str(c.get("actor") or "").strip()
+            g = str(c.get("gender") or "").strip().lower()
+            g_tag = f" ({g})" if g in {"male", "female"} else ""
             if ch:
                 char_names.append(ch)
             if ch and act:
-                chars.append(f"{ch} ({act})")
+                chars.append(f"{act} as {ch}{g_tag}")
             elif ch or act:
-                chars.append(ch or act)
+                chars.append(f"{ch or act}{g_tag}")
         prompt = ", ".join(dict.fromkeys(char_names[:8])) + "." if char_names else title
         desc = str(meta.get("description") or "").strip()
-        story = f"Title: {title}\nCast: {', '.join(chars)}\nOverview: {desc}".strip()[:1900]
+        story_lines = [f"Title: {title}"]
+        if year:
+            story_lines.append(f"Year: {year}")
+        if genres:
+            story_lines.append(f"Genres: {', '.join(genres[:6])}")
+        if chars:
+            story_lines.append(f"Cast: {', '.join(chars)}")
+        if desc:
+            story_lines.append(f"Overview: {desc}")
+        story = "\n".join(story_lines).strip()[:1900]
         return prompt[:180], story
     except Exception:
         return title_hint, title_hint

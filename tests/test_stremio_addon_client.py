@@ -378,6 +378,17 @@ class TestStremioAddonClient(unittest.TestCase):
         self.assertEqual(len(payload["streams"]), 1)
         self.assertEqual(payload["streams"][0]["url"], "https://pengu.uk/play/ok123")
 
+    def test_infer_person_gender_and_unknown_archetype(self) -> None:
+        from stremio_addon_client import infer_person_gender, suggest_archetype_for_credit
+
+        self.assertEqual(infer_person_gender("unknown", "Simon - Head Technician", "Lee Zarrett"), "male")
+        self.assertEqual(infer_person_gender("unknown", "Steve", "Richard Foster-King"), "male")
+        self.assertEqual(infer_person_gender("non-binary", "Lina", "Emma D'Arcy"), "female")
+        self.assertEqual(infer_person_gender("unknown", "Mystery Entity", "Xyzzy Qwerty"), "unknown")
+        self.assertEqual(suggest_archetype_for_credit("unknown", "Mystery Entity", 0), "")
+        self.assertTrue(suggest_archetype_for_credit("unknown", "Simon - Head Technician", 0).startswith("male_"))
+        self.assertTrue(suggest_archetype_for_credit("non-binary", "Lina", 0).startswith("female_"))
+
 
 if __name__ == "__main__":
     unittest.main()

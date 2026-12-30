@@ -559,6 +559,54 @@ class TestLlmCastTagger(unittest.TestCase):
                 )
             fake_pool2.allocate_session.assert_called_once()
 
+    def test_normalize_speaker_key_and_acoustic_reconciliation(self) -> None:
+        from llm_cast_tagger import (
+            normalize_speaker_key,
+            reconcile_speakers_with_acoustics,
+        )
+        from srt_utils import SubtitleCue
+
+        self.assertEqual(
+            normalize_speaker_key("George Bedard \u2013 UA Executive"),
+            normalize_speaker_key("George_Bedard_-_UA_Executive"),
+        )
+        canon = {"george_bedard_ua_executive": "George_Bedard_UA_Executive"}
+        self.assertEqual(
+            normalize_speaker_key("George Bedard \u2013 UA Executive", canon),
+            "George_Bedard_UA_Executive",
+        )
+
+        cues = [
+            SubtitleCue(index=1, start_ms=0, end_ms=1500, text="line1"),
+            SubtitleCue(index=2, start_ms=1600, end_ms=3000, text="line2"),
+            SubtitleCue(index=3, start_ms=3100, end_ms=4500, text="line3"),
+            SubtitleCue(index=4, start_ms=4600, end_ms=6000, text="line4"),
+            SubtitleCue(index=5, start_ms=6100, end_ms=7500, text="line5"),
+        ]
+        # Cue 2 mis-tagged as Sasha_Czack (female) on confident male SPK_9 (conf=0.91, 121Hz)
+        # Cue 4 ping-pongs to Carl_Weathers while surrounded by Sylvester_Stallone on same SPK_9
+        ac = {
+            "cues": [{"start_ms": c.start_ms, "end_ms": c.end_ms} for c in cues],
+            "speakers": ["SPK_9", "SPK_9", "SPK_9", "SPK_9", "SPK_9"],
+            "cue_valid": [True, True, True, True, True],
+            "speaker_gender": {"SPK_9": "male"},
+            "speaker_gender_conf": {"SPK_9": 0.914},
+            "speaker_f0": {"SPK_9": 121.2},
+            "cue_f0": [121.0, 121.2, 120.5, 121.8, 122.0],
+        }
+        spks_in = ["Sylvester_Stallone", "Sasha_Czack", "Sylvester_Stallone", "Carl_Weathers", "Sylvester_Stallone"]
+        s2a_in = {
+            "Sylvester_Stallone": "male_adult",
+            "Sasha_Czack": "female_warrior",
+            "Carl_Weathers": "male_gruff",
+        }
+        fixed_spks, _fixed_map, g_fixes, c_fixes = reconcile_speakers_with_acoustics(
+            cues, spks_in, s2a_in, ac
+        )
+        self.assertEqual(g_fixes, 1)
+        self.assertEqual(c_fixes, 1)
+        self.assertEqual(fixed_spks, ["Sylvester_Stallone"] * 5)
+
 
 if __name__ == "__main__":
     unittest.main()

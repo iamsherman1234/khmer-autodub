@@ -146,6 +146,72 @@ def parse_character_age(character: str) -> int | None:
     return mid if 1 <= mid <= 105 else None
 
 
+_GENDER_MALE_TOKENS = frozenset({
+    "mr", "sir", "father", "dad", "papa", "brother", "uncle", "king", "prince",
+    "boy", "son", "husband", "man", "guy", "boyfriend", "waiter", "barman",
+    "bartender", "policeman", "grandpa", "grandfather", "lord", "emperor",
+})
+_GENDER_FEMALE_TOKENS = frozenset({
+    "mrs", "ms", "miss", "madam", "mother", "mom", "mama", "sister", "aunt",
+    "queen", "princess", "girl", "daughter", "wife", "woman", "lady",
+    "girlfriend", "waitress", "actress", "nurse", "nun", "maid", "grandma",
+    "grandmother", "empress", "hostess", "policewoman",
+})
+_COMMON_MALE_NAMES = frozenset({
+    "simon", "steve", "steven", "stephen", "richard", "lee", "gavin", "scotty",
+    "scott", "john", "robert", "bob", "michael", "mike", "david", "james",
+    "william", "bill", "peter", "pete", "paul", "frank", "carl", "gary",
+    "ronnie", "martin", "marty", "george", "brad", "kenny", "kyle", "thomas",
+    "tom", "arthur", "anthony", "tony", "erik", "eric", "trevor", "saul",
+    "jay", "matt", "matthew", "riz", "ganesh", "daniel", "mark", "chris",
+    "brian", "kevin", "jason", "jeff", "ryan", "adam", "nick", "ben", "sam",
+    "joe", "jack", "charlie", "henry", "harry", "edward", "charles", "alex",
+    "andrew", "luke", "alan", "bruce", "ray", "rick", "rockwell", "clarkson",
+    "adrian", "irwin", "baxter", "diego", "chico", "vincent", "burgess",
+})
+_COMMON_FEMALE_NAMES = frozenset({
+    "lina", "emma", "anna", "annasophia", "sasha", "talia", "diana", "deborah",
+    "ellie", "betty", "carla", "hannah", "martha", "agatha", "adelia", "sinead",
+    "mary", "sarah", "sara", "laura", "lisa", "julia", "rachel", "maria",
+    "elena", "sofia", "sophia", "kiki", "jessica", "emily", "olivia", "grace",
+    "claire", "alice", "rose", "jane", "kate", "katie", "amy", "chloe", "lucy",
+    "susan", "linda", "karen", "nancy", "helen", "donna", "carol", "ruth",
+    "sharon", "nicole", "megan", "natalie", "victoria", "zoe", "maya", "nina",
+})
+
+
+def infer_person_gender(raw_gender: str, character: str = "", actor: str = "") -> str:
+    """Resolve 'male'/'female' from TMDB gender or unambiguous character/actor name cues."""
+    clean = str(raw_gender or "").strip().lower()
+    if clean in {"male", "female"}:
+        return clean
+
+    char_tokens = re.findall(r"[a-z]+", (character or "").lower())
+    actor_tokens = re.findall(r"[a-z]+", (actor or "").lower())
+
+    for tok in char_tokens:
+        if tok in _GENDER_FEMALE_TOKENS:
+            return "female"
+        if tok in _GENDER_MALE_TOKENS:
+            return "male"
+
+    if char_tokens:
+        first_c = char_tokens[0]
+        if first_c in _COMMON_MALE_NAMES:
+            return "male"
+        if first_c in _COMMON_FEMALE_NAMES:
+            return "female"
+
+    if actor_tokens:
+        first_a = actor_tokens[0]
+        if first_a in _COMMON_MALE_NAMES:
+            return "male"
+        if first_a in _COMMON_FEMALE_NAMES:
+            return "female"
+
+    return "unknown"
+
+
 def suggest_archetype_for_credit(
     gender: str,
     character: str = "",
@@ -153,6 +219,10 @@ def suggest_archetype_for_credit(
     age: int | None = None,
 ) -> str:
     """Pick a distinct default Khmer voice archetype from actor gender, age, and character hints."""
+    eff_gender = infer_person_gender(gender, character=character)
+    if eff_gender not in {"male", "female"}:
+        return ""
+    gender = eff_gender
     low = (character or "").lower()
     tokens = set(re.findall(r"[a-z]+", low))
     char_age = parse_character_age(character)
@@ -646,6 +716,7 @@ class StremioAddonClient:
                         )
                         if gender == "unknown" and pinfo.get("gender") in gmap:
                             gender = gmap[pinfo["gender"]]
+                        gender = infer_person_gender(gender, character=character, actor=actor)
                         if is_animation:
                             age: int | None = parse_character_age(character)
                         else:

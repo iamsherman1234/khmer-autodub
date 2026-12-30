@@ -123,6 +123,23 @@ _FLIP_TO_MALE = {
 _FLIP_TO_FEMALE = {v: k for k, v in _FLIP_TO_MALE.items()}
 
 
+def normalize_speaker_key(
+    name: str, canonical_lookup: dict[str, str] | None = None
+) -> str:
+    """Collapse whitespace, hyphens, and en/em-dashes into one canonical underscore key."""
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    collapsed = re.sub(r"[\s\u2013\u2014_-]+", "_", raw).strip("_")
+    if not collapsed:
+        return ""
+    if canonical_lookup:
+        hit = canonical_lookup.get(collapsed.lower())
+        if hit:
+            return hit
+    return collapsed
+
+
 def build_metadata_cast_context(
     metadata_cast: list[dict] | None,
 ) -> tuple[str, dict[str, str]]:
@@ -147,7 +164,9 @@ def build_metadata_cast_context(
             continue
         char_clean = re.sub(r"\([^)]*\)", "", character).strip()
         canon_source = char_clean or actor
-        canon_key = re.sub(r"\s+", "_", canon_source)
+        canon_key = normalize_speaker_key(canon_source)
+        if not canon_key:
+            continue
         if actor and char_clean:
             desc = f'{canon_key} (character "{char_clean}", played by {actor}'
         elif actor:
@@ -320,6 +339,73 @@ def resolve_model_chain(
     return ordered or list(_PREFERRED_CHAT_MODELS)
 
 
+def resolve_llm_endpoints(
+    base_url: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    env_path: Path = DEFAULT_AUTOSUB_ENV,
+) -> list[tuple[str, str, list[str]]]:
+    """Return ordered (base_url, api_key, model_chain) endpoints preferring 9router smart models."""
+    if base_url or api_key is not None:
+        resolved_base = (base_url or read_env_value("GEMINI_BASE_URL", env_path)).rstrip("/")
+        resolved_key = api_key if api_key is not None else read_env_value("GEMINI_API_KEY", env_path)
+        if not resolved_base or not resolved_key:
+            return []
+        return [
+            (
+                resolved_base,
+                resolved_key,
+                resolve_model_chain(model, resolved_base, resolved_key, env_path=env_path),
+            )
+        ]
+
+    endpoints: list[tuple[str, str, list[str]]] = []
+    cast_model = (model or read_env_value("LLM_CAST_MODEL", DEFAULT_AUTODUB_ENV) or "").strip()
+    custom_enabled = read_env_value("ENABLE_CUSTOM_PROVIDER", env_path).strip().lower() == "true"
+    custom_base = read_env_value("CUSTOM_BASE_URL", env_path).strip().rstrip("/")
+    custom_key = read_env_value("CUSTOM_API_KEY", env_path).strip()
+    if custom_enabled and custom_base and custom_key:
+        c_primary = read_env_value("CUSTOM_MODEL", env_path).strip()
+        c_fallbacks = [
+            x.strip()
+            for x in read_env_value("CUSTOM_FALLBACK_MODELS", env_path).split(",")
+            if x.strip()
+        ]
+        c_emerg = [
+            x.strip()
+            for x in read_env_value("CUSTOM_EMERGENCY_MODELS", env_path).split(",")
+            if x.strip()
+        ]
+        custom_chain = list(
+            dict.fromkeys(
+                [
+                    *([cast_model] if cast_model.startswith("khmersub-") else []),
+                    *(["khmersub-smart", "khmersub-fast", "khmersub-fast-2"] if not c_primary else []),
+                    c_primary,
+                    *c_fallbacks,
+                    *c_emerg,
+                    "khmersub-smart",
+                    "khmersub-fast",
+                    "khmersub-fast-2",
+                ]
+            )
+        )
+        custom_chain = [m for m in custom_chain if m]
+        if custom_chain:
+            endpoints.append((custom_base, custom_key, custom_chain))
+
+    gem_base = read_env_value("GEMINI_BASE_URL", env_path).strip().rstrip("/")
+    gem_key = read_env_value("GEMINI_API_KEY", env_path).strip()
+    if gem_base and gem_key:
+        gem_explicit = model if (model and not model.strip().startswith("khmersub-")) else None
+        gem_chain = resolve_model_chain(gem_explicit, gem_base, gem_key, env_path=env_path)
+        gem_chain = [m for m in gem_chain if not m.startswith("khmersub-")]
+        if gem_chain:
+            endpoints.append((gem_base, gem_key, gem_chain))
+
+    return endpoints
+
+
 def call_chat_completion(
     base_url: str,
     api_key: str,
@@ -345,6 +431,7 @@ def call_chat_completion(
         payload = json.dumps(
             {
                 "model": cur_model,
+                "stream": False,
                 "messages": messages,
                 "temperature": 0.1,
                 "max_tokens": 8192,
@@ -531,6 +618,227 @@ def _match_source_hint(cue: SubtitleCue, source_cue_map: dict[tuple[int, int], s
     return f" [en: {clean_src[:140]}]"
 
 
+def _plan_scene_batches(
+    split_cues: list[SubtitleCue],
+    batch_size: int,
+    dual_reply_indices: set[int] | None = None,
+) -> list[tuple[int, int]]:
+    """Split cue indices into batches preferring >=1.2s inter-cue pauses over mid-monologue cuts."""
+    total = len(split_cues)
+    if total <= batch_size or batch_size <= 1:
+        return [(0, total)] if total else []
+    dual_set = dual_reply_indices or set()
+    spans: list[tuple[int, int]] = []
+    start = 0
+    while start < total:
+        hard_end = min(total, start + batch_size)
+        if hard_end >= total:
+            spans.append((start, total))
+            break
+        min_end = start + max(10, int(batch_size * 0.6))
+        best_end = hard_end
+        best_gap = -1.0
+        for cut in range(hard_end, min_end - 1, -1):
+            if cut in dual_set:
+                continue
+            gap_s = (split_cues[cut].start_ms - split_cues[cut - 1].end_ms) / 1000.0
+            if gap_s >= 1.2 and gap_s > best_gap:
+                best_gap = gap_s
+                best_end = cut
+        spans.append((start, best_end))
+        start = best_end
+    return spans
+
+
+def _speaker_gender_from_cast(
+    speaker: str,
+    speaker_to_arch: dict[str, str],
+    cast_gender_hints: dict[str, str] | None = None,
+) -> str:
+    arch = str(speaker_to_arch.get(speaker) or "")
+    if cast_gender_hints:
+        norm = re.sub(r"[^a-z0-9]+", " ", speaker.lower()).strip()
+        g = cast_gender_hints.get(norm, "")
+        if not g:
+            for tok in reversed(norm.split()):
+                if tok in cast_gender_hints:
+                    g = cast_gender_hints[tok]
+                    break
+        if g in {"male", "female"}:
+            return g
+    if arch.startswith("female_"):
+        return "female"
+    if arch.startswith("male_"):
+        return "male"
+    return ""
+
+
+def reconcile_speakers_with_acoustics(
+    split_cues: list[SubtitleCue],
+    cue_speakers: list[str],
+    speaker_to_arch: dict[str, str],
+    acoustic_diarize: dict | None,
+    *,
+    cast_gender_hints: dict[str, str] | None = None,
+    dual_reply_indices: set[int] | None = None,
+) -> tuple[list[str], dict[str, str], int, int]:
+    """Fix confident neural gender contradictions and single-cue SPK_X ping-pong flips."""
+    if not acoustic_diarize or not isinstance(acoustic_diarize, dict) or not split_cues:
+        return cue_speakers, speaker_to_arch, 0, 0
+    ac_cues = acoustic_diarize.get("cues") or []
+    ac_spks = acoustic_diarize.get("speakers") or []
+    if not ac_cues or not ac_spks:
+        return cue_speakers, speaker_to_arch, 0, 0
+
+    cue_valid = acoustic_diarize.get("cue_valid")
+    spk_gender_map = acoustic_diarize.get("speaker_gender") or {}
+    spk_conf_map = acoustic_diarize.get("speaker_gender_conf") or {}
+    spk_f0_map = acoustic_diarize.get("speaker_f0") or {}
+    cue_f0_list = acoustic_diarize.get("cue_f0") or []
+
+    matched_spk: list[str] = [""] * len(split_cues)
+    matched_gender: list[str] = [""] * len(split_cues)
+    matched_conf: list[float] = [0.0] * len(split_cues)
+    matched_f0: list[float | None] = [None] * len(split_cues)
+
+    cursor = 0
+    for i, c in enumerate(split_cues):
+        best_ov = 0
+        best_j = -1
+        lo_j = max(0, cursor - 8)
+        hi_j = min(len(ac_cues), cursor + 30)
+        for j in range(lo_j, hi_j):
+            ac = ac_cues[j]
+            if not isinstance(ac, dict):
+                continue
+            ov = min(c.end_ms, int(ac.get("end_ms", 0))) - max(c.start_ms, int(ac.get("start_ms", 0)))
+            if ov > best_ov:
+                best_ov = ov
+                best_j = j
+        if best_j < 0:
+            for j, ac in enumerate(ac_cues):
+                if not isinstance(ac, dict):
+                    continue
+                ov = min(c.end_ms, int(ac.get("end_ms", 0))) - max(c.start_ms, int(ac.get("start_ms", 0)))
+                if ov > best_ov:
+                    best_ov = ov
+                    best_j = j
+        if best_j < 0 or best_ov <= 0 or best_j >= len(ac_spks):
+            continue
+        cursor = best_j
+        if isinstance(cue_valid, list) and best_j < len(cue_valid) and not cue_valid[best_j]:
+            continue
+        aspk = str(ac_spks[best_j])
+        matched_spk[i] = aspk
+        matched_gender[i] = str(spk_gender_map.get(aspk) or "").strip().lower()
+        try:
+            matched_conf[i] = float(spk_conf_map.get(aspk, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            matched_conf[i] = 0.0
+        raw_f0 = cue_f0_list[best_j] if (best_j < len(cue_f0_list) and cue_f0_list[best_j] is not None) else spk_f0_map.get(aspk)
+        if raw_f0 is not None:
+            try:
+                fv = float(raw_f0)
+                if fv > 0:
+                    matched_f0[i] = fv
+            except (TypeError, ValueError):
+                pass
+
+    fixed_spks = list(cue_speakers)
+    fixed_map = dict(speaker_to_arch)
+    spk_counts_by_ac: dict[str, dict[str, int]] = {}
+    for i, spk in enumerate(fixed_spks):
+        aspk = matched_spk[i]
+        if not aspk or spk == "SPK_Default":
+            continue
+        sg = _speaker_gender_from_cast(spk, fixed_map, cast_gender_hints)
+        ag = matched_gender[i]
+        if ag in {"male", "female"} and sg and sg != ag and matched_conf[i] >= 0.72:
+            continue
+        bucket = spk_counts_by_ac.setdefault(aspk, {})
+        bucket[spk] = bucket.get(spk, 0) + 1
+
+    gender_fixes = 0
+    for i, spk in enumerate(fixed_spks):
+        aspk = matched_spk[i]
+        ag = matched_gender[i]
+        if not aspk or ag not in {"male", "female"} or matched_conf[i] < 0.72:
+            continue
+        f0 = matched_f0[i]
+        if ag == "male" and f0 is not None and f0 > 168.0:
+            continue
+        if ag == "female" and f0 is not None and f0 < 172.0:
+            continue
+        sg = _speaker_gender_from_cast(spk, fixed_map, cast_gender_hints)
+        if not sg or sg == ag:
+            continue
+
+        # (a) Dominant matching-gender character sharing aspk within +/-15 cues
+        local_counts: dict[str, int] = {}
+        for k in range(max(0, i - 15), min(len(fixed_spks), i + 16)):
+            if k == i or matched_spk[k] != aspk:
+                continue
+            cand = fixed_spks[k]
+            if cand != "SPK_Default" and _speaker_gender_from_cast(cand, fixed_map, cast_gender_hints) == ag:
+                local_counts[cand] = local_counts.get(cand, 0) + 1
+
+        replacement = ""
+        if local_counts:
+            replacement = max(local_counts.items(), key=lambda kv: kv[1])[0]
+        else:
+            # (b) Global dominant matching-gender character for aspk (>= 2 cues)
+            glob = {
+                cand: cnt
+                for cand, cnt in (spk_counts_by_ac.get(aspk) or {}).items()
+                if cnt >= 2 and _speaker_gender_from_cast(cand, fixed_map, cast_gender_hints) == ag
+            }
+            if glob:
+                replacement = max(glob.items(), key=lambda kv: kv[1])[0]
+            else:
+                # (c) Nearest matching-gender character within +/-5 cues sharing aspk
+                best_dist = 999
+                for k in range(max(0, i - 5), min(len(fixed_spks), i + 6)):
+                    if k == i or matched_spk[k] != aspk:
+                        continue
+                    cand = fixed_spks[k]
+                    if cand != "SPK_Default" and _speaker_gender_from_cast(cand, fixed_map, cast_gender_hints) == ag:
+                        dist = abs(k - i)
+                        if dist < best_dist:
+                            best_dist = dist
+                            replacement = cand
+
+        if not replacement:
+            replacement = "Male_Adult" if ag == "male" else "Female_Adult"
+            fixed_map.setdefault(replacement, "male_adult" if ag == "male" else "female_warm")
+        fixed_spks[i] = replacement
+        gender_fixes += 1
+
+    # Pass 2: Same-SPK_X sandwich / anti-ping-pong smoothing
+    dual_set = dual_reply_indices or set()
+    continuity_fixes = 0
+    for i in range(1, len(fixed_spks) - 1):
+        if i in dual_set or (i + 1) in dual_set:
+            continue
+        aspk = matched_spk[i]
+        if not aspk or matched_spk[i - 1] != aspk or matched_spk[i + 1] != aspk:
+            continue
+        prev_gap = split_cues[i].start_ms - split_cues[i - 1].end_ms
+        next_gap = split_cues[i + 1].start_ms - split_cues[i].end_ms
+        if prev_gap > 3000 or next_gap > 3000:
+            continue
+        if fixed_spks[i - 1] == fixed_spks[i + 1] and fixed_spks[i] != fixed_spks[i - 1]:
+            fixed_spks[i] = fixed_spks[i - 1]
+            continuity_fixes += 1
+
+    if gender_fixes or continuity_fixes:
+        print(
+            f"[llm-cast] Acoustic reconciliation adjusted {gender_fixes + continuity_fixes} cue(s) "
+            f"(gender_fixes={gender_fixes}, continuity_fixes={continuity_fixes})",
+            flush=True,
+        )
+    return fixed_spks, fixed_map, gender_fixes, continuity_fixes
+
+
 def tag_cues_with_llm(
     cues: list[SubtitleCue],
     base_url: str | None = None,
@@ -538,7 +846,7 @@ def tag_cues_with_llm(
     model: str | None = None,
     env_path: Path = DEFAULT_AUTOSUB_ENV,
     batch_size: int = 60,
-    context_overlap: int = 6,
+    context_overlap: int = 12,
     title_hint: str = "",
     checkpoint_path: Path | None = None,
     batch_delay_s: float = 0.4,
@@ -552,19 +860,48 @@ def tag_cues_with_llm(
     if not split_cues:
         return [], [], {}, []
     meta_summary, cast_gender_hints = build_metadata_cast_context(metadata_cast)
+    canonical_lookup: dict[str, str] = {}
+    for entry in (metadata_cast or []):
+        if not isinstance(entry, dict):
+            continue
+        char_clean = re.sub(r"\([^)]*\)", "", str(entry.get("character") or "")).strip()
+        canon_src = char_clean or str(entry.get("actor") or "").strip()
+        ck = normalize_speaker_key(canon_src)
+        if ck:
+            canonical_lookup[ck.lower()] = ck
 
-    resolved_base = (base_url or read_env_value("GEMINI_BASE_URL", env_path)).rstrip("/")
-    resolved_key = api_key if api_key is not None else read_env_value("GEMINI_API_KEY", env_path)
-    if not resolved_base or not resolved_key:
+    endpoints = resolve_llm_endpoints(base_url, api_key, model, env_path=env_path)
+    if not endpoints:
         raise RuntimeError("Missing LLM base URL or API key for character tagging")
 
-    model_chain = resolve_model_chain(model, resolved_base, resolved_key, env_path=env_path)
-    print(f"[llm-cast] Model fallback chain: {', '.join(model_chain[:6])}", flush=True)
+    endpoint_desc = ", ".join(f"{ep_models[0]}@{ep_url}" for ep_url, _k, ep_models in endpoints)
+    print(f"[llm-cast] Endpoint chain: {endpoint_desc}", flush=True)
 
-    def _promote_model(chosen: str) -> None:
-        if chosen in model_chain and model_chain[0] != chosen:
-            model_chain.remove(chosen)
-            model_chain.insert(0, chosen)
+    def _call_across_endpoints(messages: list[dict[str, str]]) -> str:
+        last_exc: Exception | None = None
+        for ep_idx, (ep_base, ep_key, ep_models) in enumerate(endpoints):
+            def _promote_model(chosen: str, _models: list[str] = ep_models) -> None:
+                if chosen in _models and _models[0] != chosen:
+                    _models.remove(chosen)
+                    _models.insert(0, chosen)
+            try:
+                return call_chat_completion(
+                    ep_base,
+                    ep_key,
+                    ep_models[0],
+                    messages,
+                    fallback_models=ep_models[1:],
+                    on_model_selected=_promote_model,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if ep_idx + 1 < len(endpoints):
+                    print(
+                        f"[llm-cast] Endpoint {ep_base} failed ({exc}); switching to {endpoints[ep_idx + 1][0]}...",
+                        flush=True,
+                    )
+        assert last_exc is not None
+        raise last_exc
 
     total_cues = len(split_cues)
     cue_speakers: list[str] = ["SPK_Default"] * total_cues
@@ -573,7 +910,8 @@ def tag_cues_with_llm(
     speaker_counts: dict[str, int] = {}
     tagged_history: list[tuple[int, str, str, str, str]] = []
     completed_until = 0
-    total_batches = (total_cues + batch_size - 1) // batch_size
+    batch_spans = _plan_scene_batches(split_cues, batch_size, dual_reply_indices)
+    total_batches = len(batch_spans)
 
     if checkpoint_path and checkpoint_path.exists():
         try:
@@ -650,16 +988,11 @@ def tag_cues_with_llm(
             lines.append(f"{i + 1}. [{c.start_ms/1000:.1f}s-{c.end_ms/1000:.1f}s]{turn_tag}{ac_tag}{src_tag} {c.text}")
 
         try:
-            raw = call_chat_completion(
-                resolved_base,
-                resolved_key,
-                model_chain[0],
+            raw = _call_across_endpoints(
                 [
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": "\n".join(lines)},
-                ],
-                fallback_models=model_chain[1:],
-                on_model_selected=_promote_model,
+                ]
             )
             items = _extract_json_array(raw)
         except (
@@ -687,7 +1020,8 @@ def tag_cues_with_llm(
             cid = i + 1
             item = by_id.get(cid)
             if item:
-                spk = str(item.get("speaker") or "SPK_Default").strip() or "SPK_Default"
+                raw_spk = str(item.get("speaker") or "SPK_Default").strip() or "SPK_Default"
+                spk = normalize_speaker_key(raw_spk, canonical_lookup) or "SPK_Default"
                 arch = str(item.get("voice") or "").strip()
                 if arch not in VALID_ARCHETYPES:
                     arch = speaker_to_arch.get(spk, "female_warm")
@@ -697,8 +1031,8 @@ def tag_cues_with_llm(
                 deliv = str(item.get("delivery") or "normal").strip().lower()
                 if deliv not in VALID_DELIVERIES:
                     deliv = "normal"
+                src_hint_i = batch_src_tags[i - lo] if (i - lo) < len(batch_src_tags) else ""
                 if deliv == "normal":
-                    src_hint_i = batch_src_tags[i - lo] if (i - lo) < len(batch_src_tags) else ""
                     if hint := infer_text_delivery_hint(split_cues[i].text, src_hint_i):
                         deliv = hint
                 cue_speakers[i] = spk
@@ -706,24 +1040,26 @@ def tag_cues_with_llm(
                 speaker_to_arch.setdefault(spk, arch)
                 speaker_counts[spk] = speaker_counts.get(spk, 0) + 1
             elif i > 0:
+                src_hint_i = batch_src_tags[i - lo] if (i - lo) < len(batch_src_tags) else ""
                 cue_speakers[i] = cue_speakers[i - 1]
                 cue_deliveries[i] = cue_deliveries[i - 1]
+            else:
+                src_hint_i = ""
+            hist_text = f"{src_hint_i.strip()} {split_cues[i].text}".strip() if src_hint_i else split_cues[i].text
             tagged_history.append(
                 (
                     cid,
                     cue_speakers[i],
                     speaker_to_arch[cue_speakers[i]],
                     cue_deliveries[i],
-                    split_cues[i].text,
+                    hist_text,
                 )
             )
         completed_until = max(completed_until, hi)
         _save_checkpoint(completed_until)
 
     ran_live_batch = False
-    for start in range(0, total_cues, batch_size):
-        end = min(total_cues, start + batch_size)
-        batch_num = start // batch_size + 1
+    for batch_num, (start, end) in enumerate(batch_spans, 1):
         if end <= completed_until:
             continue
         if ran_live_batch and batch_delay_s > 0:
@@ -738,6 +1074,15 @@ def tag_cues_with_llm(
             f"({end}/{total_cues} cues, {len(speaker_counts)} speakers)",
             flush=True,
         )
+
+    cue_speakers, speaker_to_arch, _gf, _cf = reconcile_speakers_with_acoustics(
+        split_cues,
+        cue_speakers,
+        speaker_to_arch,
+        acoustic_diarize,
+        cast_gender_hints=cast_gender_hints,
+        dual_reply_indices=dual_reply_indices,
+    )
 
     merged_cues, merged_speakers, merged_deliveries = merge_speaker_cues(
         split_cues, cue_speakers, deliveries=cue_deliveries

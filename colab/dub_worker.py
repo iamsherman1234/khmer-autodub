@@ -993,6 +993,15 @@ def resolve_voices_from_original_audio(
             age_pool = [c for c in pool if str(c.get("age_group") or "adult") != "child"]
             if age_pool:
                 pool = age_pool
+        if str(voice_profile or "").strip().lower() == "human":
+            human_pool = [
+                c
+                for c in pool
+                if str(c.get("source_kind") or "").strip().lower() != "animation"
+                and str(c.get("style_region") or "").strip().lower() != "animation"
+            ]
+            if human_pool:
+                pool = human_pool
 
         eff_actor_f0 = (
             None
@@ -1340,7 +1349,7 @@ def refine_deliveries_from_original_audio(
             delta_db >= 4.5 and f0_ratio >= 1.12 and zcr_ratio >= 1.12
         ):
             new_deliv = "angry"
-        elif env_cv >= 0.85 and delta_db >= -2.0 and f0_spread >= 0.20:
+        elif env_cv >= 1.38 and delta_db >= 1.5 and f0_spread >= 0.38:
             new_deliv = "laugh"
         elif delta_db <= -6.5:
             new_deliv = "soft"
